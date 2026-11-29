@@ -523,8 +523,8 @@ pub fn render_trust_prompt(
   let cancelled = on_answer;
   let button = |id: &'static str, label: &str, color: u32, handler: Box<dyn Fn(&mut gpui::App) + 'static>| {
     panel::clickable(id, move |_, _, cx| handler(cx))
-      .px(px(8.))
-      .py(px(4.))
+      .px(px(6.))
+      .py(px(3.))
       .rounded(px(4.))
       .bg(gpui::rgb(color))
       .text_color(gpui::rgb(readable_on(color)))
@@ -620,8 +620,8 @@ pub fn render_password_prompt(
   let cancelled = on_answer;
   let button = |id: &'static str, label: &str, color: u32, handler: Box<dyn Fn(&mut App) + 'static>| {
     panel::clickable(id, move |_, _, cx| handler(cx))
-      .px(px(8.))
-      .py(px(4.))
+      .px(px(6.))
+      .py(px(3.))
       .rounded(px(4.))
       .bg(gpui::rgb(color))
       .text_color(gpui::rgb(readable_on(color)))

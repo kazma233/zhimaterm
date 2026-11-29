@@ -298,13 +298,16 @@ fn button(
   on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
   let mut button = clickable(id, on_click)
-    .px(px(12.))
-    .py(px(6.))
+    // 内边距走 ui_rems（与文字、输入框同口径）：界面字号调大时留白跟着缩放，
+    // 不会出现文字变大而框不动；py 与输入框同值，自然高度落在 CONTROL_HEIGHT
+    // 一带，动作区里按钮与上方的输入框同排不再胖一圈
+    .px(ui_rems(10.))
+    .py(ui_rems(3.))
     .rounded(px(5.))
     .border_1()
     .flex()
     .items_center()
-    .gap(px(6.))
+    .gap(px(4.))
     .text_size(ui_rems(12.))
     .child(label.to_owned());
 
