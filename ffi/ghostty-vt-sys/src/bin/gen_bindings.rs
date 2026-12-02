@@ -51,6 +51,22 @@ const FUNCTIONS: &[&str] = &[
   "ghostty_render_state_row_cells_free",
   "ghostty_render_state_row_cells_select",
   "ghostty_render_state_row_cells_get",
+  // 视口渲染快照：图像放置（kitty graphics，ADR-065）
+  "ghostty_render_state_image_iterator_new",
+  "ghostty_render_state_image_iterator_free",
+  "ghostty_render_state_image_iterator_next",
+  "ghostty_render_state_image_get",
+  // kitty graphics 存储（像素读取；句柄本身经 terminal_get(DATA_KITTY_GRAPHICS)
+  // 取借用，存储代数查询用不上——放置列表代数已覆盖）
+  "ghostty_kitty_graphics_image",
+  "ghostty_kitty_graphics_image_get",
+  // 构建特性探测（kitty graphics 在 pin 构建里可编译期禁用，ADR-065）
+  "ghostty_build_info",
+  // 进程级系统钩子（ADR-065 修订 2）：PNG 解码回调的安装，及其按头文件
+  // 契约必须使用的分配器入口
+  "ghostty_sys_set",
+  "ghostty_alloc",
+  "ghostty_free",
   // cell/row/style 低层 tagged get
   "ghostty_cell_get",
   "ghostty_row_get",
@@ -65,6 +81,9 @@ const TYPES: &[&str] = &[
   "GhosttyRenderStateImpl",
   "GhosttyRenderStateRowIteratorImpl",
   "GhosttyRenderStateRowCellsImpl",
+  "GhosttyRenderStateImageIteratorImpl",
+  "GhosttyKittyGraphicsImpl",
+  "GhosttyKittyGraphicsImageImpl",
   // 回调（构造时经 terminal_set 安装；pwd/通知/进度的回调不装——
   // 适配层不消费这些事件，vt.h 语义是未装即关闭该效果）
   "GhosttyTerminalWritePtyFn",
@@ -115,6 +134,19 @@ const TYPES: &[&str] = &[
   "GhosttyCellWide",
   "GhosttyRow",
   "GhosttyRowData",
+  // kitty graphics 路径（ADR-065）：只保留读路径实际用到的载荷类型；
+  // 存储级代数（GhosttyKittyGraphicsData）与放置种类（KittyPlacementKind）
+  // 本仓不消费，不进 allowlist。
+  "GhosttyRenderStateImageData",
+  "GhosttyImageProtocol",
+  "GhosttyImageLayer",
+  "GhosttyKittyGraphicsImageData",
+  "GhosttyKittyImageFormat",
+  "GhosttyBuildInfo",
+  // 进程级系统钩子（ADR-065 修订 2）：选项枚举、PNG 解码回调与出参结构体
+  "GhosttySysOption",
+  "GhosttySysDecodePngFn",
+  "GhosttySysImage",
 ];
 
 /// 直接引用的头文件宏常量（bindgen var）：DA 应答的 VT 级别/机型、
@@ -136,6 +168,11 @@ fn main() {
     .clang_arg(format!("-I{}", include_dir.to_string_lossy()))
     // 链接的是静态库，头文件不能带 dllimport/可见性属性。
     .clang_arg("-DGHOSTTY_STATIC")
+    // 头文件用 `GHOSTTY_ENUM_TYPED`（C23 的 `: int`）钉死枚举底层类型；
+    // 不指定标准时 Clang 按 C17 解析，底层类型退回目标 ABI（MSVC 为 int、
+    // Darwin 为 unsigned），同一头文件在 macOS/Windows 生成出不同的
+    // `c_uint`/`c_int`。固定 C23 让预生成绑定与平台无关。
+    .clang_arg("-std=c23")
     .generate_cstr(true)
     .derive_default(true)
     .size_t_is_usize(true)
@@ -196,6 +233,7 @@ const PREFIXES: &[(&str, &str)] = &[
   ("GhosttyTerminalScrollViewportTag", "GHOSTTY_TERMINAL_SCROLL_VIEWPORT"),
   ("GhosttyStyleColorTag", "GHOSTTY_STYLE_COLOR"),
   ("GhosttyResult", "GHOSTTY_"),
+  ("GhosttySysOption", "GHOSTTY_SYS_OPT"),
 ];
 
 #[derive(Debug)]

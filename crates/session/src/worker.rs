@@ -21,6 +21,7 @@ use super::{
 };
 use zhimaterm_base::input::{MouseAction, MouseButton, MouseGesture, WheelDirection};
 use zhimaterm_terminal::WindowSize;
+use zhimaterm_terminal::backend::BackendKind;
 use zhimaterm_terminal::{MouseDispatch, SelectionKind, StoredLine, TermRequest, TerminalModel, TerminalSnapshot};
 
 /// 帧间隔：刷屏时把快照成本压到几个百分点，同时保证回显最多等一帧。
@@ -115,6 +116,15 @@ impl ResizeGate {
   }
 }
 
+/// 会话模型按启动几何出生（ADR-046 的尺寸就绪开工）。行列与格像素一起
+/// 落到核心：几何查询的自答与图像放置都以核心侧格像素为准，只按行列建
+/// 模型会让新会话在窗口变化前像素查询不应答、图像不显示（ADR-065 修订 1）。
+fn new_terminal(backend: BackendKind, (columns, lines, cell_size): ResizeGeometry, history: usize) -> TerminalModel {
+  let mut terminal = TerminalModel::with_backend(backend, columns, lines, history);
+  terminal.apply_geometry(columns, lines, cell_size.0, cell_size.1);
+  terminal
+}
+
 /// 应用一次 resize（节流后的唯一副作用点）：模型 reflow、恢复门控灌入与
 /// PTY/SIGWINCH 在这里一次完成——三类代价对一串中间尺寸只各付一次。
 fn apply_resize(
@@ -128,8 +138,7 @@ fn apply_resize(
   let lines = lines.max(1);
   state.cell_size = cell_size;
   let lines_grew = lines > terminal.size().1;
-  terminal.set_cell_pixels(cell_size.0, cell_size.1);
-  terminal.resize(columns, lines);
+  terminal.apply_geometry(columns, lines, cell_size.0, cell_size.1);
   // 灌入先于 SIGWINCH 发出：shell 因尺寸变化重画的提示符落在清屏后的空屏上
   advance_restore_hold(restore_hold, terminal, lines_grew);
   transport.resize(columns, lines, state.cell_size)
@@ -339,7 +348,7 @@ pub(super) fn run(
   let mut writer = Some(transport.take_writer());
   // 一次性信号：收到后置 None，通道关闭的 recv 立即就绪，不能再参与等待组合
   let mut child_exit = transport.take_exit_signal();
-  let mut terminal = TerminalModel::with_backend(backend, columns, lines, history);
+  let mut terminal = new_terminal(backend, (columns, lines, cell_size), history);
   let shell_pid = extras.shell_pid;
   // 回滚灌入门控（ADR-049）：可信尺寸开工即灌；超时兜底的尺寸只够 PTY
   // 开工，内容留在手里等首个 Resize——否则列数不对（满宽背景行被折行
@@ -1335,7 +1344,9 @@ mod tests {
   use super::text_area_size_reply;
   use super::wait_startup_size;
   use super::{RESIZE_QUIET, ResizeGate, RestoreHold, SCROLLBACK_IDLE, ScrollbackState, advance_restore_hold};
-  use super::{RequestAction, SessionState, TranscriptState, apply_local_mouse, plan_requests, restore_poured};
+  use super::{
+    RequestAction, SessionState, TranscriptState, apply_local_mouse, new_terminal, plan_requests, restore_poured,
+  };
   use crate::{ControlEvent, PointerShape, SessionCommand, StartupSize};
   use smol::channel::bounded;
   use std::sync::mpsc;
@@ -1350,6 +1361,25 @@ mod tests {
       lines,
       cell_width: 8,
       cell_height: 16,
+    }
+  }
+
+  /// 启动几何整体落到核心（ADR-065 修订 1）：任何 resize 之前，像素应答与
+  /// 图像放置就按启动时的格像素算——只按行列建模型会让新会话在窗口变化前
+  /// 答 0×0、不显示图像。
+  #[test]
+  fn startup_geometry_reaches_the_core_before_any_resize() {
+    let mut terminal = new_terminal(BackendKind::Ghostty, (80, 24, (10, 20)), 200);
+    // CSI 14t（文本区像素尺寸）由 ghostty 核心自答：24 行 × 20px、80 列 × 10px。
+    // 图像协议启用时核心按扩展形态 `4;高;宽` 应答（上游原样口径）
+    terminal.advance(b"\x1b[14t");
+    assert_eq!(
+      terminal.take_requests(),
+      [TermRequest::PtyWrite("\x1b[4;480;800t".into())]
+    );
+    if terminal.image_protocol_enabled() {
+      terminal.advance(b"\x1b_Ga=T,f=32,s=2,v=2,i=1;/wAA/wD/AP8AAP///////w==\x1b\\");
+      assert_eq!(terminal.snapshot().images.len(), 1, "启动后、未 resize 即应放置图像");
     }
   }
 

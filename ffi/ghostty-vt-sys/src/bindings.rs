@@ -86,6 +86,20 @@ pub struct TerminalImpl {
 pub type Terminal = *mut TerminalImpl;
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
+pub struct KittyGraphicsImpl {
+  _unused: [u8; 0],
+}
+#[doc = " Opaque handle to a Kitty graphics image storage.\n\n Obtained via ghostty_terminal_get() with\n GHOSTTY_TERMINAL_DATA_KITTY_GRAPHICS. The pointer is borrowed from\n the terminal and remains valid until the next mutating terminal call\n (e.g. ghostty_terminal_vt_write() or ghostty_terminal_reset()).\n"]
+pub type KittyGraphics = *mut KittyGraphicsImpl;
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct KittyGraphicsImageImpl {
+  _unused: [u8; 0],
+}
+#[doc = " Opaque handle to a Kitty graphics image.\n\n Obtained via ghostty_kitty_graphics_image() with an image ID. The\n pointer is borrowed from the storage and remains valid until the next\n mutating terminal call.\n"]
+pub type KittyGraphicsImage = *const KittyGraphicsImageImpl;
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
 pub struct RenderStateImpl {
   _unused: [u8; 0],
 }
@@ -105,9 +119,16 @@ pub struct RenderStateRowCellsImpl {
 }
 #[doc = " Opaque handle to render-state row cells.\n"]
 pub type RenderStateRowCells = *mut RenderStateRowCellsImpl;
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct RenderStateImageIteratorImpl {
+  _unused: [u8; 0],
+}
+#[doc = " Opaque handle to an iterator over the image placements of a render\n state.\n"]
+pub type RenderStateImageIterator = *mut RenderStateImageIteratorImpl;
 pub mod CursorStyle {
   #[doc = " The shape of the cursor.\n\n Programs change the cursor's shape with the DECSCUSR escape sequence\n (CSI Ps SP q). Set the shape that DECSCUSR 0 restores with\n GHOSTTY_TERMINAL_OPT_DEFAULT_CURSOR_STYLE. Read the shape to draw with\n GHOSTTY_RENDER_STATE_DATA_CURSOR_VISUAL_STYLE.\n"]
-  pub type Type = ::std::os::raw::c_uint;
+  pub type Type = ::std::os::raw::c_int;
   #[doc = " Bar cursor (DECSCUSR 5, 6)."]
   pub const BAR: Type = 0;
   #[doc = " Block cursor (DECSCUSR 1, 2)."]
@@ -117,6 +138,18 @@ pub mod CursorStyle {
   #[doc = " Hollow block cursor."]
   pub const BLOCK_HOLLOW: Type = 3;
   #[doc = " Hollow block cursor."]
+  pub const MAX_VALUE: Type = 2147483647;
+}
+pub mod ImageLayer {
+  #[doc = " Where an image is drawn relative to the terminal's text.\n\n Draw each frame from the bottom up, in this order:\n\n 1. Images in GHOSTTY_IMAGE_LAYER_BELOW_BACKGROUND.\n 2. Cell background colors.\n 3. Images in GHOSTTY_IMAGE_LAYER_BELOW_TEXT.\n 4. Text.\n 5. Images in GHOSTTY_IMAGE_LAYER_ABOVE_TEXT.\n\n Within a layer, draw images in order of their z-index, lowest first.\n\n A Kitty graphics placement's layer comes from its z-index. Each value\n below lists its z-index range. For example, a placement with z-index -1\n is in GHOSTTY_IMAGE_LAYER_BELOW_TEXT.\n\n The render state reports each image's layer with\n GHOSTTY_RENDER_STATE_IMAGE_DATA_LAYER. To visit only some layers with\n the Kitty graphics placement iterator, build a mask from the\n GHOSTTY_IMAGE_LAYER_MASK_* macros and set it with\n GHOSTTY_KITTY_GRAPHICS_PLACEMENT_ITERATOR_OPT_LAYER.\n"]
+  pub type Type = ::std::os::raw::c_int;
+  #[doc = " Below the cell background colors. Kitty z-index below INT32_MIN / 2\n  (-1,073,741,824)."]
+  pub const BELOW_BACKGROUND: Type = 0;
+  #[doc = " Above the cell background colors and below the text. Kitty z-index\n  from INT32_MIN / 2 up to -1."]
+  pub const BELOW_TEXT: Type = 1;
+  #[doc = " Above the text. Kitty z-index 0 and above."]
+  pub const ABOVE_TEXT: Type = 2;
+  #[doc = " Above the text. Kitty z-index 0 and above."]
   pub const MAX_VALUE: Type = 2147483647;
 }
 #[doc = " A borrowed byte string (pointer + length).\n\n The memory is not owned by this struct. The pointer is only valid\n for the lifetime documented by the API that produces or consumes it.\n Empty strings produced by the library have a non-NULL pointer to valid\n storage.\n"]
@@ -272,6 +305,64 @@ impl Default for Allocator {
     }
   }
 }
+unsafe extern "C" {
+  #[doc = " Allocate a buffer of `len` bytes.\n\n Uses the provided allocator, or the default allocator if NULL is passed.\n The returned buffer must be freed with ghostty_free() using the same\n allocator.\n\n         allocation failed\n"]
+  pub fn ghostty_alloc(allocator: *const Allocator, len: usize) -> *mut u8;
+}
+unsafe extern "C" {
+  #[doc = " Free memory that was allocated by a libghostty-vt function.\n\n Use this to free buffers returned by functions such as\n ghostty_formatter_format_alloc(). Pass the same allocator that was\n used for the allocation, or NULL if the default allocator was used.\n\n Use this instead of the C `free()`, which can use a different heap than\n the library. See @ref memory-buffers for why.\n\n Passing a NULL `ptr` does nothing.\n\n   memory, or NULL if the default allocator was used\n   allocation size)\n"]
+  pub fn ghostty_free(allocator: *const Allocator, ptr: *mut u8, len: usize);
+}
+pub mod BuildInfo {
+  #[doc = " Build info data types that can be queried.\n\n Each variant documents the expected output pointer type."]
+  pub type Type = ::std::os::raw::c_int;
+  #[doc = " Invalid data type. Never results in any data extraction."]
+  pub const INVALID: Type = 0;
+  #[doc = " Whether SIMD-accelerated code paths are enabled.\n\n Output type: bool *"]
+  pub const SIMD: Type = 1;
+  #[doc = " Whether this build includes the `%kitty_graphics` feature, which\n provides the Kitty graphics protocol and the `ghostty_kitty_graphics_*`\n functions. It is always false on targets without an operating system,\n such as wasm32-freestanding. See @ref features.\n\n Output type: bool *"]
+  pub const KITTY_GRAPHICS: Type = 2;
+  #[doc = " Whether tmux control mode support is available.\n\n Output type: bool *"]
+  pub const TMUX_CONTROL_MODE: Type = 3;
+  #[doc = " The optimization mode the library was built with.\n\n Output type: GhosttyOptimizeMode *"]
+  pub const OPTIMIZE: Type = 4;
+  #[doc = " The full version string (e.g. \"1.2.3\" or \"1.2.3-dev+abcdef\").\n\n Output type: GhosttyString *"]
+  pub const VERSION_STRING: Type = 5;
+  #[doc = " The major version number.\n\n Output type: size_t *"]
+  pub const VERSION_MAJOR: Type = 6;
+  #[doc = " The minor version number.\n\n Output type: size_t *"]
+  pub const VERSION_MINOR: Type = 7;
+  #[doc = " The patch version number.\n\n Output type: size_t *"]
+  pub const VERSION_PATCH: Type = 8;
+  #[doc = " The pre metadata string (e.g. \"alpha\", \"beta\", \"dev\"). Has zero length if\n no pre metadata is present.\n\n Output type: GhosttyString *"]
+  pub const VERSION_PRE: Type = 9;
+  #[doc = " The build metadata string (e.g. commit hash). Has zero length if\n no build metadata is present.\n\n Output type: GhosttyString *"]
+  pub const VERSION_BUILD: Type = 10;
+  #[doc = " Whether this build includes the `%snapshot` feature, which provides\n the `ghostty_snapshot_*` functions. See @ref features.\n\n Output type: bool *"]
+  pub const FEATURE_SNAPSHOT: Type = 11;
+  #[doc = " Whether this build includes the `%formatter` feature, which provides\n the `ghostty_formatter_*` functions. See @ref features.\n\n Output type: bool *"]
+  pub const FEATURE_FORMATTER: Type = 12;
+  #[doc = " Whether this build includes the `%selection` feature, which provides\n the `ghostty_terminal_select_*`, `ghostty_terminal_selection_*` and\n `ghostty_selection_gesture_*` functions. See @ref features.\n\n Output type: bool *"]
+  pub const FEATURE_SELECTION: Type = 13;
+  #[doc = " Whether this build includes the `%search` feature, which provides the\n `ghostty_search_*` functions. See @ref features.\n\n Output type: bool *"]
+  pub const FEATURE_SEARCH: Type = 14;
+  #[doc = " Whether this build includes the `%render_state` feature, which provides\n the `ghostty_render_state_*` functions. See @ref features.\n\n Output type: bool *"]
+  pub const FEATURE_RENDER_STATE: Type = 15;
+  #[doc = " Whether this build includes the `%input_encode` feature, which provides\n the key, mouse, focus and paste encoding functions. See\n\n Output type: bool *"]
+  pub const FEATURE_INPUT_ENCODE: Type = 16;
+  #[doc = " Whether this build includes the `%color` feature, which provides the\n `ghostty_color_*` functions. See @ref features.\n\n Output type: bool *"]
+  pub const FEATURE_COLOR: Type = 17;
+  #[doc = " Whether this build includes the `%grid_introspection` feature, which\n provides the `ghostty_grid_ref_*`, `ghostty_tracked_grid_ref_*`,\n `ghostty_cell_get*` and `ghostty_row_get*` functions. See\n\n Output type: bool *"]
+  pub const FEATURE_GRID_INTROSPECTION: Type = 18;
+  #[doc = " Whether this build includes the `%glyph_protocol` feature, which lets\n applications register custom glyphs with Ghostty's glyph protocol. It\n has no functions of its own. See @ref features.\n\n Output type: bool *"]
+  pub const FEATURE_GLYPH_PROTOCOL: Type = 19;
+  #[doc = " Whether this build includes the `%glyph_protocol` feature, which lets\n applications register custom glyphs with Ghostty's glyph protocol. It\n has no functions of its own. See @ref features.\n\n Output type: bool *"]
+  pub const MAX_VALUE: Type = 2147483647;
+}
+unsafe extern "C" {
+  #[doc = " Query a compile-time build configuration value.\n\n You must pass a pointer to the correct output type for the\n requested data (see GhosttyBuildInfo variants for types).\n\n\n Full program: @ref c-vt-build-info/src/main.c\n\n         GHOSTTY_BUILD_INFO_INVALID or `out` is NULL, or GHOSTTY_UNSUPPORTED\n         if `data` is not known to this version of the library\n"]
+  pub fn ghostty_build_info(data: BuildInfo::Type, out: *mut ::std::os::raw::c_void) -> Result::Type;
+}
 #[doc = " RGB color value.\n"]
 #[repr(C)]
 #[derive(Debug, Default, Copy, Clone)]
@@ -295,7 +386,7 @@ const _: () = {
 pub type ColorPaletteIndex = u8;
 pub mod ColorScheme {
   #[doc = " Color scheme reported in response to a CSI ? 996 n query.\n"]
-  pub type Type = ::std::os::raw::c_uint;
+  pub type Type = ::std::os::raw::c_int;
   pub const LIGHT: Type = 0;
   pub const DARK: Type = 1;
   pub const MAX_VALUE: Type = 2147483647;
@@ -398,7 +489,7 @@ pub type Cell = u64;
 pub type Row = u64;
 pub mod CellWide {
   #[doc = " Cell wide property.\n\n Describes the width behavior of a cell.\n"]
-  pub type Type = ::std::os::raw::c_uint;
+  pub type Type = ::std::os::raw::c_int;
   #[doc = " Not a wide character, cell width 1."]
   pub const NARROW: Type = 0;
   #[doc = " Wide character, cell width 2."]
@@ -412,7 +503,7 @@ pub mod CellWide {
 }
 pub mod CellData {
   #[doc = " Cell data types.\n\n These values specify what type of data to extract from a cell\n using `ghostty_cell_get`.\n"]
-  pub type Type = ::std::os::raw::c_uint;
+  pub type Type = ::std::os::raw::c_int;
   #[doc = " Invalid data type. Never results in any data extraction."]
   pub const INVALID: Type = 0;
   #[doc = " The codepoint of the cell (0 if empty or bg-color-only).\n\n Output type: uint32_t *"]
@@ -442,7 +533,7 @@ pub mod CellData {
 }
 pub mod RowData {
   #[doc = " Row data types.\n\n These values specify what type of data to extract from a row\n using `ghostty_row_get`.\n"]
-  pub type Type = ::std::os::raw::c_uint;
+  pub type Type = ::std::os::raw::c_int;
   #[doc = " Invalid data type. Never results in any data extraction."]
   pub const INVALID: Type = 0;
   #[doc = " Whether this row is soft-wrapped.\n\n Output type: bool *"]
@@ -474,7 +565,7 @@ unsafe extern "C" {
 }
 pub mod StyleColorTag {
   #[doc = " Style color tags.\n\n Identifies which kind of color a GhosttyStyleColor holds. The tag is\n stored in the one-byte `tag` field of GhosttyStyleColor, so compare\n that field against these values.\n"]
-  pub type Type = ::std::os::raw::c_uint;
+  pub type Type = ::std::os::raw::c_int;
   pub const NONE: Type = 0;
   pub const PALETTE: Type = 1;
   pub const RGB: Type = 2;
@@ -640,7 +731,7 @@ const _: () = {
 };
 pub mod PointTag {
   #[doc = " Point reference tag.\n\n Determines which coordinate system a point uses.\n"]
-  pub type Type = ::std::os::raw::c_uint;
+  pub type Type = ::std::os::raw::c_int;
   #[doc = " Active area where the cursor can move."]
   pub const ACTIVE: Type = 0;
   #[doc = " Visible viewport (changes when scrolled)."]
@@ -724,9 +815,57 @@ const _: () = {
   ["Offset of field: SizeReportSize::cell_width"][::std::mem::offset_of!(SizeReportSize, cell_width) - 4usize];
   ["Offset of field: SizeReportSize::cell_height"][::std::mem::offset_of!(SizeReportSize, cell_height) - 8usize];
 };
+pub mod KittyImageFormat {
+  #[doc = " Pixel format of a Kitty graphics image.\n\n Note that stored images are always fully decoded:\n GHOSTTY_KITTY_IMAGE_FORMAT_PNG is never returned by\n ghostty_kitty_graphics_image_get() because PNG payloads are decoded\n to GHOSTTY_KITTY_IMAGE_FORMAT_RGBA before storage. The PNG value\n exists only for protocol-level completeness.\n"]
+  pub type Type = ::std::os::raw::c_int;
+  pub const RGB: Type = 0;
+  pub const RGBA: Type = 1;
+  pub const PNG: Type = 2;
+  pub const GRAY_ALPHA: Type = 3;
+  pub const GRAY: Type = 4;
+  pub const MAX_VALUE: Type = 2147483647;
+}
+pub mod KittyGraphicsImageData {
+  #[doc = " Queryable data kinds for ghostty_kitty_graphics_image_get().\n"]
+  pub type Type = ::std::os::raw::c_int;
+  #[doc = " Invalid / sentinel value."]
+  pub const INVALID: Type = 0;
+  #[doc = " The image ID.\n\n Output type: uint32_t *"]
+  pub const ID: Type = 1;
+  #[doc = " The image number.\n\n Output type: uint32_t *"]
+  pub const NUMBER: Type = 2;
+  #[doc = " Image width in pixels.\n\n Output type: uint32_t *"]
+  pub const WIDTH: Type = 3;
+  #[doc = " Image height in pixels.\n\n Output type: uint32_t *"]
+  pub const HEIGHT: Type = 4;
+  #[doc = " Pixel format of the image. Never GHOSTTY_KITTY_IMAGE_FORMAT_PNG;\n PNG payloads are decoded to RGBA before storage.\n\n Output type: GhosttyKittyImageFormat *"]
+  pub const FORMAT: Type = 5;
+  #[doc = " Compression of the image. Always\n GHOSTTY_KITTY_IMAGE_COMPRESSION_NONE; compressed payloads are\n inflated before storage.\n\n Output type: GhosttyKittyImageCompression *"]
+  pub const COMPRESSION: Type = 6;
+  #[doc = " The image's pixel data. The string points into memory owned by the\n terminal and stays valid until the terminal is next modified. Its\n length is always width * height * bytes per pixel for the reported\n format.\n\n Returns GHOSTTY_NO_VALUE if the image's pixels have not arrived yet.\n The expected size is still available through\n GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_EXPECTED_LEN.\n\n The data is always fully decoded, uncompressed pixels in the\n format reported by GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_FORMAT: zlib payloads\n are inflated and PNG payloads are decoded to RGBA at transmission\n time, before the image is stored. Consumers can upload this\n directly to the GPU without any decode step.\n\n For an animated image (Kitty graphics animation, actions a=f/a=a)\n this is the pixel data of the current animation frame. The\n image's GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_GENERATION changes whenever the\n current frame changes, so generation-keyed caches remain\n coherent.\n\n GhosttyString pixels;\n if (ghostty_kitty_graphics_image_get(\n         image, GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_PIXELS, &pixels) ==\n     GHOSTTY_SUCCESS) {\n   upload_texture(pixels.ptr, pixels.len);\n }\n\n Output type: GhosttyString *"]
+  pub const PIXELS: Type = 7;
+  #[doc = " The size of the image's pixel data in bytes, which is\n width * height * bytes per pixel for the reported format.\n\n This is available even before the pixels arrive, when\n GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_PIXELS still returns\n GHOSTTY_NO_VALUE. In that case the image already counts this many\n bytes against the storage limit. Once the pixels arrive, this equals\n the length of GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_PIXELS.\n\n Output type: size_t *"]
+  pub const EXPECTED_LEN: Type = 8;
+  #[doc = " A value that changes whenever this image's pixels may have changed:\n when a program sends the image or replaces it, and when an animation\n moves to a new frame. Use it as part of your texture cache key. If\n it matches the texture you have, you don't need to read the pixels\n again. The render state reports the same value for each of its\n entries as GHOSTTY_RENDER_STATE_IMAGE_DATA_IMAGE_GENERATION.\n\n Don't use the image's size or data length to detect changes instead.\n A program can send new pixels of the same size under the same ID.\n\n A value is never reused, not even by another image, another screen,\n or another terminal. It is never 0 for a stored image, so you can\n use 0 to mean \"no texture yet\".\n\n One case doesn't change this value. When a program finishes sending\n an image whose pixels were still on the way, the image keeps its\n value, and GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_PIXELS starts returning the\n pixels. GHOSTTY_KITTY_GRAPHICS_DATA_GENERATION changes when that\n happens, so read PIXELS again then.\n\n Output type: uint64_t *"]
+  pub const GENERATION: Type = 9;
+  #[doc = " A value that changes whenever this image's pixels may have changed:\n when a program sends the image or replaces it, and when an animation\n moves to a new frame. Use it as part of your texture cache key. If\n it matches the texture you have, you don't need to read the pixels\n again. The render state reports the same value for each of its\n entries as GHOSTTY_RENDER_STATE_IMAGE_DATA_IMAGE_GENERATION.\n\n Don't use the image's size or data length to detect changes instead.\n A program can send new pixels of the same size under the same ID.\n\n A value is never reused, not even by another image, another screen,\n or another terminal. It is never 0 for a stored image, so you can\n use 0 to mean \"no texture yet\".\n\n One case doesn't change this value. When a program finishes sending\n an image whose pixels were still on the way, the image keeps its\n value, and GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_PIXELS starts returning the\n pixels. GHOSTTY_KITTY_GRAPHICS_DATA_GENERATION changes when that\n happens, so read PIXELS again then.\n\n Output type: uint64_t *"]
+  pub const MAX_VALUE: Type = 2147483647;
+}
+unsafe extern "C" {
+  #[doc = " Look up a Kitty graphics image by its image ID.\n\n Returns NULL if no image with the given ID exists or if Kitty graphics\n are disabled at build time.\n\n"]
+  pub fn ghostty_kitty_graphics_image(graphics: KittyGraphics, image_id: u32) -> KittyGraphicsImage;
+}
+unsafe extern "C" {
+  #[doc = " Get data from a Kitty graphics image.\n\n The output pointer must be of the appropriate type for the requested\n data kind.\n\n         NULL, or GHOSTTY_UNSUPPORTED if `data` is not known to this version\n         of the library or Kitty graphics are disabled at build time\n"]
+  pub fn ghostty_kitty_graphics_image_get(
+    image: KittyGraphicsImage,
+    data: KittyGraphicsImageData::Type,
+    out: *mut ::std::os::raw::c_void,
+  ) -> Result::Type;
+}
 pub mod TerminalScrollViewportTag {
   #[doc = " Scroll viewport behavior tag.\n"]
-  pub type Type = ::std::os::raw::c_uint;
+  pub type Type = ::std::os::raw::c_int;
   #[doc = " Scroll to the top of the scrollback."]
   pub const TOP: Type = 0;
   #[doc = " Scroll to the bottom (active area)."]
@@ -822,7 +961,7 @@ pub type TerminalBellFn =
   ::std::option::Option<unsafe extern "C" fn(terminal: Terminal, userdata: *mut ::std::os::raw::c_void)>;
 pub mod ClipboardLocation {
   #[doc = " Clipboard destination for a clipboard write.\n\n Protocol-specific destination identifiers are normalized to these values\n before the clipboard write callback is invoked.\n"]
-  pub type Type = ::std::os::raw::c_uint;
+  pub type Type = ::std::os::raw::c_int;
   #[doc = " The standard system clipboard."]
   pub const STANDARD: Type = 0;
   #[doc = " The selection clipboard."]
@@ -859,7 +998,7 @@ impl Default for ClipboardContent {
 }
 pub mod ClipboardWriteResult {
   #[doc = " Result of a clipboard write reply.\n"]
-  pub type Type = ::std::os::raw::c_uint;
+  pub type Type = ::std::os::raw::c_int;
   #[doc = " The clipboard write completed successfully."]
   pub const SUCCESS: Type = 0;
   #[doc = " The clipboard write was denied by policy or the user."]
@@ -1011,7 +1150,7 @@ const _: () = {
 };
 pub mod TerminalOption {
   #[doc = " Terminal option identifiers.\n\n These values are used with ghostty_terminal_set() to configure\n terminal callbacks and associated state.\n"]
-  pub type Type = ::std::os::raw::c_uint;
+  pub type Type = ::std::os::raw::c_int;
   #[doc = " Not a real option. ghostty_terminal_set() returns GHOSTTY_INVALID_VALUE\n for it. Its value is 0, so a zeroed or uninitialized variable is never\n mistaken for a real option."]
   pub const INVALID: Type = 0;
   #[doc = " Opaque userdata pointer passed to all callbacks. NULL by default.\n\n Input type: void*"]
@@ -1115,7 +1254,7 @@ pub mod TerminalOption {
 }
 pub mod TerminalData {
   #[doc = " Terminal data types.\n\n These values specify what type of data to extract from a terminal\n using `ghostty_terminal_get`.\n"]
-  pub type Type = ::std::os::raw::c_uint;
+  pub type Type = ::std::os::raw::c_int;
   #[doc = " Invalid data type. Never results in any data extraction."]
   pub const INVALID: Type = 0;
   #[doc = " Terminal width in cells.\n\n Output type: uint16_t *"]
@@ -1258,7 +1397,7 @@ unsafe extern "C" {
 }
 pub mod RenderStateData {
   #[doc = " Queryable data kinds for ghostty_render_state_get().\n"]
-  pub type Type = ::std::os::raw::c_uint;
+  pub type Type = ::std::os::raw::c_int;
   #[doc = " Invalid / sentinel value."]
   pub const INVALID: Type = 0;
   #[doc = " Viewport width in cells (uint16_t)."]
@@ -1310,9 +1449,63 @@ pub mod RenderStateData {
   #[doc = " A value (uint64_t) that changes whenever an update changes the\n  placements that GHOSTTY_RENDER_STATE_DATA_IMAGE_ITERATOR returns. If\n  it matches the value from the last time you read the iterator, the\n  placements are the same and you don't need to read them again. See\n  value changes.\n\n  The value belongs to the whole list. To know when the pixels of a\n  single image changed, use\n  GHOSTTY_RENDER_STATE_IMAGE_DATA_IMAGE_GENERATION.\n\n  Only compare the value for equality. It is always 0 when Kitty\n  graphics are disabled."]
   pub const MAX_VALUE: Type = 2147483647;
 }
+pub mod ImageProtocol {
+  #[doc = " The image protocols that a terminal supports.\n\n The render state uses this to say which protocol each image placement\n came from (see GHOSTTY_RENDER_STATE_IMAGE_DATA_PROTOCOL). Use it to\n decide where to read the image's pixels. Unlike the other image types\n here, the name has no RenderState prefix, because the protocol isn't\n specific to the render state.\n\n New protocols may be added in later versions. Skip placements with a\n protocol you don't support.\n"]
+  pub type Type = ::std::os::raw::c_int;
+  #[doc = " The Kitty graphics protocol. Read the image with\n  ghostty_kitty_graphics_image()."]
+  pub const KITTY: Type = 0;
+  #[doc = " The Kitty graphics protocol. Read the image with\n  ghostty_kitty_graphics_image()."]
+  pub const MAX_VALUE: Type = 2147483647;
+}
+pub mod RenderStateImageData {
+  #[doc = " Data you can read about the current placement of an image iterator\n with ghostty_render_state_image_get().\n\n The type in parentheses is the type that the `out` pointer must point\n to. All pixel values use the cell size set with ghostty_terminal_resize().\n\n Some values only apply to one protocol, and have the protocol in their\n name. For example, GHOSTTY_RENDER_STATE_IMAGE_DATA_KITTY_KIND only\n applies to Kitty graphics placements. Reading one of these for a\n placement from another protocol returns GHOSTTY_NO_VALUE.\n"]
+  pub type Type = ::std::os::raw::c_int;
+  #[doc = " Invalid value. Querying it returns GHOSTTY_INVALID_VALUE."]
+  pub const INVALID: Type = 0;
+  #[doc = " The protocol the image came from (GhosttyImageProtocol)."]
+  pub const PROTOCOL: Type = 1;
+  #[doc = " The ID of the image to draw (uint32_t). IDs are only unique within\n  one protocol, so look the image up in the storage of its protocol.\n  For Kitty graphics, use ghostty_kitty_graphics_image()."]
+  pub const IMAGE_ID: Type = 2;
+  #[doc = " The generation of the image's contents (uint64_t). It changes\n  whenever the image's pixels change, including when an animation\n  moves to a new frame. Use it as part of your texture cache key,\n  with the protocol and image ID: if it matches the texture you have,\n  you don't need to read the pixels again. For Kitty graphics, this\n  is the same value as GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_GENERATION.\n\n  To know when the list of placements as a whole changed, use\n  GHOSTTY_RENDER_STATE_DATA_IMAGE_PLACEMENTS_GENERATION."]
+  pub const IMAGE_GENERATION: Type = 3;
+  #[doc = " The layer to draw the image in (GhosttyImageLayer)."]
+  pub const LAYER: Type = 4;
+  #[doc = " The z-index (int32_t), which orders images within a layer. Images\n  with a lower z-index are drawn first. The value comes from the\n  image's protocol. For Kitty graphics, it is the z-index the program\n  asked for, and virtual placements are always -1."]
+  pub const Z: Type = 5;
+  #[doc = " The column of the top-left cell (int32_t), where 0 is the leftmost\n  column of the viewport. Fixed and relative placements are reported\n  at their full size, so they can start to the left of the viewport,\n  which gives a negative value. Virtual placements never do. See"]
+  pub const VIEWPORT_COL: Type = 6;
+  #[doc = " The row of the top-left cell (int32_t), where 0 is the top row of\n  the viewport. A placement in an overscan row above the viewport has\n  a negative row, the same as GHOSTTY_RENDER_STATE_ROW_DATA_VIEWPORT_Y.\n  Fixed and relative placements are reported at their full size, so\n  they can also start above the first overscan row. Virtual\n  placements are always inside the captured rows. See"]
+  pub const VIEWPORT_ROW: Type = 7;
+  #[doc = " The number of columns of cells the placement covers (uint32_t)."]
+  pub const GRID_COLS: Type = 8;
+  #[doc = " The number of rows of cells the placement covers (uint32_t)."]
+  pub const GRID_ROWS: Type = 9;
+  #[doc = " How far the image starts from the left edge of the top-left cell,\n  in pixels (uint32_t). For a virtual placement, an image that is\n  narrower than its cells is centered, so this can be larger than a\n  cell is wide. For fixed and relative placements, this is the offset\n  the program asked for, limited to less than one cell."]
+  pub const CELL_OFFSET_X: Type = 10;
+  #[doc = " How far the image starts from the top edge of the top-left cell,\n  in pixels (uint32_t). For a virtual placement, an image that is\n  shorter than its cells is centered, so this can be larger than a\n  cell is tall. For fixed and relative placements, this is the offset\n  the program asked for, limited to less than one cell."]
+  pub const CELL_OFFSET_Y: Type = 11;
+  #[doc = " The width to draw the image at, in pixels (uint32_t)."]
+  pub const PIXEL_WIDTH: Type = 12;
+  #[doc = " The height to draw the image at, in pixels (uint32_t)."]
+  pub const PIXEL_HEIGHT: Type = 13;
+  #[doc = " The left edge of the part of the image to draw, in image pixels\n  (uint32_t)."]
+  pub const SOURCE_X: Type = 14;
+  #[doc = " The top edge of the part of the image to draw, in image pixels\n  (uint32_t)."]
+  pub const SOURCE_Y: Type = 15;
+  #[doc = " The width of the part of the image to draw, in image pixels\n  (uint32_t). Scale it to PIXEL_WIDTH when drawing."]
+  pub const SOURCE_WIDTH: Type = 16;
+  #[doc = " The height of the part of the image to draw, in image pixels\n  (uint32_t). Scale it to PIXEL_HEIGHT when drawing."]
+  pub const SOURCE_HEIGHT: Type = 17;
+  #[doc = " Kitty graphics only: the placement ID (uint32_t), or 0 if there\n  isn't one.\n\n  For a virtual placement, this is the placement ID that the\n  placeholder cells ask for. Cells that don't ask for one show the\n  image's virtual placement, whichever it is, and report 0. For a\n  fixed or relative placement, this is the ID the program gave it, or\n  0 if it didn't give one."]
+  pub const KITTY_PLACEMENT_ID: Type = 18;
+  #[doc = " Kitty graphics only: the kind of placement\n  (GhosttyRenderStateKittyPlacementKind)."]
+  pub const KITTY_KIND: Type = 19;
+  #[doc = " Kitty graphics only: the kind of placement\n  (GhosttyRenderStateKittyPlacementKind)."]
+  pub const MAX_VALUE: Type = 2147483647;
+}
 pub mod RenderStateRowData {
   #[doc = " Queryable data kinds for ghostty_render_state_row_get().\n"]
-  pub type Type = ::std::os::raw::c_uint;
+  pub type Type = ::std::os::raw::c_int;
   #[doc = " Invalid / sentinel value."]
   pub const INVALID: Type = 0;
   #[doc = " Whether the current row is dirty (bool)."]
@@ -1426,7 +1619,7 @@ unsafe extern "C" {
 }
 pub mod RenderStateRowCellsData {
   #[doc = " Queryable data kinds for ghostty_render_state_row_cells_get().\n"]
-  pub type Type = ::std::os::raw::c_uint;
+  pub type Type = ::std::os::raw::c_int;
   #[doc = " Invalid / sentinel value."]
   pub const INVALID: Type = 0;
   #[doc = " The raw cell value (GhosttyCell)."]
@@ -1473,9 +1666,32 @@ unsafe extern "C" {
   #[doc = " Free a row cells instance.\n\n"]
   pub fn ghostty_render_state_row_cells_free(cells: RenderStateRowCells);
 }
+unsafe extern "C" {
+  #[doc = " Create a new image iterator.\n\n The iterator starts out empty. Fill it from a render state with\n ghostty_render_state_get() and GHOSTTY_RENDER_STATE_DATA_IMAGE_ITERATOR.\n You can keep one iterator for the lifetime of your renderer and fill it\n again after every update. See @ref guide-images-drawing for a complete\n example.\n\n         failure, GHOSTTY_INVALID_VALUE if @p out_iterator is NULL\n"]
+  pub fn ghostty_render_state_image_iterator_new(
+    allocator: *const Allocator,
+    out_iterator: *mut RenderStateImageIterator,
+  ) -> Result::Type;
+}
+unsafe extern "C" {
+  #[doc = " Free an image iterator.\n\n"]
+  pub fn ghostty_render_state_image_iterator_free(iterator: RenderStateImageIterator);
+}
+unsafe extern "C" {
+  #[doc = " Move an image iterator to the next image placement.\n\n Call this before reading the first placement, and keep calling it\n until it returns false.\n\n The order of placements is not the order to draw them in. Sort them\n by layer (GHOSTTY_RENDER_STATE_IMAGE_DATA_LAYER) and then by z-index\n (GHOSTTY_RENDER_STATE_IMAGE_DATA_Z) first.\n\n Only placements with something to draw are returned. For example,\n placements of an image the terminal hasn't fully received yet are\n skipped.\n\n The iterator reads from the render state that filled it. After the\n next update of that render state, fill the iterator again before\n using it.\n\n         no more placements\n"]
+  pub fn ghostty_render_state_image_iterator_next(iterator: RenderStateImageIterator) -> bool;
+}
+unsafe extern "C" {
+  #[doc = " Read one value from the current placement of an image iterator.\n\n The `out` pointer must point to a value of the type listed for `data`\n in GhosttyRenderStateImageData. To read several values at once, use\n ghostty_render_state_image_get_multi().\n\n        ghostty_render_state_image_iterator_next()\n         to another protocol. GHOSTTY_INVALID_VALUE if the iterator is NULL\n         or is not on a placement. GHOSTTY_UNSUPPORTED if `data` is not known\n         to this version of the library.\n"]
+  pub fn ghostty_render_state_image_get(
+    iterator: RenderStateImageIterator,
+    data: RenderStateImageData::Type,
+    out: *mut ::std::os::raw::c_void,
+  ) -> Result::Type;
+}
 pub mod SgrUnderline {
   #[doc = " Underline style types.\n"]
-  pub type Type = ::std::os::raw::c_uint;
+  pub type Type = ::std::os::raw::c_int;
   pub const NONE: Type = 0;
   pub const SINGLE: Type = 1;
   pub const DOUBLE: Type = 2;
@@ -1483,4 +1699,65 @@ pub mod SgrUnderline {
   pub const DOTTED: Type = 4;
   pub const DASHED: Type = 5;
   pub const MAX_VALUE: Type = 2147483647;
+}
+#[doc = " A decoded image, filled in by a decode callback such as\n GhosttySysDecodePngFn.\n\n Pixels are 8-bit RGBA: four bytes per pixel, stored row by row starting\n at the top-left corner, with no padding between rows. A complete image\n is therefore `width * height * 4` bytes long.\n\n The pixel buffer must be allocated with the allocator passed to the\n decode callback. When the callback returns true, the library takes\n ownership of the buffer and frees it with that same allocator."]
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct SysImage {
+  #[doc = " Image width in pixels."]
+  pub width: u32,
+  #[doc = " Image height in pixels."]
+  pub height: u32,
+  #[doc = " The decoded RGBA pixels, allocated with the allocator passed to\n the decode callback."]
+  pub data: *mut u8,
+  #[doc = " Length of `data` in bytes. This must be the exact size that was\n requested from the allocator, because the library uses it to free\n the buffer."]
+  pub data_len: usize,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+  ["Size of SysImage"][::std::mem::size_of::<SysImage>() - 24usize];
+  ["Alignment of SysImage"][::std::mem::align_of::<SysImage>() - 8usize];
+  ["Offset of field: SysImage::width"][::std::mem::offset_of!(SysImage, width) - 0usize];
+  ["Offset of field: SysImage::height"][::std::mem::offset_of!(SysImage, height) - 4usize];
+  ["Offset of field: SysImage::data"][::std::mem::offset_of!(SysImage, data) - 8usize];
+  ["Offset of field: SysImage::data_len"][::std::mem::offset_of!(SysImage, data_len) - 16usize];
+};
+impl Default for SysImage {
+  fn default() -> Self {
+    let mut s = ::std::mem::MaybeUninit::<Self>::uninit();
+    unsafe {
+      ::std::ptr::write_bytes(s.as_mut_ptr(), 0, 1);
+      s.assume_init()
+    }
+  }
+}
+#[doc = " Callback type for PNG decoding.\n\n The library calls this when it receives a PNG image and needs the raw\n pixels. The callback decodes the PNG bytes in @p data and describes\n the result in @p out. See the example in the @ref sys overview for a\n complete callback.\n\n ### On success\n\n Allocate the pixel buffer with ghostty_alloc() and @p allocator, write\n the decoded pixels into it, set `width`, `height`, `data` and\n `data_len` in @p out, and return true. The library then owns the\n buffer and frees it with the same allocator. See GhosttySysImage for\n the expected pixel layout.\n\n The allocator limits how much memory a single image may use, so\n ghostty_alloc() can return NULL for very large images. Treat that as\n a failure.\n\n ### On failure\n\n Free anything that was allocated and return false. The library does\n not read @p out in this case, and the image is rejected.\n\n ### The output struct starts zeroed\n\n The library sets every field of @p out to zero before it calls the\n callback, so any field the callback does not write reads as zero.\n This has two practical effects:\n\n - If the callback returns true but `data` is still NULL, the library\n   treats the call as a failure.\n - Language bindings can store a pointer into @p out directly. Some\n   runtimes, such as Go, require memory to be initialized before a\n   pointer is written into it, and this guarantee satisfies that\n   requirement.\n\n Only @p out is zeroed. Memory returned by ghostty_alloc() is not.\n\n ### The output struct never changes\n\n GhosttySysImage is frozen. If a later version of libghostty-vt needs\n more fields, it adds a new callback typedef and a new option key, and\n keeps calling this callback with GhosttySysImage forever. A callback\n written against this header keeps working with every later version of\n the library.\n\n callback.\n\n Use @p allocator only through ghostty_alloc() and ghostty_free().\n Dereferencing its vtable is not supported.\n\n                  call, and filled in by the callback on success.\n         false on failure"]
+pub type SysDecodePngFn = ::std::option::Option<
+  unsafe extern "C" fn(
+    userdata: *mut ::std::os::raw::c_void,
+    allocator: *const Allocator,
+    data: *const u8,
+    data_len: usize,
+    out: *mut SysImage,
+  ) -> bool,
+>;
+pub mod SysOption {
+  #[doc = " System option identifiers for ghostty_sys_set()."]
+  pub type Type = ::std::os::raw::c_int;
+  #[doc = " Not a real option. ghostty_sys_set() returns GHOSTTY_INVALID_VALUE for\n it. Its value is 0, so a zeroed or uninitialized variable is never\n mistaken for a real option."]
+  pub const INVALID: Type = 0;
+  #[doc = " Set the userdata pointer passed to all sys callbacks.\n\n Input type: void* (or NULL)"]
+  pub const USERDATA: Type = 1;
+  #[doc = " Set the PNG decode function.\n\n When set, the terminal can accept PNG images via the Kitty\n Graphics Protocol. When cleared (NULL value), PNG decoding is\n unsupported and PNG image data will be rejected.\n\n Input type: GhosttySysDecodePngFn (function pointer, or NULL)"]
+  pub const DECODE_PNG: Type = 2;
+  #[doc = " Set the log callback.\n\n When set, internal library log messages are delivered to this\n callback. When cleared (NULL value), log messages are silently\n discarded.\n\n Use ghostty_sys_log_stderr as a convenience callback that\n writes formatted messages to stderr.\n\n Which log levels are emitted depends on the build mode of the\n library and is not configurable at runtime. Debug builds emit\n all levels (debug and above). Release builds emit info and\n above; debug-level messages are compiled out entirely and will\n never reach the callback.\n\n Input type: GhosttySysLogFn (function pointer, or NULL)"]
+  pub const LOG: Type = 3;
+  #[doc = " Override the secure random source.\n\n By default the library draws secure random bytes from the\n platform (getrandom or arc4random_buf on POSIX, CNG on Windows).\n Targets without one, such as wasm32-freestanding, have no default\n and operations that need entropy fail with GHOSTTY_IO_ERROR until\n this is set. When set,\n it is used instead of the platform source on every target. When\n cleared (NULL value), the platform default is restored.\n\n Input type: GhosttySysRandomSecureFn (function pointer, or NULL)"]
+  pub const RANDOM_SECURE: Type = 4;
+  #[doc = " Override the secure random source.\n\n By default the library draws secure random bytes from the\n platform (getrandom or arc4random_buf on POSIX, CNG on Windows).\n Targets without one, such as wasm32-freestanding, have no default\n and operations that need entropy fail with GHOSTTY_IO_ERROR until\n this is set. When set,\n it is used instead of the platform source on every target. When\n cleared (NULL value), the platform default is restored.\n\n Input type: GhosttySysRandomSecureFn (function pointer, or NULL)"]
+  pub const MAX_VALUE: Type = 2147483647;
+}
+unsafe extern "C" {
+  #[doc = " Set a system-level option.\n\n Configures a process-global implementation function. These should be\n set once at startup before using any terminal functionality that\n depends on them.\n\n               or NULL to clear it\n         option is not known to this build (see GhosttyResult)"]
+  pub fn ghostty_sys_set(option: SysOption::Type, value: *const ::std::os::raw::c_void) -> Result::Type;
 }

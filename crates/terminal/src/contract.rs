@@ -6,6 +6,7 @@
 //! 上报字节），不是实现细节。新后端接入时把它加进 `backends()` 即可。
 
 use super::{TerminalLink, TerminalModel, backend};
+use std::sync::Arc;
 
 /// 参与契约测试的后端。新后端在这里加一行。
 fn backends() -> Vec<(&'static str, backend::BackendKind)> {
@@ -375,6 +376,230 @@ contract!(hyperlinks_reach_the_snapshot, |model, label| {
     runs[0].link,
     Some(TerminalLink::Url("https://example.com".into())),
     "{label}"
+  );
+});
+
+// kitty 图像闭环（ADR-065，2×2 RGBA 一发即显示）。能力分档断言：alacritty
+// 上游不解析 APC、被裁掉特性的核心构建忽略 APC——两者 `images` 恒空，
+// 用 `image_protocol_enabled` 分档；未启用档验证「消费并忽略」不 panic。
+contract!(kitty_images_follow_transmit_scroll_delete, |model, label| {
+  // a=T 显式「传输并显示」：缺省动作 t 只传输不显示是 kitty 规格语义
+  // （ADR-065）。核心的放置模板需要格像素，几何经
+  // `apply_geometry` 整体落到核心（worker 的启动与 Resize 两条路径同款）。
+  const IMAGE: &[u8] = b"\x1b_Ga=T,f=32,s=2,v=2,i=1;/wAA/wD/AP8AAP///////w==\x1b\\";
+  model.apply_geometry(40, 3, 8, 16);
+  model.advance(IMAGE);
+  if !model.image_protocol_enabled() {
+    assert!(model.snapshot().images.is_empty(), "{label}: 图像序列被消费并忽略");
+    return;
+  }
+  assert_eq!(label, "ghostty", "{label}: 图像能力 ghostty 专属");
+  let snapshot = model.snapshot();
+  assert_eq!(snapshot.images.len(), 1, "{label}");
+  let placed = &snapshot.images[0];
+  assert_eq!(placed.viewport_col, 0, "{label}");
+  assert_eq!(placed.viewport_row, 0, "{label}");
+  assert_eq!(placed.layer, super::ImageLayer::AboveText, "{label}: z=0 在文字上层");
+  assert_eq!(placed.z, 0, "{label}");
+  assert_eq!((placed.bitmap.width, placed.bitmap.height), (2, 2), "{label}");
+  assert_eq!(placed.bitmap.pixels.len(), 16, "{label}");
+  assert_ne!(placed.generation, 0, "{label}: generation 从不为 0");
+
+  // 渲染态按视口采集：图完全滚出视口后不在快照里，回看（视口移动）
+  // 重新出现——存储里的图像本身不丢（ADR-065）。5 次换行产生 3 行历史
+  model.advance(b"\r\n\r\n\r\n\r\n\r\n");
+  assert!(model.snapshot().images.is_empty(), "{label}: 滚出视口不在列表");
+  model.scroll(3);
+  let snapshot = model.snapshot();
+  assert_eq!(snapshot.images.len(), 1, "{label}: 回看重现");
+  assert_eq!(snapshot.images[0].viewport_row, 0, "{label}: 回看后回到视口首行");
+  assert_eq!(snapshot.display_offset, 3, "{label}");
+
+  // 主备屏隔离：备用屏看不到主屏图像，退出并回看即恢复
+  model.advance(b"\x1b[?1049h");
+  assert!(model.snapshot().images.is_empty(), "{label}: 备用屏隔离主屏图像");
+  model.advance(b"\x1b[?1049l");
+  model.scroll_to_bottom();
+  model.scroll(3);
+  assert_eq!(model.snapshot().images.len(), 1, "{label}: 退出备用屏图像恢复");
+
+  // 按 id 删除
+  model.advance(b"\x1b_Ga=d,d=i,i=1\x1b\\");
+  assert!(model.snapshot().images.is_empty(), "{label}: 删除后无图像");
+});
+
+// 格像素单独更新也立即生效：模型持有完整几何，`set_cell_pixels` 把当前
+// 行列与新像素一起落到后端——调用顺序不再重要（ADR-065 修订 1）。
+contract!(cell_pixels_apply_without_a_following_resize, |model, label| {
+  const IMAGE: &[u8] = b"\x1b_Ga=T,f=32,s=2,v=2,i=1;/wAA/wD/AP8AAP///////w==\x1b\\";
+  model.set_cell_pixels(8, 16);
+  model.advance(IMAGE);
+  if !model.image_protocol_enabled() {
+    assert!(model.snapshot().images.is_empty(), "{label}: 图像序列被消费并忽略");
+    return;
+  }
+  assert_eq!(model.snapshot().images.len(), 1, "{label}: 设格像素后无需再 resize");
+});
+
+// kitty PNG 直传（ADR-065 修订 2）：核心不带 PNG 解码器，靠进程级钩子
+// （`ghostty_sys_set` 的 DECODE_PNG），ghostty 后端构造时装好；解码结果
+// 归一为 RGBA8 进存储，半透明像素的 alpha 原样保留。
+contract!(kitty_png_transmission_decodes_to_rgba, |model, label| {
+  // 2×2 RGBA：红 / 绿 / 蓝 / 半透明黄
+  const PNG_B64: &str =
+    "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFElEQVR42mP4z8DwHwyBNBAwNAAAR0sIecMlh+sAAAAASUVORK5CYII=";
+  model.apply_geometry(40, 3, 8, 16);
+  model.advance(format!("\x1b_Ga=T,f=100,s=2,v=2,i=7,q=1;{PNG_B64}\x1b\\").as_bytes());
+  if !model.image_protocol_enabled() {
+    assert!(model.snapshot().images.is_empty(), "{label}: 图像序列被消费并忽略");
+    return;
+  }
+  let snapshot = model.snapshot();
+  assert_eq!(snapshot.images.len(), 1, "{label}: PNG 传输并显示");
+  let placed = &snapshot.images[0];
+  assert_eq!((placed.bitmap.width, placed.bitmap.height), (2, 2), "{label}");
+  assert_eq!(
+    placed.bitmap.pixels.as_ref(),
+    &[255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 128],
+    "{label}: 解码为 RGBA8，alpha 保留"
+  );
+
+  // 不带 alpha 的 RGB PNG（timg/chafa 最常发的形态）展开为不透明 RGBA
+  const RGB_PNG_B64: &str =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mPgUbIAAACkAGemLTM0AAAAAElFTkSuQmCC";
+  model.advance(format!("\x1b_Ga=T,f=100,i=9,q=1;{RGB_PNG_B64}\x1b\\").as_bytes());
+  let snapshot = model.snapshot();
+  let Some(rgb) = snapshot.images.iter().find(|placed| placed.image_id == 9) else {
+    panic!("{label}: RGB PNG 传输并显示");
+  };
+  assert_eq!(
+    rgb.bitmap.pixels.as_ref(),
+    &[12, 34, 56, 255],
+    "{label}: RGB 展开为不透明 RGBA"
+  );
+
+  // 不是 PNG 的数据：这张图被拒绝——不留放置、不 panic，已有的图像不受影响
+  model.advance(b"\x1b_Ga=T,f=100,s=2,v=2,i=8,q=1;/wAA/wD/AP8A\x1b\\");
+  assert_eq!(model.snapshot().images.len(), 2, "{label}: 坏 PNG 被拒绝");
+});
+
+// 三层 z 序与同图多放置（ADR-065）：一次存储、多次 a=p 放置，位图按
+// image_id 共享；z 落进三个层档。最后 d=A 一次清空全部图像。
+contract!(kitty_layers_and_multiple_placements_share_pixels, |model, label| {
+  const IMAGE: &str = "/wAA/wD/AP8AAP///////w==";
+  model.apply_geometry(40, 3, 8, 16);
+  model.advance(format!("\x1b_Ga=t,f=32,s=2,v=2,i=11;{IMAGE}\x1b\\").as_bytes());
+  model.advance(b"\x1b_Ga=p,i=11,p=1,z=-2000000000,C=1\x1b\\");
+  model.advance(b"\x1b_Ga=p,i=11,p=2,z=-1,C=1\x1b\\");
+  model.advance(b"\x1b_Ga=p,i=11,p=3,z=0,C=1\x1b\\");
+  if !model.image_protocol_enabled() {
+    assert!(model.snapshot().images.is_empty(), "{label}: 图像序列被消费并忽略");
+    return;
+  }
+  let snapshot = model.snapshot();
+  assert_eq!(snapshot.images.len(), 3, "{label}: 同图三次放置");
+  let layer = |layer| {
+    snapshot
+      .images
+      .iter()
+      .find(|placed| placed.layer == layer)
+      .unwrap_or_else(|| panic!("{label}: 缺少层级 {layer:?}"))
+  };
+  assert_eq!(layer(super::ImageLayer::BelowBackground).z, -2_000_000_000, "{label}");
+  assert_eq!(layer(super::ImageLayer::BelowText).z, -1, "{label}");
+  assert_eq!(layer(super::ImageLayer::AboveText).z, 0, "{label}");
+  assert!(
+    Arc::ptr_eq(
+      &layer(super::ImageLayer::BelowBackground).bitmap,
+      &layer(super::ImageLayer::AboveText).bitmap
+    ),
+    "{label}: 同图多放置共享位图"
+  );
+
+  model.advance(b"\x1b_Ga=d,d=A\x1b\\");
+  assert!(model.snapshot().images.is_empty(), "{label}: d=A 清空全部图像");
+});
+
+// 源矩形裁剪（C/S/T 的 x/y/w/h）：放置只引用位图的子区，位图本身仍是
+// 完整尺寸；视图按 source 裁纹理（ADR-065）。
+contract!(kitty_source_rectangle_reaches_the_placement, |model, label| {
+  const IMAGE: &str = "/wAA/wD/AP8AAP///////w==";
+  model.apply_geometry(40, 3, 8, 16);
+  model.advance(format!("\x1b_Ga=t,f=32,s=2,v=2,i=12;{IMAGE}\x1b\\").as_bytes());
+  model.advance(b"\x1b_Ga=p,i=12,C=1,x=1,y=1,w=1,h=1\x1b\\");
+  if !model.image_protocol_enabled() {
+    assert!(model.snapshot().images.is_empty(), "{label}: 图像序列被消费并忽略");
+    return;
+  }
+  let snapshot = model.snapshot();
+  assert_eq!(snapshot.images.len(), 1, "{label}");
+  let placed = &snapshot.images[0];
+  assert_eq!(placed.image_id, 12, "{label}");
+  assert_eq!(
+    placed.source,
+    super::ImageSourceRect {
+      x: 1,
+      y: 1,
+      width: 1,
+      height: 1
+    },
+    "{label}"
+  );
+  assert_eq!(
+    (placed.bitmap.width, placed.bitmap.height),
+    (2, 2),
+    "{label}: 位图未被裁小"
+  );
+});
+
+// 分块续传（m=1/m=0）：同一条 base64 载荷拆成两段到达，核心拼接后只
+// 产生一个完整放置（ADR-065 范围含分块）。
+contract!(kitty_chunked_transmission_completes_the_image, |model, label| {
+  const IMAGE: &str = "/wAA/wD/AP8AAP///////w==";
+  let (head, tail) = IMAGE.split_at(8);
+  model.apply_geometry(40, 3, 8, 16);
+  model.advance(format!("\x1b_Ga=T,f=32,s=2,v=2,i=13,m=1;{head}\x1b\\").as_bytes());
+  model.advance(format!("\x1b_Gm=0;{tail}\x1b\\").as_bytes());
+  if !model.image_protocol_enabled() {
+    assert!(model.snapshot().images.is_empty(), "{label}: 图像序列被消费并忽略");
+    return;
+  }
+  let snapshot = model.snapshot();
+  assert_eq!(snapshot.images.len(), 1, "{label}: 分块拼成一张图");
+  let placed = &snapshot.images[0];
+  assert_eq!(placed.image_id, 13, "{label}");
+  assert_eq!(placed.bitmap.pixels.len(), 16, "{label}: 像素完整");
+});
+
+// 同一 image_id 重传（kitty：替换数据会先删旧放置）：旧放置消失，重新
+// a=p 后拿到的是新像素，不会停在旧位图。
+contract!(kitty_replacing_an_image_refreshes_the_pixels, |model, label| {
+  const RED: &str = "/wAA//8AAP//AAD//wAA/w==";
+  const BLUE: &str = "AAD//wAA//8AAP//AAD//w==";
+  model.apply_geometry(40, 3, 8, 16);
+  model.advance(format!("\x1b_Ga=T,f=32,s=2,v=2,i=20;{RED}\x1b\\").as_bytes());
+  if !model.image_protocol_enabled() {
+    assert!(model.snapshot().images.is_empty(), "{label}: 图像序列被消费并忽略");
+    return;
+  }
+  let before = model.snapshot();
+  assert_eq!(before.images.len(), 1, "{label}");
+  assert_eq!(
+    before.images[0].bitmap.pixels.as_ref(),
+    &[255, 0, 0, 255].repeat(4),
+    "{label}"
+  );
+
+  // a=t 换像素会丢弃同 id 的旧放置；重新放置后使用新像素。
+  model.advance(format!("\x1b_Ga=t,f=32,s=2,v=2,i=20;{BLUE}\x1b\\").as_bytes());
+  assert!(model.snapshot().images.is_empty(), "{label}: 替换图像先删旧放置");
+  model.advance(b"\x1b_Ga=p,i=20,C=1\x1b\\");
+  let after = model.snapshot();
+  assert_eq!(after.images.len(), 1, "{label}");
+  assert_eq!(
+    after.images[0].bitmap.pixels.as_ref(),
+    &[0, 0, 255, 255].repeat(4),
+    "{label}: 重新放置拿到新像素"
   );
 });
 

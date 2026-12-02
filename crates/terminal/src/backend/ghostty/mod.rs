@@ -21,20 +21,34 @@
 mod vt;
 
 use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ghostty_vt_sys::bindings as ffi;
 
 use vt::ClipboardContent;
-use vt::{CellIterator, Mode, RenderState, RowIterator, ScrollViewport, StyleColorRepr, Terminal, VtEvent};
+use vt::{
+  CellIterator, Graphics, ImageIterator, Mode, PlacementMeta, RenderState, RowIterator, ScrollViewport, StyleColorRepr,
+  Terminal, VtEvent, install_png_decoder,
+};
 
 use super::{CellColor, ColorPalette, CursorState, GridCell, GridView, NamedSlot, RowBuffer, ViewportFrame, pack_rgb};
 use super::{TermModes, TerminalCore};
-use crate::{CursorKind, TermRequest, UnderlineKind};
+use crate::{CursorKind, ImageBitmap, ImageLayer, ImagePlacement, ImageSourceRect, TermRequest, UnderlineKind};
 
 /// 同步输出的超时兜底（ADR-032）：与上游 vte 的值一致。
 const SYNC_TIMEOUT: Duration = Duration::from_millis(150);
+
+/// kitty 图像存储字节上限（ADR-065）：与核心默认同值的显式取法。
+const KITTY_IMAGE_STORAGE_LIMIT_BYTES: u64 = 10_000_000;
+
+/// 缓存的图像像素：`(image_id, generation)` 是缓存键，位图本体 Arc 共享。
+#[derive(Debug)]
+struct CachedImage {
+  generation: u64,
+  bitmap: Arc<crate::ImageBitmap>,
+}
 
 /// ghostty 后端。
 pub(super) struct GhosttyCore {
@@ -44,6 +58,13 @@ pub(super) struct GhosttyCore {
   render: RefCell<RenderState>,
   row_iter: RowIterator,
   cell_iter: CellIterator,
+  /// 视口图像放置迭代器（ADR-065）：attach 到渲染态后逐放置推进。
+  image_iter: ImageIterator,
+  /// 像素缓存：键 image_id，generation 一致直接复用，避免每帧整图拷贝。
+  /// 存活集合随每次放置重读收敛（上限治理在核心，缓存只做镜像）。
+  image_cache: HashMap<u32, CachedImage>,
+  /// 上次读到的放置列表代数：一致则放置列表未变，沿用上一帧零重读。
+  placements_generation: u64,
   /// 上次成功物化的尺寸：同步输出冻结期间尺寸不变才沿用渲染态（旧尺寸
   /// 的帧放不进新视口）。
   rendered_size: Cell<(usize, usize)>,
@@ -51,9 +72,6 @@ pub(super) struct GhosttyCore {
   sync_begin: Cell<Option<Instant>>,
   columns: usize,
   rows: usize,
-  /// 单元格像素（CSI 14t 等尺寸应答由核心自答，resize 时带上）。只在
-  /// `&mut self` 方法里读写，无需内部可变性。
-  cell_px: (u16, u16),
   /// 当前滚动历史上限：唯一状态源（同 alacritty 后端的 history 字段）。
   history: usize,
   palette: ColorPalette,
@@ -65,6 +83,8 @@ impl GhosttyCore {
   /// 没有可降级的形态，会话线程也无优雅出口，静默吞掉只会得到不可用
   /// 的终端——这是与 refresh「不 panic」纪律的有意分歧。
   pub(super) fn new(columns: usize, lines: usize, history: usize) -> Self {
+    // 进程级钩子先于任何终端：PNG 解码器装好，核心才认 kitty 图像的 PNG 传输
+    install_png_decoder();
     let mut terminal = Terminal::new(
       columns.min(u16::MAX as usize) as u16,
       lines.min(u16::MAX as usize) as u16,
@@ -80,22 +100,28 @@ impl GhosttyCore {
     // 不再对齐 alacritty 的 VT102 声明（ADR-060 步骤 1b：上游差异原样暴露）
     // 行数增长时把历史拉回视口（ADR-046/049 的 alacritty 行为口径）
     let _ = terminal.set_resize_pull_scrollback(true);
-    // 首版需求不含图像协议：关掉 glyph（kitty graphics）处理，程序发来
-    // 的图像序列不再分配图像对象
+    // APC 自定义字形协议维持关闭：它改变格子字形绘制，本仓渲染路径不
+    // 消费其状态。它与 kitty 图像协议无关——图像由存储上限治理（此前
+    // 的注释误把两者混为一谈），上限显式取 10 MB（核心默认同值，显式
+    // 取值避免依赖隐式默认，ADR-065）
     let _ = terminal.set_glyph_protocol_enabled(false);
+    let _ = terminal.set_kitty_image_storage_limit(Some(KITTY_IMAGE_STORAGE_LIMIT_BYTES));
     let render = RenderState::new().expect("libghostty-vt 渲染状态初始化失败");
     let row_iter = RowIterator::new().expect("libghostty-vt 行迭代器初始化失败");
     let cell_iter = CellIterator::new().expect("libghostty-vt 格迭代器初始化失败");
+    let image_iter = ImageIterator::new().expect("libghostty-vt 图像迭代器初始化失败");
     Self {
       terminal,
       render: RefCell::new(render),
       row_iter,
       cell_iter,
+      image_iter,
+      image_cache: HashMap::new(),
+      placements_generation: 0,
       rendered_size: Cell::new((0, 0)),
       sync_begin: Cell::new(None),
       columns,
       rows: lines,
-      cell_px: (0, 0),
       history,
       palette: ColorPalette::new(),
       requests: Vec::new(),
@@ -243,6 +269,78 @@ impl GhosttyCore {
       }
     }
   }
+
+  /// 读取本帧的图像放置（ADR-065）。放置列表代数与上次一致时什么都不做
+  /// ——`out.images` 沿用调用方上一帧的数据（同步输出定格期正是靠这条
+  /// 语义定格）；代数变化才重读迭代器，位图按 (image_id, generation) 走
+  /// 像素缓存。放置的视口坐标已由核心按当前回看偏移折算，直接透传。
+  fn read_images(&mut self, out: &mut ViewportFrame) {
+    let generation = self.render.get_mut().image_placements_generation();
+    if generation == self.placements_generation {
+      return;
+    }
+    out.images.clear();
+    if generation == 0 {
+      self.placements_generation = 0;
+      return;
+    }
+    let Some(graphics) = self.terminal.kitty_graphics() else {
+      return;
+    };
+    let render = self.render.get_mut();
+    // 失败不记为已消费：代数只在整趟读完后更新，下一帧仍会重试，而不是
+    // 把空列表固化到下一次放置变化（与行物化「失败不固化」同纪律）。
+    if self.image_iter.attach(render).is_err() {
+      return;
+    }
+    let mut live_ids = HashSet::new();
+    let mut complete = true;
+    while self.image_iter.next() {
+      let Ok(meta) = self.image_iter.placement() else {
+        complete = false;
+        break;
+      };
+      // 当前只接 kitty；未知协议留给支持它的层，不能拿 image_id 跨协议猜。
+      if meta.protocol != ffi::ImageProtocol::KITTY {
+        continue;
+      }
+      let layer = match meta.layer {
+        ffi::ImageLayer::BELOW_BACKGROUND => ImageLayer::BelowBackground,
+        ffi::ImageLayer::BELOW_TEXT => ImageLayer::BelowText,
+        ffi::ImageLayer::ABOVE_TEXT => ImageLayer::AboveText,
+        _ => continue,
+      };
+      let Some(bitmap) = cached_bitmap(&mut self.image_cache, &graphics, &meta) else {
+        continue;
+      };
+      live_ids.insert(meta.image_id);
+      out.images.push(ImagePlacement {
+        image_id: meta.image_id,
+        generation: meta.generation,
+        viewport_col: meta.viewport_col,
+        viewport_row: meta.viewport_row,
+        cell_offset_x: meta.cell_offset_x,
+        cell_offset_y: meta.cell_offset_y,
+        pixel_width: meta.pixel_width,
+        pixel_height: meta.pixel_height,
+        source: ImageSourceRect {
+          x: meta.source_x,
+          y: meta.source_y,
+          width: meta.source_width,
+          height: meta.source_height,
+        },
+        layer,
+        z: meta.z,
+        bitmap,
+      });
+    }
+    if !complete {
+      out.images.clear();
+      return;
+    }
+    self.image_cache.retain(|id, _| live_ids.contains(id));
+    self.placements_generation = generation;
+  }
 }
 
 /// 渲染态一格 → 中性格子。超链接 URI 只有 grid_ref 携带：带链接的格
@@ -320,6 +418,35 @@ fn materialize_viewport(
     }
   }
   cursor
+}
+
+/// (image_id, generation) 缓存的位图：generation 一致直接复用，否则从
+/// 存储重读像素（未到齐 / 图像已删 / 长度异常 = 无位图，跳过该放置）。
+/// 存储句柄是借用指针，读取即拷贝，不跨调用持有。
+fn cached_bitmap(
+  cache: &mut HashMap<u32, CachedImage>,
+  graphics: &Graphics<'_>,
+  meta: &PlacementMeta,
+) -> Option<Arc<ImageBitmap>> {
+  if let Some(cached) = cache.get(&meta.image_id)
+    && cached.generation == meta.generation
+  {
+    return Some(cached.bitmap.clone());
+  }
+  let pixels = graphics.image(meta.image_id)?.rgba_pixels()?;
+  let bitmap = Arc::new(ImageBitmap {
+    width: pixels.width,
+    height: pixels.height,
+    pixels: pixels.rgba,
+  });
+  cache.insert(
+    meta.image_id,
+    CachedImage {
+      generation: meta.generation,
+      bitmap: bitmap.clone(),
+    },
+  );
+  Some(bitmap)
 }
 
 /// 格子的超链接 URI：两条读路径（grid_ref 慢路径、渲染态格补链接）共用。
@@ -578,8 +705,7 @@ impl TerminalCore for GhosttyCore {
     }
   }
 
-  fn resize(&mut self, columns: usize, lines: usize) {
-    let (cell_w, cell_h) = self.cell_px;
+  fn resize(&mut self, columns: usize, lines: usize, cell_width: u16, cell_height: u16) {
     // 失败时核心保持旧尺寸，本地尺寸不跟进（与下方 set_scrolling_history
     // 同款 is_ok 守卫），否则读路径按新尺寸寻旧网格
     if self
@@ -587,8 +713,8 @@ impl TerminalCore for GhosttyCore {
       .resize(
         columns.min(u16::MAX as usize) as u16,
         lines.min(u16::MAX as usize) as u16,
-        u32::from(cell_w),
-        u32::from(cell_h),
+        u32::from(cell_width),
+        u32::from(cell_height),
       )
       .is_ok()
     {
@@ -631,6 +757,7 @@ impl TerminalCore for GhosttyCore {
       visible,
       blinking,
     };
+    self.read_images(out);
   }
 
   fn scroll(&mut self, lines: i32) {
@@ -715,6 +842,10 @@ impl TerminalCore for GhosttyCore {
     self.sync_begin.get().map(|begin| begin + SYNC_TIMEOUT)
   }
 
+  fn image_protocol_enabled(&self) -> bool {
+    vt::kitty_graphics_feature()
+  }
+
   fn stop_sync(&mut self) {
     if self.sync_begin.get().is_none() {
       return;
@@ -722,11 +853,6 @@ impl TerminalCore for GhosttyCore {
     // 官方的强制结束方式：直接复位模式，缓冲的内容已即时生效
     let _ = self.terminal.set_mode(Mode::SYNC_OUTPUT, false);
     self.sync_begin.set(None);
-  }
-
-  /// 同步单元格像素：核心自答 CSI 14/16/18t 时要用（共享层从 worker 传入）。
-  fn set_cell_pixels(&mut self, width: u16, height: u16) {
-    self.cell_px = (width, height);
   }
 
   /// 主题默认色推入核心：OSC 10/11/12 查询由核心自答，不知道默认色就
@@ -763,13 +889,26 @@ mod tests {
   fn resize_failure_keeps_the_previous_geometry() {
     let mut core = GhosttyCore::new(40, 3, 30);
     core.advance(b"stable");
-    core.resize(0, 3);
+    core.resize(0, 3, 8, 16);
     assert_eq!(core.columns(), 40);
     assert_eq!(core.screen_lines(), 3);
     let mut buffer = RowBuffer::default();
     core.read_row(0, &mut buffer);
     let text: String = buffer.cells[..6].iter().map(|cell| cell.c).collect();
     assert_eq!(text, "stable");
+  }
+
+  /// 行列与格像素一次生效：一次 resize 后核心即按新格像素自答像素查询，
+  /// 不依赖「先设像素再 resize」的调用顺序（ADR-065 修订 1）。
+  #[test]
+  fn resize_carries_cell_pixels_to_the_core() {
+    let mut core = GhosttyCore::new(40, 3, 30);
+    core.resize(40, 3, 10, 20);
+    core.advance(b"\x1b[14t");
+    assert!(
+      matches!(core.take_requests().as_slice(), [TermRequest::PtyWrite(reply)] if reply == "\x1b[4;60;400t"),
+      "3 行 × 20px、40 列 × 10px"
+    );
   }
 
   /// 批量物化与逐行慢路径是两条独立实现，必须给出同一张视口：未滚动

@@ -13,6 +13,7 @@
 use std::ffi::c_void;
 use std::mem::MaybeUninit;
 use std::ptr::NonNull;
+use std::sync::{Arc, Once};
 
 use ghostty_vt_sys::bindings as ffi;
 use ghostty_vt_sys::sized;
@@ -47,6 +48,17 @@ fn check(code: ffi::Result::Type) -> VtResult<()> {
     ffi::Result::SUCCESS => Ok(()),
     code => Err(vt_error(code, 0)),
   }
+}
+
+/// kitty graphics 特性是否编译进本链接的库（build_info 是进程常量，
+/// 查一次即可）。构建可按 vt-features 裁掉该特性（裁掉后图像序列被核心
+/// 消费并忽略）；契约测试据此分档断言，读路径本身无需分叉（ADR-065）。
+pub(super) fn kitty_graphics_feature() -> bool {
+  let mut enabled = false;
+  // SAFETY: 出参指针在调用期内有效；build_info 不需要终端句柄。
+  let result =
+    unsafe { ffi::ghostty_build_info(ffi::BuildInfo::KITTY_GRAPHICS, std::ptr::from_mut(&mut enabled).cast()) };
+  result == ffi::Result::SUCCESS && enabled
 }
 
 /// 256 色调色板的 ABI 形态（tagged get/set 的载荷）。
@@ -301,6 +313,25 @@ impl Terminal {
     self.set(Opt::GLYPH_PROTOCOL, &enabled)
   }
 
+  /// kitty 图像存储字节上限（ADR-065）。None 恢复核心默认 10 MB；
+  /// 构建期禁用图像协议时核心报 UNSUPPORTED，随构造的 let _ = 容忍。
+  pub(super) fn set_kitty_image_storage_limit(&mut self, limit: Option<u64>) -> VtResult<()> {
+    self.set_optional(Opt::KITTY_IMAGE_STORAGE_LIMIT, limit.as_ref())
+  }
+
+  /// kitty 图像存储的借用句柄。出参指针借用自核心，到下一次变更性调用
+  /// （vt_write/reset）前有效——读取方一趟内即取即用，不跨调用持有。
+  /// 构建期禁用图像协议（UNSUPPORTED）与空句柄都归一为 None。
+  pub(super) fn kitty_graphics(&self) -> Option<Graphics<'_>> {
+    match self.get::<ffi::KittyGraphics>(Data::KITTY_GRAPHICS) {
+      Ok(inner) if !inner.is_null() => Some(Graphics {
+        inner,
+        _borrow: std::marker::PhantomData,
+      }),
+      _ => None,
+    }
+  }
+
   // ---------- 事件 ----------
 
   /// 取走回调攒下的事件（按 VT 流产生的顺序）。
@@ -406,6 +437,27 @@ impl RenderState {
       )
     };
     check(result)
+  }
+
+  /// 放置列表代数（ADR-065）：上次 update 后放置列表的变更计数，只比较
+  /// 相等性。与上次一致 = 列表未变，可整表跳过重读；0 = 无图像或协议
+  /// 禁用。读取失败按 0 处理（无图像）。
+  pub(super) fn image_placements_generation(&self) -> u64 {
+    let mut value = MaybeUninit::<u64>::zeroed();
+    // SAFETY: 出参指针在调用期内有效。
+    let result = unsafe {
+      ffi::ghostty_render_state_get(
+        self.inner.as_ptr(),
+        ffi::RenderStateData::IMAGE_PLACEMENTS_GENERATION,
+        value.as_mut_ptr().cast(),
+      )
+    };
+    match result {
+      ffi::Result::SUCCESS =>
+      // SAFETY: 成功后已写入。
+      unsafe { value.assume_init() },
+      _ => 0,
+    }
   }
 }
 
@@ -561,6 +613,194 @@ impl Drop for CellIterator {
   fn drop(&mut self) {
     // SAFETY: 句柄独占。
     unsafe { ffi::ghostty_render_state_row_cells_free(self.inner.as_ptr()) }
+  }
+}
+
+// ---------- kitty graphics（ADR-065：渲染态放置 + 存储像素） ----------
+
+/// kitty 图像存储的借用句柄（出参指针借用自 Terminal，生命周期不外传）。
+pub(super) struct Graphics<'a> {
+  inner: ffi::KittyGraphics,
+  _borrow: std::marker::PhantomData<&'a ()>,
+}
+
+impl Graphics<'_> {
+  /// 按图像 ID 取图像句柄（同为借用指针）。空指针 = 该 ID 不存在。
+  pub(super) fn image(&self, id: u32) -> Option<Image<'_>> {
+    // SAFETY: 存储句柄在借用期内有效。
+    let inner = unsafe { ffi::ghostty_kitty_graphics_image(self.inner, id) };
+    if inner.is_null() {
+      None
+    } else {
+      Some(Image {
+        inner,
+        _borrow: std::marker::PhantomData,
+      })
+    }
+  }
+}
+
+/// 单个 kitty 图像：几何标量与解码完成的像素（PNG/zlib 在核心已解好）。
+pub(super) struct Image<'a> {
+  inner: ffi::KittyGraphicsImage,
+  _borrow: std::marker::PhantomData<&'a ()>,
+}
+
+impl Image<'_> {
+  fn get<T>(&self, tag: ffi::KittyGraphicsImageData::Type) -> VtResult<T> {
+    let mut value = MaybeUninit::<T>::zeroed();
+    let result = unsafe { ffi::ghostty_kitty_graphics_image_get(self.inner, tag, value.as_mut_ptr().cast()) };
+    check(result)?;
+    Ok(unsafe { value.assume_init() }) // SAFETY: 成功后已写入
+  }
+
+  /// 归一 RGBA8 的像素与尺寸。像素未到齐（NO_VALUE）、格式未知或长度
+  /// 对不上时返回 None。核心内存即取即拷，函数返回后不依赖借用。
+  pub(super) fn rgba_pixels(&self) -> Option<ImagePixels> {
+    let width = self.get::<u32>(ffi::KittyGraphicsImageData::WIDTH).ok()?;
+    let height = self.get::<u32>(ffi::KittyGraphicsImageData::HEIGHT).ok()?;
+    let format = self
+      .get::<ffi::KittyImageFormat::Type>(ffi::KittyGraphicsImageData::FORMAT)
+      .ok()?;
+    let raw = self.get::<ffi::String>(ffi::KittyGraphicsImageData::PIXELS).ok()?;
+    let expected = usize::try_from(u64::from(width))
+      .ok()?
+      .checked_mul(usize::try_from(height).ok()?)?;
+    let bytes =
+      // SAFETY: 成功的 PIXELS 出参指向核心内存的 raw.len 字节，本趟读取内有效。
+      unsafe { std::slice::from_raw_parts(raw.ptr, raw.len) };
+    let rgba = match format {
+      ffi::KittyImageFormat::RGBA if bytes.len() == expected * 4 => Arc::from(bytes),
+      ffi::KittyImageFormat::RGB if bytes.len() == expected * 3 => expand_rgb(bytes),
+      ffi::KittyImageFormat::GRAY_ALPHA if bytes.len() == expected * 2 => expand_gray_alpha(bytes),
+      ffi::KittyImageFormat::GRAY if bytes.len() == expected => expand_gray(bytes),
+      // PNG 不会出现（核心入库前已解码）；长度对不上按无像素处理
+      _ => return None,
+    };
+    Some(ImagePixels { width, height, rgba })
+  }
+}
+
+/// 归一后的图像像素。
+pub(super) struct ImagePixels {
+  pub(super) width: u32,
+  pub(super) height: u32,
+  pub(super) rgba: Arc<[u8]>,
+}
+
+fn expand_rgb(bytes: &[u8]) -> Arc<[u8]> {
+  bytes
+    .as_chunks::<3>()
+    .0
+    .iter()
+    .flat_map(|px| [px[0], px[1], px[2], u8::MAX])
+    .collect()
+}
+
+fn expand_gray_alpha(bytes: &[u8]) -> Arc<[u8]> {
+  bytes
+    .as_chunks::<2>()
+    .0
+    .iter()
+    .flat_map(|px| [px[0], px[0], px[0], px[1]])
+    .collect()
+}
+
+fn expand_gray(bytes: &[u8]) -> Arc<[u8]> {
+  bytes.iter().flat_map(|&v| [v, v, v, u8::MAX]).collect()
+}
+
+/// 渲染态报出的一个图像放置（位图另行按 image_id 从存储读，ADR-065）。
+#[derive(Debug)]
+pub(super) struct PlacementMeta {
+  pub(super) protocol: ffi::ImageProtocol::Type,
+  pub(super) image_id: u32,
+  pub(super) generation: u64,
+  pub(super) layer: ffi::ImageLayer::Type,
+  pub(super) z: i32,
+  pub(super) viewport_col: i32,
+  pub(super) viewport_row: i32,
+  pub(super) cell_offset_x: u32,
+  pub(super) cell_offset_y: u32,
+  pub(super) pixel_width: u32,
+  pub(super) pixel_height: u32,
+  pub(super) source_x: u32,
+  pub(super) source_y: u32,
+  pub(super) source_width: u32,
+  pub(super) source_height: u32,
+}
+
+/// 视口图像放置迭代器。attach 到快照后逐放置推进；像素未到齐的放置被
+/// 上游跳过（不会产出读不到位图的项）。
+pub(super) struct ImageIterator {
+  inner: NonNull<ffi::RenderStateImageIteratorImpl>,
+}
+
+impl ImageIterator {
+  pub(super) fn new() -> VtResult<Self> {
+    let mut raw: ffi::RenderStateImageIterator = std::ptr::null_mut();
+    // SAFETY: 出参指针在调用期内有效；成功返回非空句柄。
+    let result = unsafe { ffi::ghostty_render_state_image_iterator_new(std::ptr::null(), &raw mut raw) };
+    check(result)?;
+    Ok(Self {
+      // SAFETY: 同上。
+      inner: unsafe { NonNull::new_unchecked(raw) },
+    })
+  }
+
+  /// 装到本帧快照（IMAGE_ITERATOR 的出参就是迭代器句柄）。
+  pub(super) fn attach(&mut self, render: &RenderState) -> VtResult<()> {
+    let result = unsafe {
+      ffi::ghostty_render_state_get(
+        render.inner.as_ptr(),
+        ffi::RenderStateData::IMAGE_ITERATOR,
+        std::ptr::from_mut(&mut self.inner).cast(),
+      )
+    };
+    check(result)
+  }
+
+  /// 推进到下一放置；false = 迭代结束。
+  pub(super) fn next(&mut self) -> bool {
+    // SAFETY: 句柄独占。
+    unsafe { ffi::ghostty_render_state_image_iterator_next(self.inner.as_ptr()) }
+  }
+
+  /// 读全当前放置的绘制元数据。
+  pub(super) fn placement(&self) -> VtResult<PlacementMeta> {
+    Ok(PlacementMeta {
+      // 当前只有 kitty；读取方按协议跳过未知来源，避免将来新增协议的
+      // image_id 撞车画出别的存储里的图（上游文档要求消费方按协议分派）。
+      protocol: self.get(ffi::RenderStateImageData::PROTOCOL)?,
+      image_id: self.get(ffi::RenderStateImageData::IMAGE_ID)?,
+      generation: self.get(ffi::RenderStateImageData::IMAGE_GENERATION)?,
+      layer: self.get(ffi::RenderStateImageData::LAYER)?,
+      z: self.get(ffi::RenderStateImageData::Z)?,
+      viewport_col: self.get(ffi::RenderStateImageData::VIEWPORT_COL)?,
+      viewport_row: self.get(ffi::RenderStateImageData::VIEWPORT_ROW)?,
+      cell_offset_x: self.get(ffi::RenderStateImageData::CELL_OFFSET_X)?,
+      cell_offset_y: self.get(ffi::RenderStateImageData::CELL_OFFSET_Y)?,
+      pixel_width: self.get(ffi::RenderStateImageData::PIXEL_WIDTH)?,
+      pixel_height: self.get(ffi::RenderStateImageData::PIXEL_HEIGHT)?,
+      source_x: self.get(ffi::RenderStateImageData::SOURCE_X)?,
+      source_y: self.get(ffi::RenderStateImageData::SOURCE_Y)?,
+      source_width: self.get(ffi::RenderStateImageData::SOURCE_WIDTH)?,
+      source_height: self.get(ffi::RenderStateImageData::SOURCE_HEIGHT)?,
+    })
+  }
+
+  fn get<T>(&self, tag: ffi::RenderStateImageData::Type) -> VtResult<T> {
+    let mut value = MaybeUninit::<T>::zeroed();
+    let result = unsafe { ffi::ghostty_render_state_image_get(self.inner.as_ptr(), tag, value.as_mut_ptr().cast()) };
+    check(result)?;
+    Ok(unsafe { value.assume_init() }) // SAFETY: 成功后已写入
+  }
+}
+
+impl Drop for ImageIterator {
+  fn drop(&mut self) {
+    // SAFETY: 句柄独占。
+    unsafe { ffi::ghostty_render_state_image_iterator_free(self.inner.as_ptr()) }
   }
 }
 
@@ -787,6 +1027,81 @@ unsafe extern "C" fn cb_render_hold(_t: ffi::Terminal, ud: *mut c_void, held: bo
   shared.events.push(VtEvent::RenderHold(held));
 }
 
+// ---------- 进程级系统钩子：PNG 解码 ----------
+
+/// 安装 PNG 解码钩子（进程级，只装一次）。libghostty-vt 不带 PNG 解码器，
+/// `DECODE_PNG` 不装则 kitty 图像协议的 PNG 传输恒被拒（ADR-065 修订 2）。
+/// `ghostty_sys_set` 自身不保证线程安全：`Once` 让并发首建在这里排队，
+/// 装完才轮到各线程的 `Terminal::new`。
+pub(super) fn install_png_decoder() {
+  static PNG_DECODER: Once = Once::new();
+  PNG_DECODER.call_once(|| {
+    // value 是回调函数地址本身（sys.h 示例的 `&ghostty_sys_log_stderr` 在 C 里
+    // 即函数指针），不是指向函数指针变量的指针——传错会被当成代码地址调用
+    let callback: ffi::SysDecodePngFn = Some(cb_decode_png);
+    let value = callback.map_or(std::ptr::null(), |decode| decode as *const c_void);
+    // 构建期裁掉 kitty graphics 的核心不认该选项（UNSUPPORTED）：没有 PNG 可解
+    let _ = unsafe { ffi::ghostty_sys_set(ffi::SysOption::DECODE_PNG, value) };
+  });
+}
+
+/// PNG 解码回调：按 sys.h 契约用库的分配器出像素缓冲，返回 true 后缓冲归库
+/// 所有、由库用同一分配器释放。
+///
+/// # Safety
+/// `allocator` 是库借出的分配器，仅回调期间有效，只可原样交回
+/// `ghostty_alloc`/`ghostty_free`；`data`/`data_len` 是库借出的 PNG 字节；
+/// `out` 由库清零后交来填写。
+unsafe extern "C" fn cb_decode_png(
+  _userdata: *mut c_void,
+  allocator: *const ffi::Allocator,
+  data: *const u8,
+  data_len: usize,
+  out: *mut ffi::SysImage,
+) -> bool {
+  if data.is_null() {
+    return false;
+  }
+  // SAFETY: (data, data_len) 是库借出的字节切片
+  let png = unsafe { std::slice::from_raw_parts(data, data_len) };
+  let Some(rgba) = decode_png_rgba(png) else {
+    return false;
+  };
+  let (width, height) = rgba.dimensions();
+  let pixels = rgba.into_raw();
+  // 分配器按单图内存上限拒配（返回 NULL）：按契约当失败处理
+  let buffer = unsafe { ffi::ghostty_alloc(allocator, pixels.len()) };
+  if buffer.is_null() {
+    return false;
+  }
+  // SAFETY: 缓冲刚按 pixels.len() 分配；源是独立的 Rust 缓冲，两者不重叠
+  unsafe { std::ptr::copy_nonoverlapping(pixels.as_ptr(), buffer, pixels.len()) };
+  // SAFETY: out 由库提供、回调期间有效
+  unsafe {
+    out.write(ffi::SysImage {
+      width,
+      height,
+      data: buffer,
+      data_len: pixels.len(),
+    })
+  };
+  true
+}
+
+/// PNG 字节 → `GhosttySysImage` 的像素布局（自上而下、无行距的 RGBA8）。
+/// 16 位深、调色板与 tRNS 透明一律归一到 8 位 RGBA；解码失败是 None。
+///
+/// 解码发生在核心的存储限额之前，默认 `image` 限额允许单图 512 MiB：
+/// 远端只要发一个畸形 PNG 就能让宿主瞬时分配大块内存。这里压到 64 MiB
+/// ——核心的 10 MB 存储上限远小于它，正常图不受影响。
+fn decode_png_rgba(png: &[u8]) -> Option<image::RgbaImage> {
+  let mut reader = image::ImageReader::with_format(std::io::Cursor::new(png), image::ImageFormat::Png);
+  let mut limits = image::Limits::default();
+  limits.max_alloc = Some(64 * 1024 * 1024);
+  reader.limits(limits);
+  Some(reader.decode().ok()?.into_rgba8())
+}
+
 // ---------- 中性小类型 ----------
 
 /// 终端模式（值 + DEC/ANSI 类别位）。u16 的第 15 位标 ANSI，与上游一致。
@@ -881,8 +1196,9 @@ pub(super) enum StyleColorRepr {
 /// （同一 sha256 pin），tag 集合封闭，实际不可达；上游此路会报
 /// InvalidValue 使整格按空白处理，这里简化为未设置色。
 pub(super) fn read_style_color(color: ffi::StyleColor) -> StyleColorRepr {
-  // 1.0 起 tag 是裸 u8（不再是枚举字段），与 StyleColorTag 常量对齐比较
-  match u32::from(color.tag) {
+  // 1.0 起 tag 是裸 u8（不再是枚举字段）；StyleColorTag 常量的 Type 是
+  // c_int（ModuleConsts 按规范类型生成，再生成版本间稳定），升位对齐比较
+  match i32::from(color.tag) {
     ffi::StyleColorTag::NONE => StyleColorRepr::None,
     // SAFETY: tag 为 PALETTE 时 union 活动字段是 palette
     ffi::StyleColorTag::PALETTE => StyleColorRepr::Palette(unsafe { color.value.palette }),

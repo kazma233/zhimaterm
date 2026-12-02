@@ -10,18 +10,22 @@ use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::{
-  App, BorderStyle, Bounds, Edges, Font, FontStyle, FontWeight, Hsla, Pixels, Point, SharedString, StrikethroughStyle,
-  TextAlign, TextRun, UnderlineStyle, Window, fill, point, px, quad, rgb, rgba, size, transparent_black,
-  underline_y_offset,
+  App, BorderStyle, Bounds, Corners, Edges, Font, FontStyle, FontWeight, Hsla, Pixels, Point, RenderImage,
+  SharedString, StrikethroughStyle, TextAlign, TextRun, UnderlineStyle, Window, fill, point, px, quad, rgb, rgba, size,
+  transparent_black, underline_y_offset,
 };
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthChar;
 
 use zhimaterm_base::font::CellMetrics;
 use zhimaterm_base::input::CellSide;
-use zhimaterm_terminal::{CursorKind, SearchHighlight, TerminalLink, TerminalRun, TerminalSnapshot, UnderlineKind};
+use zhimaterm_terminal::{
+  CursorKind, ImageLayer, ImagePlacement, ImageSourceRect, SearchHighlight, TerminalLink, TerminalRun,
+  TerminalSnapshot, UnderlineKind,
+};
 
 /// 由终端区域尺寸推算行列数，下限与终端模型一致（至少 2 列 1 行）。
 pub fn grid_size(bounds: Bounds<Pixels>, metrics: CellMetrics) -> (usize, usize) {
@@ -157,6 +161,90 @@ impl OffsetsCache {
   }
 }
 
+/// kitty 图像纹理的上传备忘（ADR-065）：键 (图像 id, 像素代数, 裁剪矩形)，
+/// 同图多裁剪各成一张。位图本体随快照携带（Arc），逐出只丢「已上传」标记
+/// 不丢数据，重新可见时再传一次即可。渲染态按视口采集，快照的图像列表随
+/// 滚动增减，因此不按「不在列表」逐出（否则回看滚动会把纹理反复抖出）；
+/// 字节预算超限整体清空（与 [`OffsetsCache`] 同纪律）。
+#[derive(Default)]
+pub struct ImageTextures {
+  entries: HashMap<ImageTextureKey, (usize, Arc<RenderImage>)>,
+  bytes: usize,
+}
+
+/// 纹理字节预算：核心侧图像存储上限 10 MB，纹理副本按同量级封顶。
+const IMAGE_TEXTURE_BUDGET_BYTES: usize = 32 * 1024 * 1024;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct ImageTextureKey {
+  image_id: u32,
+  generation: u64,
+  source: ImageSourceRect,
+}
+
+impl ImageTextureKey {
+  fn of(placed: &ImagePlacement) -> Self {
+    Self {
+      image_id: placed.image_id,
+      generation: placed.generation,
+      source: placed.source,
+    }
+  }
+}
+
+impl ImageTextures {
+  /// Frame 事件时预热：本帧要画的放置都先建好纹理（绘制路径只读）。
+  pub fn sync(&mut self, snapshot: &TerminalSnapshot) {
+    for placed in &snapshot.images {
+      self.texture(placed);
+    }
+  }
+
+  /// 只读取：绘制路径用。未预热（理论上不发生）返回 None 跳过绘制。
+  pub fn get(&self, placed: &ImagePlacement) -> Option<Arc<RenderImage>> {
+    self
+      .entries
+      .get(&ImageTextureKey::of(placed))
+      .map(|(_, texture)| Arc::clone(texture))
+  }
+
+  fn texture(&mut self, placed: &ImagePlacement) -> Arc<RenderImage> {
+    let key = ImageTextureKey::of(placed);
+    if let Some((_, texture)) = self.entries.get(&key) {
+      return Arc::clone(texture);
+    }
+    let bytes = placed.source.width as usize * placed.source.height as usize * 4;
+    if self.bytes + bytes > IMAGE_TEXTURE_BUDGET_BYTES {
+      self.entries.clear();
+      self.bytes = 0;
+    }
+    let texture = Arc::new(RenderImage::new(smallvec::smallvec![cropped_bgra_frame(placed)]));
+    self.entries.insert(key, (bytes, Arc::clone(&texture)));
+    self.bytes += bytes;
+    texture
+  }
+}
+
+/// 位图 + 裁剪矩形 → BGRA 帧。裁剪按交集钳制；字节序与 gpui 的解码路径
+/// 同款——RGBA 存进 `RgbaImage` 容器前 R/B 互换（渲染器按 BGRA 消费）。
+fn cropped_bgra_frame(placed: &ImagePlacement) -> image::Frame {
+  let bitmap = &placed.bitmap;
+  let x = placed.source.x.min(bitmap.width);
+  let y = placed.source.y.min(bitmap.height);
+  let width = placed.source.width.min(bitmap.width - x);
+  let height = placed.source.height.min(bitmap.height - y);
+  let mut buffer = Vec::with_capacity(width as usize * height as usize * 4);
+  for row in 0..height {
+    let start = ((y + row) as usize * bitmap.width as usize + x as usize) * 4;
+    let row_bytes = &bitmap.pixels[start..start + width as usize * 4];
+    for pixel in row_bytes.as_chunks::<4>().0 {
+      buffer.extend_from_slice(&[pixel[2], pixel[1], pixel[0], pixel[3]]);
+    }
+  }
+  let image = image::RgbaImage::from_raw(width, height, buffer).expect("缓冲长度与尺寸一致");
+  image::Frame::new(image)
+}
+
 /// 网格绘制参数：每帧由终端视图组装一次，字形与背景都在这里落地。
 /// `offsets` 是跨帧复用的格偏移缓存：绘制器每帧重组，缓存由视图持有、
 /// 经 Rc 带进每帧的绘制器。
@@ -191,11 +279,99 @@ pub struct GridPainter {
   pub offsets: Rc<RefCell<OffsetsCache>>,
 }
 
+/// 逐段绘制的一遍：背景衬底、字形装饰与光标分三趟，中间让图像层按上游
+/// 语义插入。光标单独一趟，保证三层图像都在它下面（ADR-065）。
+enum GridPass {
+  Backgrounds,
+  Text,
+  Cursor,
+}
+
 impl GridPainter {
-  /// 立即模式绘制整个网格：先画每段背景 quad，再画字形。每帧调用一次。
-  /// `snapshot` 必须不借自 `cx`（调用方用 Arc 持有），否则与 paint 的
-  /// `&mut App` 冲突。
-  pub fn paint(&self, bounds: Bounds<Pixels>, snapshot: &TerminalSnapshot, window: &mut Window, cx: &mut App) {
+  /// 立即模式绘制整个网格。图像按层穿插（ADR-065，上游口径的绘制顺序）：
+  /// 背景下层图像 → 逐段背景与搜索高亮 → 文字下层图像 → 字形与装饰 →
+  /// 文字上层图像 → 光标，最后 IME 组合区与回看标记。光标在最后一条图像
+  /// 层之上：块状光标连同文字一起重画，竖线/空心光标只叠光标本身。每帧
+  /// 调用一次。`snapshot` 必须不借自 `cx`（调用方用 Arc 持有），否则与
+  /// paint 的 `&mut App` 冲突。
+  pub fn paint(
+    &self,
+    bounds: Bounds<Pixels>,
+    snapshot: &TerminalSnapshot,
+    textures: &ImageTextures,
+    window: &mut Window,
+    cx: &mut App,
+  ) {
+    self.paint_image_layer(bounds, snapshot, textures, ImageLayer::BelowBackground, window);
+    self.paint_grid_pass(bounds, snapshot, GridPass::Backgrounds, window, cx);
+    self.paint_image_layer(bounds, snapshot, textures, ImageLayer::BelowText, window);
+    self.paint_grid_pass(bounds, snapshot, GridPass::Text, window, cx);
+    self.paint_image_layer(bounds, snapshot, textures, ImageLayer::AboveText, window);
+    self.paint_grid_pass(bounds, snapshot, GridPass::Cursor, window, cx);
+
+    if let Some(preedit) = self.preedit.as_deref() {
+      self.paint_preedit(preedit, bounds, snapshot, window, cx);
+    }
+
+    // 回看标记画在最后，落在网格左侧的留白间隙里：占满行高、宽 4px、
+    // 在间隙内居中，不覆盖首格文字。留白为 0（无内边距）时贴左缘的旧行为。
+    // 从锚点行沿滚动方向铺一条最多 10 行的渐隐拖尾（ADR-064 修订）。
+    if let Some(marker) = self.scroll_marker {
+      let width = 4.;
+      let left =
+        f32::from(bounds.origin.x) - self.scroll_marker_gutter + (self.scroll_marker_gutter - width).max(0.) / 2.;
+      for (row, opacity) in scroll_marker_trail(marker, snapshot.rows.len()) {
+        let top = bounds.origin.y + px(self.metrics.height * row as f32);
+        window.paint_quad(fill(
+          Bounds::new(point(px(left), top), size(px(width), px(self.metrics.height))),
+          self
+            .scroll_marker_color
+            .alpha(self.scroll_marker_color.a * opacity * marker.alpha),
+        ));
+      }
+    }
+  }
+
+  /// 一层图像放置：层内按 z 升序（层序即绘制序，上游头文件口径）。坐标
+  /// 是核心已按回看偏移折算的视口格加像素级格内偏移。放置可以按完整尺寸
+  /// 越过视口（overscan 行、fixed/relative 放置的负坐标），可见区以
+  /// `bounds` 交给 `paint_image` 求交，不能拿放置矩形自己当裁剪区。
+  fn paint_image_layer(
+    &self,
+    bounds: Bounds<Pixels>,
+    snapshot: &TerminalSnapshot,
+    textures: &ImageTextures,
+    layer: ImageLayer,
+    window: &mut Window,
+  ) {
+    let mut selected: Vec<&ImagePlacement> = snapshot.images.iter().filter(|placed| placed.layer == layer).collect();
+    selected.sort_by_key(|placed| placed.z);
+    for placed in selected {
+      let Some(texture) = textures.get(placed) else { continue };
+      let left =
+        bounds.origin.x + px(self.metrics.width * placed.viewport_col as f32) + px(placed.cell_offset_x as f32);
+      let top =
+        bounds.origin.y + px(self.metrics.height * placed.viewport_row as f32) + px(placed.cell_offset_y as f32);
+      let rect = Bounds::new(
+        point(left, top),
+        size(px(placed.pixel_width as f32), px(placed.pixel_height as f32)),
+      );
+      let _ = window.paint_image(bounds, rect, Corners::default(), texture, 0, false);
+    }
+  }
+
+  /// 逐段网格绘制的一遍：`Backgrounds` 画段背景与搜索高亮（图像的下层
+  /// 衬底），`Text` 画字形与装饰，`Cursor` 在全部图像层之后重画光标。
+  /// 三遍共用同一份几何推导，保证图像层能按上游语义插进「格背景之上、
+  /// 文字之下」的缝隙，同时光标始终压在最上层。
+  fn paint_grid_pass(
+    &self,
+    bounds: Bounds<Pixels>,
+    snapshot: &TerminalSnapshot,
+    pass: GridPass,
+    window: &mut Window,
+    cx: &mut App,
+  ) {
     for (row_index, runs) in snapshot.rows.iter().enumerate() {
       let mut column = 0usize;
       for run in runs {
@@ -223,32 +399,8 @@ impl GridPainter {
           background
         };
         let run_width = px(self.metrics.width * run.columns as f32);
-        window.paint_quad(fill(
-          Bounds::new(origin, size(run_width, px(self.metrics.height))),
-          rgb(block),
-        ));
-
-        // 搜索高亮叠在段背景之上、字形之下：只覆盖与匹配区间相交的格
-        if let Some(highlight) = &self.search_highlight
-          && highlight.row == row_index
-        {
-          let run_start = column;
-          let run_end = column + run.columns;
-          let start = highlight.columns.start.max(run_start);
-          let end = highlight.columns.end.min(run_end);
-          if start < end {
-            window.paint_quad(fill(
-              Bounds::new(
-                point(bounds.origin.x + px(self.metrics.width * start as f32), origin.y),
-                size(px(self.metrics.width * (end - start) as f32), px(self.metrics.height)),
-              ),
-              self.search_highlight_color,
-            ));
-          }
-        }
-
         // 链接平时不改变外观（核心也不给链接加下划线），悬停时才提示可点；
-        // 程序自己给链接文字设的下划线样式保留原样
+        // 程序自己给链接文字设的下划线样式保留原样。Text 与光标重画共用。
         let hovered_here = self.hovered.is_some_and(|(hovered_column, hovered_row)| {
           hovered_row == row_index && hovered_column >= column && hovered_column < column + run.columns
         }) || self
@@ -260,38 +412,60 @@ impl GridPainter {
         } else {
           run.underline
         };
-        // 隐藏文本（SGR 8）只占格：背景、选区与光标照常，字形与装饰都不画
-        if !run.hidden {
-          self.paint_run(run, origin, foreground, underline, window, cx);
-        }
-        if is_cursor && self.cursor_hollow {
-          self.paint_cursor_outline(origin, run_width, snapshot.cursor_color, window);
-        } else if is_cursor && !block_cursor {
-          self.paint_cursor_bar(origin, run_width, snapshot.cursor_shape, snapshot.cursor_color, window);
+        match pass {
+          GridPass::Backgrounds => {
+            window.paint_quad(fill(
+              Bounds::new(origin, size(run_width, px(self.metrics.height))),
+              rgb(block),
+            ));
+
+            // 搜索高亮叠在段背景之上、字形之下：只覆盖与匹配区间相交的格
+            if let Some(highlight) = &self.search_highlight
+              && highlight.row == row_index
+            {
+              let run_end = column + run.columns;
+              let start = highlight.columns.start.max(column);
+              let end = highlight.columns.end.min(run_end);
+              if start < end {
+                window.paint_quad(fill(
+                  Bounds::new(
+                    point(bounds.origin.x + px(self.metrics.width * start as f32), origin.y),
+                    size(px(self.metrics.width * (end - start) as f32), px(self.metrics.height)),
+                  ),
+                  self.search_highlight_color,
+                ));
+              }
+            }
+          }
+          GridPass::Text => {
+            // 隐藏文本（SGR 8）只占格：背景、选区与光标照常，字形与装饰都不画。
+            // 块状光标的字形留到 Cursor 趟重画，避免同一字形叠两遍变粗。
+            if !run.hidden && !block_cursor {
+              self.paint_run(run, origin, foreground, underline, window, cx);
+            }
+          }
+          GridPass::Cursor => {
+            // 光标压在全部图像层之上。块状光标连文字一起画（Text 趟为它
+            // 让位，否则 AboveText 图像会盖住字形、不盖背景）；竖线/空心
+            // 光标只叠自身。
+            if is_cursor {
+              if block_cursor {
+                window.paint_quad(fill(
+                  Bounds::new(origin, size(run_width, px(self.metrics.height))),
+                  rgb(snapshot.cursor_color),
+                ));
+                if !run.hidden {
+                  self.paint_run(run, origin, foreground, underline, window, cx);
+                }
+              } else if self.cursor_hollow {
+                self.paint_cursor_outline(origin, run_width, snapshot.cursor_color, window);
+              } else {
+                self.paint_cursor_bar(origin, run_width, snapshot.cursor_shape, snapshot.cursor_color, window);
+              }
+            }
+          }
         }
         column += run.columns;
-      }
-    }
-
-    if let Some(preedit) = self.preedit.as_deref() {
-      self.paint_preedit(preedit, bounds, snapshot, window, cx);
-    }
-
-    // 回看标记画在最后，落在网格左侧的留白间隙里：占满行高、宽 4px、
-    // 在间隙内居中，不覆盖首格文字。留白为 0（无内边距）时贴左缘的旧行为。
-    // 从锚点行沿滚动方向铺一条最多 10 行的渐隐拖尾（ADR-064 修订）。
-    if let Some(marker) = self.scroll_marker {
-      let width = 4.;
-      let left =
-        f32::from(bounds.origin.x) - self.scroll_marker_gutter + (self.scroll_marker_gutter - width).max(0.) / 2.;
-      for (row, opacity) in scroll_marker_trail(marker, snapshot.rows.len()) {
-        let top = bounds.origin.y + px(self.metrics.height * row as f32);
-        window.paint_quad(fill(
-          Bounds::new(point(px(left), top), size(px(width), px(self.metrics.height))),
-          self
-            .scroll_marker_color
-            .alpha(self.scroll_marker_color.a * opacity * marker.alpha),
-        ));
       }
     }
   }

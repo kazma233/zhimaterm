@@ -445,6 +445,59 @@ pub struct CursorCell {
   pub foreground: u32,
 }
 
+/// 图像放置的绘制层：kitty 图像协议的 z 序三档（ADR-065）。绘制顺序按
+/// 上游头文件口径：背景下 → 格背景 → 文字下 → 文字 → 文字上，层内按 z
+/// 升序——层就是 z 序的粗分档，视图不再自己解释原始 z 值。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImageLayer {
+  BelowBackground,
+  BelowText,
+  AboveText,
+}
+
+/// 图像位图：核心存储里已解码（PNG/zlib 入库前解好），归一 RGBA8。
+/// 像素本体 `Arc` 共享：同一图像多放置、快照跨帧引用都不复制。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImageBitmap {
+  pub width: u32,
+  pub height: u32,
+  /// RGBA8，`len == width * height * 4`。
+  pub pixels: Arc<[u8]>,
+}
+
+/// 图像采样矩形（图像像素坐标）：放置只画位图的这个子区。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ImageSourceRect {
+  pub x: u32,
+  pub y: u32,
+  pub width: u32,
+  pub height: u32,
+}
+
+/// 一个图像放置：渲染态给出的绘制元数据 + 位图引用（ADR-065）。
+///
+/// 视口列/行以视口左上格为原点、已按回看偏移折算（可为负 = 已滚入
+/// 历史）；绘制矩形 = 视口原点 + (列×格宽 + 水平偏移, 行×格高 +
+/// 垂直偏移)，尺寸 `pixel_width × pixel_height`（程序可要求缩放显示）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImagePlacement {
+  pub image_id: u32,
+  /// 像素代数：位图内容任何变化（重发、换帧）都会改变；与 `image_id`
+  /// 一起构成后端像素缓存与视图纹理缓存的键。
+  pub generation: u64,
+  pub viewport_col: i32,
+  pub viewport_row: i32,
+  pub cell_offset_x: u32,
+  pub cell_offset_y: u32,
+  pub pixel_width: u32,
+  pub pixel_height: u32,
+  pub source: ImageSourceRect,
+  pub layer: ImageLayer,
+  /// 层内次序，小者先画。
+  pub z: i32,
+  pub bitmap: Arc<ImageBitmap>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TerminalSnapshot {
   pub columns: usize,
@@ -455,6 +508,9 @@ pub struct TerminalSnapshot {
   pub cursor_cell: Option<CursorCell>,
   /// 备用屏是否激活（vim/htop 等全屏程序在跑）：关闭确认据此判定。
   pub alt_screen: bool,
+  /// 当前屏的图像放置（ADR-065，ghostty 后端才有数据）：备用屏激活时
+  /// 只带备用屏的放置，主屏图像被隔离。
+  pub images: Vec<ImagePlacement>,
   /// 当前搜索匹配的高亮（ADR-015）：视口行号 + 列区间（尾列为排他端）。
   /// 单次匹配不跨行，因此至多一段；没有活动匹配时为 None。
   pub search_highlight: Option<SearchHighlight>,
@@ -547,6 +603,9 @@ pub struct TerminalModel {
   viewport: backend::ViewportFrame,
   /// 当前尺寸：视口坐标的基准，与后端同步。
   size: Size,
+  /// 当前单元格像素：与 `size` 一起构成完整几何，经
+  /// [`apply_geometry`](Self::apply_geometry) 整体落到后端。
+  cell_px: (u16, u16),
   /// 当前主题的配色方案：网格存的是语义色，每帧快照时才按它解析成 RGB。
   scheme: Arc<ColorScheme>,
   /// 当前搜索匹配（ADR-015）：网格坐标，快照据此生成视口内的高亮区间。
@@ -620,6 +679,7 @@ impl TerminalModel {
       buffer: RowBuffer::default(),
       viewport: backend::ViewportFrame::new(),
       size: Size { columns, lines },
+      cell_px: (0, 0),
       scheme,
       search_match: None,
       selection: None,
@@ -681,24 +741,42 @@ impl TerminalModel {
     self.core.sync_deadline()
   }
 
+  /// kitty 图像协议是否随当前后端的核心编译启用（ADR-065）：false 时
+  /// 图像序列被核心消费并忽略，快照 `images` 恒空。能力由链接的核心
+  /// 构建决定，不在用户手里；契约测试据此分档断言。
+  pub fn image_protocol_enabled(&self) -> bool {
+    self.core.image_protocol_enabled()
+  }
+
   /// 强制结束同步输出，把缓冲的输出回放进网格。超时兜底专用；正常的 ESU 由核心自己处理。
   pub fn stop_sync(&mut self) {
     self.core.stop_sync();
   }
 
-  /// 同步单元格像素尺寸：查询应答由核心自答的后端（ghostty）需要，
-  /// 其余后端默认无操作。随 Resize 命令从 worker 传入。
-  pub fn set_cell_pixels(&mut self, width: u16, height: u16) {
-    self.core.set_cell_pixels(width, height);
-  }
-
-  pub fn resize(&mut self, columns: usize, lines: usize) {
-    let size = Size {
+  /// 把一份几何整体落到后端：行列与单元格像素一次生效。几何查询的自答
+  /// （CSI 14t 等）与图像放置模板都以核心侧格像素为准，只更新一半会让
+  /// 核心停在另一半的旧值上——会话启动时只按行列建模型，新会话在窗口
+  /// 变化前像素查询不应答、图像不显示（ADR-065 修订 1）。
+  pub fn apply_geometry(&mut self, columns: usize, lines: usize, cell_width: u16, cell_height: u16) {
+    self.size = Size {
       columns: columns.max(2),
       lines: lines.max(1),
     };
-    self.core.resize(size.columns, size.lines);
-    self.size = size;
+    self.set_cell_pixels(cell_width, cell_height);
+  }
+
+  /// 改行列，单元格像素沿用当前值。
+  pub fn resize(&mut self, columns: usize, lines: usize) {
+    let (cell_width, cell_height) = self.cell_px;
+    self.apply_geometry(columns, lines, cell_width, cell_height);
+  }
+
+  /// 改单元格像素，行列沿用当前值；立即整体同步到后端，不等下一次
+  /// resize。
+  pub fn set_cell_pixels(&mut self, width: u16, height: u16) {
+    self.cell_px = (width, height);
+    let Size { columns, lines } = self.size;
+    self.core.resize(columns, lines, width, height);
   }
 
   /// 按行滚动视口。正值表示回看更早的历史，负值回到更近的输出。
@@ -1002,6 +1080,7 @@ impl TerminalModel {
       history_size,
       cursor_cell,
       alt_screen: self.core.modes().alt_screen,
+      images: self.viewport.images.clone(),
       search_highlight: self.search_highlight(display_offset),
       cursor_color: cursor,
       default_foreground: foreground,

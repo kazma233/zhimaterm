@@ -16,10 +16,14 @@ zhimaterm-session = { path = "../session" }
 zhimaterm-connections = { path = "../connections" }
 anyhow = "1"
 chrono = "0.4"
+# kitty 图像纹理构造（ADR-065）：Frame/RgbaImage 与 gpui 内部解码共用同一
+# 版本面（0.25 / smallvec 1.6），渲染器按 BGRA 消费
+image = "0.25"
 gpui = { package = "gpui-pre", version = "=0.3.12" }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.12", features = ["font-kit", "runtime_shaders", "wayland", "x11"] }
 regex = "1"
 serde = { version = "=1.0.229", features = ["derive"] }
+smallvec = "1.6"
 serde_json = "=1.0.151"
 unicode-segmentation = "1"
 unicode-width = "0.2"

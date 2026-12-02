@@ -325,6 +325,10 @@ pub(super) struct ViewportFrame {
   pub(super) history: usize,
   /// 光标状态。
   pub(super) cursor: CursorState,
+  /// 当前屏的图像放置（ADR-065，ghostty 后端才有数据）。跨帧语义归
+  /// 后端的图像读取：`reset` 只复位行，放置列表由读取方决定沿用或重建
+  /// （放置列表代数一致时沿用上一帧，同步输出定格期依赖这条语义）。
+  pub(super) images: Vec<crate::ImagePlacement>,
 }
 
 impl ViewportFrame {
@@ -340,10 +344,12 @@ impl ViewportFrame {
         visible: true,
         blinking: false,
       },
+      images: Vec::new(),
     }
   }
 
-  /// 对齐到给定尺寸并复位为空白行（保留已分配容量）。
+  /// 对齐到给定尺寸并复位为空白行（保留已分配容量）。不清 `images`：
+  /// 放置的沿用/重建是图像读取方的职责（见字段注释）。
   pub(super) fn reset(&mut self, columns: usize, rows: usize) {
     self.rows.resize_with(rows, RowBuffer::default);
     for row in &mut self.rows {
@@ -532,8 +538,10 @@ pub(super) trait TerminalCore: GridView {
   /// 喂入 PTY/SSH 输出的原始字节。
   fn advance(&mut self, bytes: &[u8]);
 
-  /// 改尺寸（列、行）。
-  fn resize(&mut self, columns: usize, lines: usize);
+  /// 改几何：行列与单元格像素一次生效。核心自答几何查询（CSI 14/16/18t）
+  /// 与图像放置模板都以核心侧格像素为准，后端不得只拿到一半（ADR-065
+  /// 修订 1）；应答走 worker 拼装的后端用不到像素。
+  fn resize(&mut self, columns: usize, lines: usize, cell_width: u16, cell_height: u16);
 
   /// 视口滚动：正值回看更早的历史，负值回到更近的输出。
   fn scroll(&mut self, lines: i32);
@@ -577,13 +585,14 @@ pub(super) trait TerminalCore: GridView {
   /// 同步输出（私有模式 2026）的超时时刻。没有同步输出时为 None。
   fn sync_deadline(&self) -> Option<Instant>;
 
+  /// kitty 图像协议是否随链接的核心编译启用（ADR-065）。false = 图像
+  /// 序列被核心消费并忽略，快照 `images` 恒空；真实读路径随 true 生效。
+  fn image_protocol_enabled(&self) -> bool {
+    false
+  }
+
   /// 强制结束同步输出，把缓冲的输出回放进网格。超时兜底专用。
   fn stop_sync(&mut self);
-
-  /// 同步单元格像素尺寸：核心自答几何查询（CSI 14/16/18t）的后端需要它
-  /// 作为应答输入，由 worker 随 Resize 命令传入；应答走 worker 拼装的
-  /// 后端用不到，默认无操作。
-  fn set_cell_pixels(&mut self, _width: u16, _height: u16) {}
 
   /// 推送主题默认色：颜色查询自答的后端拿它当应答输入（ghostty 推给核心
   /// 自答，alacritty 存 `ThemeDefaults`），没推则不应答；对 ghostty

@@ -156,6 +156,8 @@ pub struct TerminalView {
   /// 钉位绘制的格偏移跨帧缓存：行内容不变时每帧免去重复的 grapheme 聚类
   /// （见 grid::OffsetsCache）。
   offsets_cache: Rc<RefCell<grid::OffsetsCache>>,
+  /// kitty 图像纹理缓存（ADR-065）：Frame 事件预热、绘制只读。
+  image_textures: Rc<RefCell<grid::ImageTextures>>,
   /// 触摸板以像素为单位连续滚动，累积不足一格的小增量，避免被四舍五入丢弃
   scroll_remainder: f32,
   /// 横向滚动同理，按格宽换算
@@ -356,6 +358,7 @@ impl TerminalView {
       scrollback,
       last_size: Rc::new(Cell::new(grid::GridGeometry::default())),
       offsets_cache: Rc::new(RefCell::new(grid::OffsetsCache::default())),
+      image_textures: Rc::new(RefCell::new(grid::ImageTextures::default())),
       scroll_remainder: 0.0,
       scroll_remainder_x: 0.0,
       window_active: true,
@@ -985,6 +988,8 @@ impl TerminalView {
           self.scroll_marker_at = None;
         }
         let blinking = snapshot.cursor_blinking;
+        // 图像纹理预热：绘制路径只读，纹理必须在事件侧建好（ADR-065）
+        self.image_textures.borrow_mut().sync(&snapshot);
         self.snapshot = Some(Arc::new(snapshot));
         // 首个画面到达时闪现内核身份：一次性，重连不重闪
         if !self.backend_badge_done {
@@ -2395,10 +2400,12 @@ impl TerminalView {
         canvas(move |_, _, _| (), {
           let view_entity = view_entity.clone();
           move |bounds, _, window, cx| {
-            let Some(snapshot) = view_entity.read(cx).snapshot.clone() else {
+            let view = view_entity.read(cx);
+            let Some(snapshot) = view.snapshot.clone() else {
               return;
             };
-            painter.paint(bounds, &snapshot, window, cx);
+            let textures = view.image_textures.clone();
+            painter.paint(bounds, &snapshot, &textures.borrow(), window, cx);
           }
         })
         .absolute()

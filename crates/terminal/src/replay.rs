@@ -68,6 +68,14 @@ pub(super) fn assert_snapshot_is_coherent(snapshot: &TerminalSnapshot, context: 
       );
     }
   }
+  // 图像放置不变量（ADR-065）：位图长度与尺寸一致
+  for image in &snapshot.images {
+    assert_eq!(
+      image.bitmap.pixels.len(),
+      image.bitmap.width as usize * image.bitmap.height as usize * 4,
+      "{context}: 图像位图长度与尺寸不符"
+    );
+  }
 }
 
 /// 同一状态连续快照必须完全一致：快照不能夹带会自行变化的内容（例如残留 damage）。

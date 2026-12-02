@@ -207,7 +207,7 @@ impl TerminalCore for AlacrittyCore {
     }
   }
 
-  fn resize(&mut self, columns: usize, lines: usize) {
+  fn resize(&mut self, columns: usize, lines: usize, _cell_width: u16, _cell_height: u16) {
     self.size = TerminalSize { columns, lines };
     self.term.resize(self.size);
   }
