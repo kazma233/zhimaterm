@@ -42,6 +42,10 @@ SetCursorPos + mouse_event 真实输入驱动（与真人点击同机制，坐�
   本轮自动化验收中 R 无响应即由 IME 引起，切换输入法后立即恢复）。
 - 手写 `settings.json` / `connections.json` 用 UTF-8 **无 BOM**（带 BOM
   serde_json 解析失败设置被静默丢弃）。
+- **自动化验收一律先按本注记走**（2026-11-30 教训）：kitty 图像验收没用隔离
+  实例与 2222 测试 sshd，直接改了真实 settings/connections/known_hosts 和
+  22 端口的系统 sshd（还用 `>` 覆盖了 `authorized_keys`），事后才逐项复原。
+  往 WSL root 写文件前先看原内容。
 
 ## 发现的 bug（待修，勿删）
 
@@ -218,6 +222,32 @@ Linux（实机，Wayland/X11 各一遍）：
   整体淡出消失，继续滚动会刷新 1s 计时，消失后再滚动会重新锚定。
 - 搜索条、转发卡片、SFTP/探针面板与状态底栏不被留白或描边遮挡。
 
+## kitty 图像协议补验（ADR-065，2026-11-30 已验一部分）
+
+2026-11-30 Windows 实机已验部分见 platform-verification，以下是剩余项。
+**Windows 上必须用 SSH 会话**（本地与 WSL 会话的发图序列被系统自带 conhost
+丢弃；OpenConsole 会转发，本仓未采用），并走「测试环境注记」的隔离实例与
+2222 测试 sshd。两处缺口（启动格像素、PNG 解码钩子）已修并有测试守住，
+2026-12-01 收尾又修了裁剪、光标层序与读取失败重试，并补了三层 z 序、源矩形、
+同图多放置、分块与 `d=A` 的契约测试；画面级复验并入下列步骤。
+
+- 载荷：把 `scripts/kitty-image-probe.py` 拷到远端（SFTP 面板拖过去即可）运行。
+  不带参数依次跑全部 12 项，也可只跑指定项（`rgb png layers -p`，`-p` 在需要
+  停留的项等回车）。每项先打印「预期」再发图；能力探测与失败应答由脚本自己
+  读回，有失败应答时退出码为 1（stdin 不是终端时读不到，只做展示）。脚本的
+  序列已对 ghostty 后端做过模型级校验（放置几何与层），画面靠人眼对照。
+- 新开的 SSH 会话里不做任何窗口变化直接运行，`rgb`/`png` 项的图应立即出现
+  （启动格像素修复的画面级确认）。
+- `layers`：左（z=-1）文字盖在图上可读；中（z=0）与右（z=1）图盖住文字。
+  把光标移到 z≥0 的图像覆盖格，确认块状光标连同格内文字仍画在图上方，
+  竖线/空心光标也可见（ADR-065 光标层序）。
+- `multi`：右侧只显示源矩形对应的右下象限，尺寸 80×50。
+- `chunk`：320×200 渐变分 63 块续传，整图完整、无错位。
+- `delete`：按 id 删红块后只剩绿块；`d=A` 后向上滚动，之前各项的图也应消失。
+- `chafa`/`timg`：输出一张彩色图，图片可见且色彩正确。
+- WSL 会话：同一脚本只有文字、无图无错（脚本会提示系统 conhost 丢 APC）。
+- macOS / Linux：本地会话直接运行（pty 字节透明，预期可显示；未实机验证）。
+
 ## 2026-11-11 晚间轮已验收/修复并移除的小节（结论存档）
 
 - **侧栏自动标题改用工作目录（ADR-053）**：全部通过（含 Windows）。
@@ -291,6 +321,23 @@ degenerate 配置），跳板密码询问会被目标条目的凭据自动应答
   在本机资源下超时，属并发敏感的环境问题——首次暴露是因为 app crate 的
   `sidebar_cwd` 测试平台 bug（期望硬编码 `~/`，Windows 恒挂）一直
   fail-fast 挡住后续 target（该 bug 已随本轮修复平台化）。
+- 2026-11-30：`session_e2e` 3 例（`sessions_keep_independent_state`、
+  `pointer_shape_follows_mouse_reporting`、
+  `runtime_switch_pauses_and_resumes_without_backfill`）单独逐个跑也稳定失败，
+  根因已查清：**Windows PowerShell 的行编辑器（PSReadLine）会丢弃上一条命令
+  输出出现后约 10–30ms 内送入的回车**（文本保留，只丢回车）。这三例恰在输出
+  帧一到就键入下一条（`settle()` 里两条命令连发同理）。证据：ConPTY 字节级
+  探针不经本仓代码即可复现，五种 `CreatePseudoConsole` 标志组合结果相同，
+  `\r`/`\n`/`\r\n` 与 win32 输入模式编码的回车都丢，`cmd.exe` 不受影响，
+  间隔 ≥30ms 即正常。与 KB5132056（11-20）/ KB5132057（11-22）替换
+  `conhost.exe`、`powershell.exe` 与 PSReadLine 模块时间吻合（上次 Windows
+  全量通过为 11-21）。待定：用例在键入下一条前等提示符就绪（如 60ms）。
+- 2026-12-01 复跑：失败面是 6 例，除上述 3 例外还有
+  `double_click_selects_the_word_under_the_pointer`、
+  `selection_copy_round_trips_through_the_worker`、
+  `local_scrollback_is_restored_by_the_next_session`；`--test-threads=1`
+  仍失败，排除并发敏感，失败点仍是等待本地 PowerShell 输出。上文「单线程
+  全部通过」的旧观察在本机当前环境不再成立。
 
 ## 会话记录与连接编辑分区（2026-11-25，待人工验收）
 

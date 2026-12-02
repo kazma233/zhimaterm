@@ -2,8 +2,8 @@
 
 libghostty-vt 的 FFI 绑定在 `ffi/ghostty-vt-sys/src/bindings.rs`，由
 `src/bin/gen_bindings.rs` 对官方头文件 `include/ghostty/vt.h` **预生成提交**
-（ADR-051）。allowlist 是精确清单（约 30 个函数 + 所用类型），生成物约
-1600 行；日常构建只依赖 Zig，不需要 bindgen/libclang。C API 的机制口径
+（ADR-051）。allowlist 是精确清单（37 个函数 + 所用类型），生成物约
+1800 行；日常构建只依赖 Zig，不需要 bindgen/libclang。C API 的机制口径
 （tagged get/set、sized 结构、回调协议等）见
 [libghostty-vt-api-notes](../context/libghostty-vt-api-notes.md)。
 
@@ -31,8 +31,12 @@ cargo run -p ghostty-vt-sys --features bindgen-tool --bin gen-bindings
 
 - bindgen/heck 是 `bindgen-tool` feature 的可选依赖，只有跑这个工具才编
  译，工具本身需要 libclang（macOS 装 Xcode Command Line Tools 即有）。
-- 生成后跑 `cargo test contract`（26 场景 × 3 后端）确认行为不回归；
-  新增绑定的消费代码在 `crates/terminal/src/backend/ghostty/`。
+- 生成器显式用 `-std=c23` 解析头文件：`GHOSTTY_ENUM_TYPED` 在 C23 下是
+  `: int`，不指定标准时枚举底层类型跟随目标 ABI（MSVC 为 `int`、Darwin 为
+  `unsigned`），同一 pin 会在不同机器生成 `c_int`/`c_uint` 两套绑定。
+  生成机需要支持 `-std=c23` 的 libclang（LLVM 22 已验证）。
+- 生成后跑 `cargo test -p zhimaterm-terminal contract`（33 场景 × 2 后端）
+  确认行为不回归；新增绑定的消费代码在 `crates/terminal/src/backend/ghostty/`。
 - **这个 bin 不被默认收尾检查覆盖**（`--all-targets` 不开 feature）：改过
   它要单独跑
   `cargo clippy -p ghostty-vt-sys --all-targets --features bindgen-tool`。

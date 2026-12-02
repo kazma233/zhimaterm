@@ -87,6 +87,7 @@
 - [ADR-062：锚定浮层的常驻滚动条](decisions/062-anchored-popover-scrollbar.md)：滚动条状态归浮层所有者，track/thumb 画在滚动容器外；`max_offset` 是正的可滚距离，拖动/轨道跳转/滚轮同一 offset 口径；字体/主题/Shell/镜像下拉统一获得位置感。
 - [ADR-063：终端右键菜单与格动作行退役](decisions/063-retire-terminal-context-menu-and-pane-actions.md)：终端右键回归鼠标上报管线、格右上角动作行删除，拆分/搜索/关闭只保留键位；搜索条与转发卡片回到右上角 8px（取代 ADR-058，修订 ADR-015/023）。
 - [ADR-064：终端网格留白与分屏焦点标识](decisions/064-terminal-grid-padding-and-pane-focus.md)：网格四周 6px 内边距（绘制/命中/PTY/IME 同源）、多格时焦点格 2px 强调色描边（纯渲染覆盖，不触发 resize）。
+- [ADR-065：kitty 图像协议接入（静态图闭环）](decisions/065-kitty-image-protocol.md)：仅 ghostty 后端；渲染态图像迭代器为放置权威源、(image_id, generation, source_rect) 纹理缓存键、快照携带放置 + Arc 位图；三层 z 序分层绘制、光标压在最上层；动画与介质后置。澄清 ADR-051「关 glyph 协议」的两协议混淆。2026-11-30 实机验收修订：启动格像素缺口与 PNG 解码钩子两处当日修复；2026-12-01 收尾修正绘制裁剪、失败重试与绑定生成标准。Windows 本地/WSL 会话不发图，根因是系统自带 conhost 不转发 APC（OpenConsole 会转发，本仓未采用）。
 
 ## 背景与调研（`context/`）
 

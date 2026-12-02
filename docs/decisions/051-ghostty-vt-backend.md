@@ -37,6 +37,10 @@ XTGETTCAP 等查询应答全部由核心内部生成。ADR-050 的后端契约
   绑定再生成与更新 pin 见 [ghostty-bindings runbook](../runbooks/ghostty-bindings.md)。
 - 构造即关 glyph（kitty graphics）协议：首版需求不含图像协议，程序发来的
   图像序列不分配图像对象。
+  > 2026-11-29 修订：本条混淆了两个协议——`GLYPH_PROTOCOL` 关的是 APC 自定义
+  > 字形协议（默认关），kitty 图像协议由 `KITTY_IMAGE_STORAGE_LIMIT` 治理、
+  > 核心默认开启；此前的关闭调用从未关闭图像协议，只是没有读路径。图像协议
+  > 的接入与该开关的语义澄清见 [ADR-065](065-kitty-image-protocol.md)。
 
 ### 2. 适配要点
 

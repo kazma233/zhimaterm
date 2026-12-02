@@ -72,6 +72,10 @@ _Avoid_: 视图 reducer、事件处理器、事件消费循环、视图输入（
 终端核心一次物化的整屏数据：视口每行的格、回看偏移、历史行数与光标状态，是画面快照的唯一数据来源。`TerminalCore::read_viewport` 的默认实现逐行 `read_row` 拼装（行式后端零改动）；批量快照形状的核心（ghostty 的 `RenderState`）一次遍历写满，不为 `&self` 逐行读自建缓存（ADR-051 §2.2）。
 _Avoid_: 渲染缓存、屏幕缓存、帧缓冲（指把「核心内部缓存」与「一次物化的输出」混为一谈）
 
+**图像放置（image placement）**:
+kitty 图像协议在网格上的一个绘制项（ADR-065）：渲染态图像迭代器给出「画在哪里」（视口列/行——已按回看偏移折算，渲染态按视口采集：只列与捕获行相交的放置，滚出视口即从快照消失、回看视口移动重新出现；格内偏移、裁剪矩形、层 BelowBackground/BelowText/AboveText、z），存储句柄按 `image_id` 给「画什么」（归一 RGBA8 位图）。`(image_id, generation)` 是后端像素缓存键，`(image_id, generation, source_rect)` 是视图纹理缓存键：generation 是像素代数，位图内容任何变化（含将来换帧）都会改变它；同图不同裁剪各成一张纹理。列表代数（放置列表变更计数）是另一层缓存键，滚动改变放置坐标也会推进它。快照携带放置元数据 + `Arc` 位图引用，不复制像素本体。注意与 APC 自定义字形协议（ghostty `GLYPH_PROTOCOL`，格字形级，本仓关闭）无关。
+_Avoid_: kitty glyph 协议（与 APC 字形协议混淆的旧说法）、图片贴图（指元素树 `img()` 路径——网格内只有即时模式 `paint_image`）
+
 **占位格（placeholder cell）**:
 网格里不承载字形的格，两种：宽字符尾格（`spacer`，紧跟 width==2 的本格，归属前一格）与行末让位格（`leading_spacer`，折行时宽字符放不下留在上一行末列，归属下一行首列的宽字符）。遍历与归属语义归共享层行接口（`display_cells` / `content_cells` / `owner_column` / `wrapped_wide_char`）：渲染口径只跳尾格（让位格承载行末光标格），内容口径两类都跳。后端保证配对不变量（尾格随本格原子移动/删除），不得各自重新推导。
 _Avoid_: 空占位、spacer 格、宽字符占位格（指把两种混为一谈的旧说法）

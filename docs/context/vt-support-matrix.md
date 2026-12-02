@@ -26,9 +26,9 @@
 |---|---|---|---|
 | mode 2027 字形簇宽度 | **库默认关**（mode 表无默认、C API 空选项构造；Ghostty 应用层才默认开） | 构造显式开启——簇口径是选 ghostty 的根因 | `modes.zig:413`、`c/terminal.zig:1564`；本仓 `vt.rs:103` `set_mode_default(GRAPHEME_CLUSTER, true)` |
 | Glyph APC（Ghostty 字形上传通道） | 默认关 | 构造再显式关一遍 | 绑定文档「Disabled by default」；本仓 `mod.rs:85` |
-| kitty 图形协议（APC G） | vt-feature 默认开（构建选项可裁） | **构建未裁剪**：核心解析并存储图像（上限 10 MB）；本仓适配层尚未读取/渲染，Windows 本地与 WSL 会话受系统自带 conhost 限制（OpenConsole 会转发；本仓未采用） | `build_options.zig:160-165`；本仓 build.rs 未传 `-Dvt-features` |
-| kitty PNG 解码 | 核心不带解码器，靠进程级钩子 `ghostty_sys_set(GHOSTTY_SYS_OPT_DECODE_PNG)`；不装则 PNG 恒被拒 | 本仓尚未安装 PNG 解码钩子，PNG 传输暂被拒 | `include/ghostty/vt/sys.h`；`Terminal.zig` 的 `kitty_image_loading_limits` 注释 |
-| kitty 压缩直传 | zlib 压缩的位图直传（`f=30,o=z`）探测查询回 `EINVAL: unsupported format` | 未接入 | 2026-11-30 手工探针实测 |
+| kitty 图形协议（APC G） | vt-feature 默认开（构建选项可裁） | **构建未裁剪**（2026-11-30 实机显示确认）：核心解析并存储图像（上限显式 10 MB），画面经 `TerminalSnapshot.images` 承载（ADR-065）；Windows 本地与 WSL 会话不可用（系统自带 conhost 不转发 APC，OpenConsole 会转发；本仓未采用），见 ADR-065 修订段 3/6 | `build_options.zig:160-165`；本仓 build.rs 未传 `-Dvt-features` |
+| kitty PNG 解码 | 核心不带解码器，靠进程级钩子 `ghostty_sys_set(GHOSTTY_SYS_OPT_DECODE_PNG)`；不装则 PNG 恒被拒 | 构造 ghostty 后端时经 `Once` 安装 `image` 解码回调（进程级一次，ADR-065 修订段 2） | `include/ghostty/vt/sys.h`；`Terminal.zig` 的 `kitty_image_loading_limits` 注释；本仓 `vt.rs` `install_png_decoder` |
+| kitty 压缩直传 | zlib 压缩的位图直传（`f=30,o=z`）探测查询回 `EINVAL: unsupported format` | 未接入（ADR-065 传输格式未含压缩，修订段 5） | `scripts/kitty-image-probe.py` 的 `probe` 项实测（2026-11-30） |
 | alacritty kitty 键盘协议 | `Config.kitty_keyboard` 默认 false（`CSI ? u` 不应答、push/pop 全 no-op） | 显式开启（ADR-031 决策 1） | `PT:363`；本仓 `alacritty.rs:96` |
 | ghostty DA1 应答 | 核心默认 VT220 + ANSI 色 `?62;22c`（经 DeviceAttributes 注入） | 沿用默认（ADR-060 步骤 1b 后原样自报） | `c/terminal.zig:664-667`；本仓 `vt.rs:117` |
 | ghostty 回调面 | 全部默认 NULL（不装即关闭该效果） | 只装 write_pty / bell / title / clipboard_write / render_hold；**pwd、桌面通知、进度上报不装** = 关闭 | `vt.h` 各回调文档；本仓 `vt.rs:126-134`、ADR-051 §1 |
@@ -159,7 +159,7 @@ ED/EL/IL/DL/ICH/DCH/ECH/REP/CHT/CBT/TBC）两家都 ✓。差异行：
 | 流 | alacritty | ghostty | 本仓要点 |
 |---|---|---|---|
 | DCS | **整体 ✗**（hook/put/unhook 全 no-op，`VA:1311-1326`） | ✓ XTGETTCAP / DECRQSS；sixel **✗ 无解析器**（`dcs.zig:36-39`）；tmux 控制模式需 oniguruma 构建、本仓未启用 | |
-| APC | ✗（消费不分发，`VL:359`）——**kitty 图形协议无** | kitty 图形 ✓（构建特性默认开，本仓未裁）；Glyph APC 默认关 + 本仓显式关 | 核心解析并存储 kitty 图像；本仓适配层尚未读取/渲染，Windows 本地/WSL 会话的发图序列被系统自带 conhost 丢弃（OpenConsole 会转发，本仓未采用） |
+| APC | ✗（消费不分发，`VL:359`）——**kitty 图形协议无** | kitty 图形 ✓（构建特性默认开，本仓未裁）；Glyph APC 默认关 + 本仓显式关 | 图像经 `TerminalSnapshot.images` 进画面，PNG 经进程级解码钩子（ADR-065）；Windows 本地/WSL 会话的发图序列被系统自带 conhost 丢弃（OpenConsole 会转发，本仓未采用）——修订段 3/6 |
 | PM / SOS | ✗ | ✗（走 APC 同管线、无人识别，`stream:1081-1104`） | |
 
 ## 9. 上游怪癖与缺陷记录（排障备用）
@@ -199,8 +199,8 @@ kitty disambiguate。**不进中性层**（核心自持、本仓不消费）：2
      承接（终端核心已按支持路径在收图，画面承载随该工作落地）；届时同步复核
      本表 §0/§7/§8 的图形相关行与 ADR-051 §1 的混写。**不要**按构建开关
      `-Dvt-features=-kitty_graphics` 裁剪——会拆掉在建支持的输入端。
-     2026-11-30 已复核：ADR-051 §1 的混写与本节 §0/§8 的图像行，待图像
-     支持落地时一并修订；「不要裁剪」的结论保留。
+     2026-11-30 已复核：ADR-065 落地画面承载，ADR-051 §1 已加修订，本表
+     §0/§8 的图像行已同步；「不要裁剪」的结论保留。
 - 参考：GLOSSARY「查询应答」「按键优先级」；ADR-050 §4 / ADR-051 §3 分歧表
   （记录的是本仓有意不修齐的差异，与本表的事实清单互补）；
   [key-encoding.md](key-encoding.md)（出站方向）。

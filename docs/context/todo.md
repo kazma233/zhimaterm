@@ -52,6 +52,17 @@ perf-acceptance §5、mobaxterm-gap-and-priorities，现以本文件为唯一入
   在单格/分屏/SFTP 与状态底栏在场时不遮挡文字；切焦点不触发 PTY 重排；
   点击留白只聚焦；回看标记在左侧留白内、颜色随主题 accent（明度偏一档）、
   沿实际滚动方向 10 行渐隐拖尾，停止滚动 1s 内整体淡出消失。
+- kitty 图像协议静态图（2026-11-29，ADR-065，ghostty 后端）——2026-11-30
+  Windows 实机验收过半（SSH 会话 + 自写发射器替代未安装的 `chafa`/`timg`，
+  记录见 platform-verification）。已过：RGB 直传看图（色彩/位置/尺寸）、
+  缺省动作仅传输不显示、滚出视口消失与回看重绘、`vim`/`top` 零回归、
+  备用屏隔离与退出恢复、动图停在首帧不闪不崩、alacritty 后端静默忽略。
+  验收暴露的两处缺口（启动格像素、PNG 解码钩子）当日已修（ADR-065 修订段
+  1/2）。剩余待真人过（步骤见
+  `manual-acceptance.md` 2026-11-30 小节；Windows 上必须走 SSH 会话）：
+  `chafa`/`timg` 实机口径；分层 z 序、裁剪矩形、分块大图、删除命令的
+  画面级效果（模型层已并入契约测试）；应用内 WSL 会话确认只有文本；
+  macOS/Linux 实机。
 - PowerShell 下「cd 后退出」的目录恢复无平台途径（Set-Location 不落进程
   cwd，ADR-039 修订段）；要覆盖它需 shell integration（OSC 7 被动监听或
   prompt 注入），是否立项待定。
@@ -90,6 +101,19 @@ perf-acceptance §5、mobaxterm-gap-and-priorities，现以本文件为唯一入
   验证（表格对齐、TUI、IME、SSH 长尾；Windows 已于同日实机过探针三内核
   对照，见 platform-verification）；验证通过后把默认后端从 alacritty 切到
   ghostty（切默认是单独决策，需先更新 ADR-060 再动行为）。
+- 2026-11-30/12-01（Windows，kitty 图像验收批次）：清理诊断代码并修缺口后
+  `cargo fmt` 通过、clippy（含 bindgen-tool 目标）0 warning；`cargo test
+  --workspace` 中 `zhimaterm-session` 的本地 PowerShell `session_e2e` 失败
+  6 例：`sessions_keep_independent_state`、
+  `pointer_shape_follows_mouse_reporting`、
+  `runtime_switch_pauses_and_resumes_without_backfill`、
+  `double_click_selects_the_word_under_the_pointer`、
+  `selection_copy_round_trips_through_the_worker`、
+  `local_scrollback_is_restored_by_the_next_session`。根因已查清（详述见
+  `manual-acceptance.md`「Windows 实机测试的相邻问题」）：上一条命令的输出
+  出现后约 10–30ms 内送入的回车被 Windows PowerShell 的行编辑器丢弃；与本仓
+  代码无关，`--test-threads=1` 仍失败。待定用例如何适配（键入下一条前等
+  提示符就绪）。
 
 ## 功能池 P2 剩余
 
@@ -101,6 +125,17 @@ APP_KEYPAD 编码（GPUI 不区分小键盘按键，缺能力；自 alacritty-le
 
 ## 技术债
 
+- Windows 本地与 WSL 会话不显示图像：根因是**系统自带的 conhost 不转发 APC**
+  （本仓直接链 kernel32 的 `CreatePseudoConsole`），不是 ConPTY 机制的固有
+  限制——OpenConsole 会转发（2026-12-01 本机实测，ADR-065 修订段 6）。产品
+  现状不变（仅 SSH 会话显示）。候选通路是应用自带 ConPTY 包，**是否立项
+  待定**，前置条件见 ADR-065 修订段 7：拿到同时含「图像序列后复核光标」
+  （microsoft/terminal #20009）与「输入方向转发 APC 应答」（#20953）的上游
+  构建（后者 2026-11-30 才合并，已发布版本均不含）；用它接应用做画面级
+  验证（本地 PowerShell 跑 `scripts/kitty-image-probe.py`，图后继续输出、
+  滚动、TUI）；核实二进制来源与版本固定方式、许可声明、Windows 10 兼容
+  下限；复核启动序列差异（DA1 查询、开机 OSC 0 标题）对既有应答与 ADR-053
+  开机标题逻辑的影响；新 ADR 推翻 ADR-025「直接链 kernel32」的选择。
 - **字体覆盖与 fallback**（2026-11-21 探针实测发现，决策单独处理）：主字体
   （JetBrains Mono）缺字形时无 fallback 链——块元素 `▔`(U+2594) `▁`(U+2581)
   `▏`(U+258F) 与双线制表符 `═║╔╗╚╝` 显示异常，键帽 `1️⃣`（VS16 序列）无

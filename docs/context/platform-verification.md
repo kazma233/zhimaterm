@@ -55,6 +55,47 @@
 - 口径：这是 ghostty 后端 **Windows 真实使用验证的第一批记录**（ADR-060
   步骤 2 的 Windows 半边）；Linux 半边与「切默认」决策仍待办（todo.md）。
 
+### 2026-11-30（Windows）：kitty 图像协议实机验收（ADR-065）
+
+- debug 构建、ghostty 后端、SSH 会话（WSL `dev` 分发版），computer-use 驱动；
+  `chafa`/`timg` 本机未装，以自写的协议发射器替代。结论与缺口见 ADR-065
+  修订段，剩余待验见 `manual-acceptance.md`。
+- 画面级通过：RGB 直传 160×100 色块（四色 + 白边）色彩/位置/尺寸正确；缺省
+  动作回 `OK` 且不显示；60 行输出推出视口后消失、回看原位重绘；vim 备用屏
+  隔离、退出恢复；top 全屏正常；三帧动图停在首帧，放置代数稳定，最小化还原
+  后仍在；alacritty 后端发图序列静默忽略。
+- 模型层通过（2026-12-01 已入库为契约测试）：z=-1 → BelowText，
+  z=1/z=0 → AboveText；源矩形裁剪；同图多放置共享位图；`d=A` 清空；256 KB
+  分块 RGB 续传（`kitty_layers_and_multiple_placements_share_pixels`、
+  `kitty_source_rectangle_reaches_the_placement`、
+  `kitty_chunked_transmission_completes_the_image`）。契约测试
+  `kitty_images_follow_transmit_scroll_delete` 通过。
+- 暴露的缺口：新会话不显示图像且 `CSI 14t` 不应答（启动路径不设格像素）、
+  PNG 直传 `EINVAL`（解码钩子未接）、本地/WSL 会话的发图序列被系统自带
+  conhost 吞掉（探针：`ESC _ G` 计数 0，同流文本正常；2026-12-01 收窄为
+  conhost，不是 ConPTY 机制）。前两处当日修复（ADR-065 修订段 1/2），
+  Windows 限制记账（修订段 3/6）。
+- 修复后复验：真实 SSH 会话走生产启动路径（`AwaitLayout` + 首帧几何，此后
+  不 resize），RGB 与 PNG 直传均进入快照（运行路径为临时验证；启动几何与
+  PNG 解码现由 `startup_geometry_reaches_the_core_before_any_resize` 与
+  `kitty_png_transmission_decodes_to_rgba` 守住）；画面级复验待做
+  （`manual-acceptance.md`）。
+- 人工验收载荷入库：`scripts/kitty-image-probe.py`（能力探测 + 11 个展示项）。
+  其输出经 ghostty 后端模型级校验——各项的放置、层、裁剪、备用屏隔离、删除
+  都与脚本打印的「预期」一致（模型层场景现已入库为契约测试，见上）；stdin
+  应答读取在 WSL 的真实 pty 里用模拟终端验证（应答 OK / 不应答 / PNG 报错
+  三种）。
+- 同批收尾检查：`cargo fmt` 通过、clippy（含 bindgen-tool 目标）0 warning；
+  `cargo test --workspace` 除 `session_e2e` 3 例既有失败外全绿（根因见
+  todo.md 平台验证；12-01 复跑为 6 例，见下）。
+- 2026-12-01 收尾复跑（Windows）：`cargo fmt --all --check` 通过、
+  `cargo clippy --workspace --all-targets` 与 bindgen-tool 目标 0 warning；
+  `zhimaterm-terminal` lib 171 passed / 1 ignored；`zhimaterm-session` lib
+  102 passed / 6 failed / 38 ignored，6 例均为本地 PowerShell e2e（清单与
+  复跑记录见 `manual-acceptance.md`/`todo.md`）。收尾修正了绘制裁剪、光标
+  层序、读取失败重试、PNG 解码限额与绑定生成标准；三层 z 序、源矩形、同图
+  多放置、分块与 `d=A` 已补契约测试。
+
 ### 2026-10-23 之后的批次（2026-10-30 补记，证据为提交记录）
 
 - **2026-10-24（Windows + WSL tester）**：SSH 转发/跳板/认证叠加 e2e 全量复验，

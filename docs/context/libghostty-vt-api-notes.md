@@ -33,8 +33,9 @@ render_state / render_state_row / render_state_row_cells / cell / row 各有一�
 |---|---|---|
 | terminal_get | TerminalData | 各标量（u16/u32/bool/usize）、`ffi::String`（TITLE）、`ColorRgb`（Option 走 NO_VALUE）、`TerminalScrollbar`、`TerminalModeConfig`（模式查询）、`[ColorRgb; 256]`（调色板）、u8（kitty flags） |
 | terminal_set | TerminalOption | bool、usize、`ColorRgb`、`[ColorRgb; 256]`、`TerminalModeConfig`（模式设置）、回调函数指针、USERDATA |
-| render_state_get | RenderStateData | sized `RenderStateCursor`（光标全量）、迭代器句柄（ROW_ITERATOR 的出参就是句柄指针） |
+| render_state_get | RenderStateData | sized `RenderStateCursor`（光标全量）、迭代器句柄（ROW_ITERATOR 与 IMAGE_ITERATOR 的出参都是句柄指针）、u64（IMAGE_PLACEMENTS_GENERATION）、sized `RenderStateImageData` 出参（image_get） |
 | render_state_row_get | RenderStateRowData | `ffi::Row`（u64）、迭代器句柄（CELLS） |
+| kitty_graphics_image_get | KittyGraphicsImageData | u32 标量（WIDTH/HEIGHT/FORMAT 等）、`ffi::String`（PIXELS——借用指针，长度 = width×height×bpp，读时即拷贝）、u64（GENERATION/EXPECTED_LEN） |
 | render_state_row_cells_get | RenderStateRowCellsData | `ffi::Cell`（u64）、`Style`（1.0 起固定 16 字节布局）、`GRAPHEMES_UTF8` 走 Buffer（§4） |
 | cell_get / row_get | CellData / RowData | bool（HAS_TEXT 等）、`CellWide::Type`（WIDE）、bool（WRAP） |
 
@@ -115,9 +116,18 @@ render_state / render_state_row / render_state_row_cells / cell / row 各有一�
 - 制表位表不外露（本仓按 8 列近似）。
 - 同步输出 2026：核心即时生效，渲染端定格由 embedder 做（BSU 事件抓帧）；
   **核心自己永不结束 hold**，超时必须手动复位模式（stop_sync）。
-- 刻意未接的函数族：选择/手势、搜索、kitty graphics、快照编码、键/鼠标
-  编码器、OSC/SGR 解析器、格式化器、unicode width——语义在共享层或首版
-  不需要。全量 C API 约 205 个函数，本仓只用 27 个，其余约 178 个未读过。
+- 刻意未接的函数族：选择/手势、搜索、快照编码、键/鼠标编码器、OSC/SGR
+  解析器、格式化器、unicode width——语义在共享层或不需要。kitty graphics
+  的读取族已接入（ADR-065：渲染态图像迭代器 + 存储句柄读像素，6 函数，
+  另加 build_info 探测 1 函数；动画 tick 与 file/shm 介质仍未接）。`sys`
+  层已接 PNG 解码钩子（ADR-065 修订段 2：`ghostty_sys_set` /
+  `ghostty_alloc` / `ghostty_free` 3 函数）。全量
+  C API 约 205 个函数，本仓现用 37 个，其余约 168 个未读过。
+- `ghostty_sys_set` 装 `DECODE_PNG`/`LOG` 时 `value` 是**回调函数地址本身**
+  （`c/sys.zig` 的 `setTyped` 把指针直接存为函数指针；sys.h 示例
+  `&ghostty_sys_log_stderr` 在 C 里即函数指针），不是指向函数指针变量的
+  指针——传后者会被当成代码地址调用。解码回调须用入参的分配器
+  （`ghostty_alloc`）出像素缓冲，返回 true 后归库所有（2026-11-30 实测踩坑）。
 
 ## 9. 扩充能力的标准路径
 
