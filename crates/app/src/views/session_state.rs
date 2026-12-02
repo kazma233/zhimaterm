@@ -40,8 +40,6 @@ pub(crate) struct SessionViewStateData {
   pub trust_request: Option<TrustRequest>,
   /// LANG 下发结果（ADR-019）。
   pub lang_status: Option<LangStatus>,
-  /// 日志已失效（打开失败或中途停写）。
-  pub log_warning: bool,
   /// 本地 shell 的最后工作目录（ADR-039）。
   pub cwd: Option<PathBuf>,
   /// 自动重连的裁决单点（GLOSSARY「重连计划」）。
@@ -77,7 +75,6 @@ impl SessionViewState {
         bell_pending: false,
         trust_request: None,
         lang_status: None,
-        log_warning: false,
         cwd: None,
         planner,
         password_auto_filled: false,
@@ -161,8 +158,6 @@ pub(crate) enum SessionSignal {
   Receipt(String),
   /// 输入通道写失败：命令队列已满或会话已结束。
   CommandRejected(CommandError),
-  /// 日志开关的结果（I/O 在记录门面，视图只折结果）。
-  LoggingToggled { ok: bool },
   /// 恢复时预填保存的工作目录（ADR-039）：worker 上报真实值前的占位，
   /// 不触发落盘效果。
   RememberedCwd(Option<PathBuf>),
@@ -292,10 +287,6 @@ pub(super) fn reduce(
       state.data.search_outcome = Some(outcome);
       Vec::new()
     }
-    ControlEvent::LoggingStopped(reason) => {
-      state.data.log_warning = true;
-      vec![SessionEffect::Receipt(format!("会话日志已停写：{reason}"))]
-    }
     ControlEvent::CwdChanged(cwd) => {
       if state.data.cwd.as_deref() == Some(cwd.as_path()) {
         return Vec::new();
@@ -376,10 +367,6 @@ pub(super) fn fold_signal(state: &mut SessionViewState, signal: SessionSignal, n
         CommandError::QueueFull => "命令队列已满，这次输入被丢弃".to_owned(),
         CommandError::Closed => "会话已结束，无法再输入".to_owned(),
       };
-      Vec::new()
-    }
-    SessionSignal::LoggingToggled { ok } => {
-      state.data.log_warning = !ok;
       Vec::new()
     }
     SessionSignal::RememberedCwd(cwd) => {
@@ -663,19 +650,6 @@ mod tests {
       &no_store,
     );
     assert!(effects.is_empty());
-  }
-
-  #[test]
-  fn logging_failure_warns_and_receipts() {
-    let mut state = ssh_state(None);
-    let effects = reduce(
-      &mut state,
-      ControlEvent::LoggingStopped("磁盘已满".into()),
-      Instant::now(),
-      &no_store,
-    );
-    assert!(state.data.log_warning);
-    assert_eq!(effects, vec![SessionEffect::Receipt("会话日志已停写：磁盘已满".into())]);
   }
 
   #[test]

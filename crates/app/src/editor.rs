@@ -105,8 +105,7 @@ fn build_command(
   };
   match program {
     EditorProgram::System => {
-      // 系统命令信任 PATH（与 recording 的 open_log 同口径）：open/notepad/
-      // xdg-open 缺席的 环境 shell 都起不来
+      // 系统命令信任 PATH：open/notepad/xdg-open 缺席的环境 shell 都起不来
       #[cfg(target_os = "macos")]
       let program_path = PathBuf::from("open");
       #[cfg(windows)]

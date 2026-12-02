@@ -735,17 +735,6 @@ contract!(application_cursor_switches_navigation_keys, |model, label| {
   assert_eq!(model.encode_key(&key("up")), Some(b"\x1b[A".to_vec()), "{label}");
 });
 
-contract!(transcript_joins_wrapped_rows, |model, label| {
-  // 45 个字符在 40 列里折成两行，滚进历史后应接回一条逻辑行
-  let long_line = "x".repeat(45);
-  model.advance((long_line.clone() + "\r\nsecond\r\nthird\r\nfourth\r\n").as_bytes());
-  let mut logged = 0;
-  let mut pending = String::new();
-  let lines = model.transcript_lines(&mut logged, &mut pending);
-  assert_eq!(lines, vec![long_line, "second".to_owned()], "{label}: 折行接成逻辑行");
-  assert!(model.transcript_lines(&mut logged, &mut pending).is_empty(), "{label}");
-});
-
 /// 搜索结果的可读标签（断言用）。
 trait KindText {
   fn kind_text(&self) -> &'static str;

@@ -94,7 +94,7 @@ pub struct UiTokens {
   pub warn: u32,
   /// 警示与危险之间的过渡（部分失败、计数提醒）
   pub warn_strong: u32,
-  /// 危险：错误、日志失效、高负载（原始语义色；彩底/边框可用）
+  /// 危险：错误、高负载（原始语义色；彩底/边框可用）
   pub danger: u32,
   /// 危险文字：在面板底上保证 4.5:1 的按背景调整色
   pub danger_text: u32,

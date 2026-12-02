@@ -6,9 +6,9 @@
 //! 终端状态（网格、选区、滚动位置、终端模式）只归 worker 独占；UI 侧拿到的
 //! 只有命令句柄、控制事件和可替换的画面帧，因此并发边界由协议确定，而非靠约定。
 //!
-//! 依赖方向（ADR-007 修订九，Cargo 依赖图强制）：本 crate 依赖
-//! `zhimaterm-terminal`、`zhimaterm-local`、`zhimaterm-recording` 与
-//! `zhimaterm-base`，不引用 `zhimaterm-connections` 或根包（外壳/视图）。
+//! 依赖方向（ADR-007 修订十三，Cargo 依赖图强制）：本 crate 依赖
+//! `zhimaterm-terminal`、`zhimaterm-local` 与 `zhimaterm-base`，不引用
+//! `zhimaterm-recording`、`zhimaterm-connections` 或根包（外壳/视图）。
 //! `sftp` 是传输任务与 SFTP 面板共用的契约词汇。
 
 use std::sync::Arc;
@@ -330,11 +330,6 @@ pub struct SessionConfig {
   /// 本地格的回滚持久化文件（ADR-039）：worker 启动时读回、空闲时写回；
   /// SSH 格为 None（不持久化远端输出）。
   pub scrollback: Option<std::path::PathBuf>,
-  /// 本格在记录门面的注册键（ADR-045）：worker 线程入口经
-  /// `recorder::bind_pane` 绑定日志 sink，之后埋点无参调用——日志句柄
-  /// 不再随本结构穿透。域自有格标识（ADR-045 2026-11-13 修订），内核
-  /// 不引用 UI 框架类型。
-  pub pane: zhimaterm_recording::recorder::PaneId,
 }
 
 /// 命令队列上限：界面卡顿时不允许按键在内存里无限堆积。
@@ -492,9 +487,6 @@ pub enum ControlEvent {
   /// 搜索反馈（ADR-015）：命中 / 无匹配 / 正则无效，供搜索条展示。
   /// 命中高亮不进这里，随下一帧到达。
   SearchResult(SearchOutcome),
-  /// 会话输出日志中途写失败（磁盘满、文件被删等）：此后停写，直到下次
-  /// 会话尝试（重连）才可能恢复（ADR-017）。
-  LoggingStopped(String),
   /// 本地 shell 的工作目录变化（ADR-039）：UI 记下它，随工作区落盘；
   /// 重启后用这个目录启动新 shell。WSL 与 SSH 不发。
   CwdChanged(std::path::PathBuf),
@@ -763,24 +755,15 @@ pub fn spawn(config: SessionConfig) -> (Session, SessionEvents) {
   let session = Session {
     inner: Arc::new(HandleInner { commands: command_tx }),
   };
-  let pane = config.pane;
 
   thread::Builder::new()
     .name("zhimaterm-session".into())
     .spawn(move || {
-      // 记录门面绑定（ADR-045）：本线程任意深度的日志埋点无参调用
-      zhimaterm_recording::recorder::bind_pane(pane);
       // worker 的任何 panic 都必须变成 Failed 事件：静默崩溃会让连接
       // 永远停在"正在连接"，用户看不到任何失败原因
       let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         worker::run(config, command_rx, control_tx.clone(), frame_tx)
       }));
-      // 日志右边界在所有出口统一写：正常结束、连接失败、panic 三条路
-      // 都到这；顺带交出累积的写失败（主循环已报过的不会再出现，
-      // take 语义）
-      if let Some(reason) = zhimaterm_recording::recorder::finish_session() {
-        worker::emit_control(&control_tx, ControlEvent::LoggingStopped(reason));
-      }
       match outcome {
         Ok(Ok(())) => {}
         Ok(Err(error)) => {

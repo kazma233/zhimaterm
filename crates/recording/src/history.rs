@@ -1,15 +1,10 @@
-//! 会话留痕的两个模态（ADR-044 全屏浮层）：
-//! - 操作记录：SFTP 已结束的操作列表，入口在底栏右下角「历史」。
-//! - 记录：会话输出日志（ADR-017）的运行时开关与外部打开，入口在「历史」
-//!   右边的「记录」。
+//! 操作记录模态（ADR-044 全屏浮层）：SFTP 已结束的操作列表，入口在底栏
+//! 右下角「历史」。
 //!
 //! 历史数据是独立实体（挂在终端视图上，随格销毁，「关闭会话即清空」语义
-//! 不变）：SFTP 面板在任务结束时写入，模态只读渲染。会话日志是持续追加
-//! 的文件，记录模态展示文件名并交给系统程序打开——外部查看器看到的才
-//! 是实时内容。
+//! 不变）：SFTP 面板在任务结束时写入，模态只读渲染。
 
 use std::collections::VecDeque;
-use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{AnyElement, App, Entity, Window, div, px};
@@ -98,8 +93,9 @@ pub fn file_name_of(path: &std::path::Path) -> String {
     .unwrap_or_else(|| path.to_string_lossy().into_owned())
 }
 
-/// 已结束操作的实体：归终端视图持有、随格销毁（ADR-045 2026-11-13
-/// 修订）。SFTP 面板在任务结束时写入（唯一写入方），操作记录模态只读。
+/// 已结束操作的实体：归终端视图持有、随格销毁（ADR-044 追加 2026-11-13
+/// 再修订；记录门面已由 ADR-066 删除，实体归属不变）。SFTP 面板在任务结束时
+/// 写入（唯一写入方），操作记录模态只读。
 pub struct SessionHistory {
   entries: VecDeque<TaskItem>,
   /// 有用户还没看过的条目：底栏「历史」按钮据此高亮，打开模态即清除。
@@ -250,185 +246,6 @@ fn empty_state(palette: &UiTokens) -> gpui::Div {
     .child(note_block(palette, "SFTP 上传、下载、删除等操作结束后会记录在这里"))
 }
 
-/// 记录模态的会话能力（依赖倒置，ADR-007 修订七）：视图侧实现，域不依赖
-/// `TerminalView`。状态实际归记录门面的注册条目（ADR-045）。
-pub trait LoggingTarget {
-  fn enabled(&self, cx: &App) -> bool;
-  fn log_path(&self, cx: &App) -> Option<std::path::PathBuf>;
-  fn toggle(&self, cx: &mut App);
-}
-
-/// 记录模态：会话输出日志（ADR-017）的运行时开关与外部打开。经
-/// [`LoggingTarget`] 查状态与切换。开关不写进任何设置——暂停再开仍写同一
-/// 文件，文件里靠开关标记解释空白。
-pub struct LoggingModal {
-  pub target: Rc<dyn LoggingTarget>,
-}
-
-impl ModalView for LoggingModal {
-  fn species(&self) -> zhimaterm_base::ui::overlay::Species {
-    zhimaterm_base::ui::overlay::Species::Modal
-  }
-
-  fn title(&self) -> Option<String> {
-    Some("记录".into())
-  }
-
-  fn content(&self, _window: &Window, cx: &App) -> AnyElement {
-    let palette = zhimaterm_base::theme::tokens(cx);
-    let logging = self.target.enabled(cx);
-    let log_path = self.target.log_path(cx);
-
-    let mut content = div().flex().flex_col().gap(px(10.));
-    // 状态信息单独成组：字段名 + 值，值按语义取色（记录中给主色）。
-    // 有文件但没在写是「已暂停」，不是「未开启」——暂停再开续写同一文件
-    let status = if logging {
-      "记录中"
-    } else if log_path.is_some() {
-      "已暂停"
-    } else {
-      "未开启"
-    };
-    // 日志持续追加，文件名就是外部查看器打开的那份实时内容
-    let file_name = log_path
-      .as_deref()
-      .and_then(std::path::Path::file_name)
-      .map(|name| name.to_string_lossy().into_owned())
-      .unwrap_or_else(|| "尚未生成".to_owned());
-    content = content.child(
-      div()
-        .flex()
-        .flex_col()
-        .gap(px(4.))
-        .child(info_row(
-          &palette,
-          "当前状态",
-          status,
-          if logging { palette.accent } else { palette.fg_muted },
-        ))
-        .child(info_row(
-          &palette,
-          "记录文件",
-          &file_name,
-          if log_path.is_some() {
-            palette.fg_secondary
-          } else {
-            palette.fg_muted
-          },
-        )),
-    );
-    // 开关与「打开」是内容操作：它们作用于上面这个会话日志，跟浮层
-    // 语义的「关闭」分开，关闭留在卡片底部动作区
-    content = content.child(logging_operations(
-      &palette,
-      logging,
-      log_path.as_deref(),
-      self.target.clone(),
-    ));
-    // 旁注区：行为边界用弱色斜体小字写在操作下方，读起来是注释而不是
-    // 正文状态，不抢视线
-    content = content.child(note_block(&palette, &logging_note(log_path.as_deref())));
-    content.into_any_element()
-  }
-
-  fn actions(&self, cx: &App) -> AnyElement {
-    let palette = zhimaterm_base::theme::tokens(cx);
-    panel::dialog_actions(
-      [],
-      Some(
-        panel::secondary_button(&palette, "session-log-close", "关闭", Some("esc"), |_, window, cx| {
-          zhimaterm_base::ui::overlay::overlay_close_top(window, cx)
-        })
-        .into_any_element(),
-      ),
-    )
-    .into_any_element()
-  }
-
-  fn as_any(&self) -> &dyn std::any::Any {
-    self
-  }
-
-  fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
-    self
-  }
-}
-
-/// 记录开关与「打开」：属于内容操作，紧贴状态与文件名；卡片底部动作区
-/// 只留浮层语义的关闭。
-fn logging_operations(
-  palette: &UiTokens,
-  enabled: bool,
-  log_path: Option<&std::path::Path>,
-  target: Rc<dyn LoggingTarget>,
-) -> gpui::Div {
-  // 开关随状态换主次与文案：没开始过是「记录到文件」主按钮，记录中主位
-  // 让给「暂停记录」的次按钮，暂停后是「继续记录」（续写同一文件）。
-  // 切换直接更新会话视图实体：模态与底栏每次渲染都读视图实体的记录
-  // 状态，视图 notify 即重画（无需绕应用实体）。
-  let label = if enabled {
-    "暂停记录"
-  } else if log_path.is_some() {
-    "继续记录"
-  } else {
-    "记录到文件"
-  };
-  let toggle = if enabled {
-    panel::secondary_button(palette, "session-log-toggle", label, None, move |_, _, cx| {
-      target.toggle(cx)
-    })
-  } else {
-    panel::primary_button(palette, "session-log-toggle", label, None, move |_, _, cx| {
-      target.toggle(cx)
-    })
-  };
-  let mut operations = div().flex().items_center().gap(px(8.)).child(toggle);
-  if let Some(path) = log_path {
-    let path = path.to_path_buf();
-    operations = operations.child(panel::secondary_button(
-      palette,
-      "session-log-open",
-      "打开",
-      None,
-      move |_, _, _| open_log(&path),
-    ));
-  }
-  operations
-}
-
-/// 状态信息行：字段名用弱色小字，值按语义取色（状态给主色/弱色，文件名
-/// 给次要文字色）。
-fn info_row(palette: &UiTokens, label: &str, value: &str, value_color: u32) -> gpui::Div {
-  div()
-    .flex()
-    .items_center()
-    .gap(px(6.))
-    .child(
-      div()
-        .flex_none()
-        .text_size(ui_rems(10.))
-        .text_color(gpui::rgb(palette.fg_muted))
-        .child(format!("{label}：")),
-    )
-    .child(
-      div()
-        .min_w(px(0.))
-        .text_size(ui_rems(11.))
-        .text_color(gpui::rgb(value_color))
-        .child(value.to_owned()),
-    )
-}
-
-/// 记录模态的旁注：写到哪里、暂停再开怎么写。文件位置提示只在还没落过
-/// 文件时出现（已有文件名就不必再说会写到哪）。
-fn logging_note(log_path: Option<&std::path::Path>) -> String {
-  if log_path.is_none() {
-    "开启后，终端输出逐行写入配置目录 logs/ 下的文件；暂停再开仍写同一文件。".to_owned()
-  } else {
-    "终端输出逐行写入该文件；暂停再开仍写同一文件。".to_owned()
-  }
-}
-
 /// 旁注：说明文字用弱色斜体小字写成一段，宽度不够时自然折行，读起来是
 /// 注释而不是正文状态。
 fn note_block(palette: &UiTokens, text: &str) -> gpui::Div {
@@ -437,18 +254,6 @@ fn note_block(palette: &UiTokens, text: &str) -> gpui::Div {
     .text_color(gpui::rgb(palette.fg_muted))
     .italic()
     .child(text.to_owned())
-}
-
-/// 用系统默认程序打开会话日志文件。打开失败只静默：浮层回调里没有落错误
-/// 的状态行，而 spawn 失败（系统没有对应命令）极少见，不值得为它铺通道。
-fn open_log(path: &std::path::Path) {
-  #[cfg(target_os = "macos")]
-  let program = "open";
-  #[cfg(target_os = "windows")]
-  let program = "explorer";
-  #[cfg(all(unix, not(target_os = "macos")))]
-  let program = "xdg-open";
-  let _ = std::process::Command::new(program).arg(path).spawn();
 }
 
 /// 历史里的一行：状态 icon、终态文案（与 icon 同色，`state_color` 是唯一
@@ -550,20 +355,6 @@ mod tests {
     let finished = chrono::Local.with_ymd_and_hms(2026, 10, 22, 14, 32, 5).unwrap();
     assert_eq!(finished_time(Some(finished)), "14:32:05");
     assert_eq!(finished_time(None), "");
-  }
-
-  /// 文件位置提示只在还没有文件时出现；旁注是一段连续文字，换行交给
-  /// 布局按宽度折，不预排成多行。
-  #[test]
-  fn logging_note_drops_location_hint_once_a_file_exists() {
-    assert_eq!(
-      logging_note(None),
-      "开启后，终端输出逐行写入配置目录 logs/ 下的文件；暂停再开仍写同一文件。"
-    );
-    assert_eq!(
-      logging_note(Some(std::path::Path::new("/tmp/a.log"))),
-      "终端输出逐行写入该文件；暂停再开仍写同一文件。"
-    );
   }
 
   /// 未读标记驱动底栏「历史」高亮：落一条就亮，打开模态即视为已读；

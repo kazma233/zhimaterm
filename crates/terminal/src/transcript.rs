@@ -1,10 +1,9 @@
-//! 逻辑行转录：网格 ↔ 持久化转录的导出/导入（ADR-017/039/040）。
+//! 逻辑行转录：网格 ↔ 持久化转录的导出/导入（ADR-039/040）。
 //!
 //! 格式编解码（Stored*，回滚文件的 JSON 形态）与 VT 模型是两条变更轴，
 //! 分家后格式升版不再与渲染修复落进同一个文件。装配器（LogicalLines）
-//! 按折行标记把物理行接成逻辑行，回滚持久化（带样式，session::scrollback）
-//! 与输出日志（纯文本，session::worker）共用同一份行走；导出/导入方法保持
-//! `TerminalModel` 的固有实现，消费方经 `crate` 访问。
+//! 按折行标记把物理行接成逻辑行，供回滚持久化（带样式，session::scrollback）
+//! 使用；导出/导入方法保持 `TerminalModel` 的固有实现，消费方经 `crate` 访问。
 
 use std::ops::Range;
 
@@ -124,20 +123,8 @@ fn trim_stored_line(line: &mut StoredLine) {
   }
 }
 
-/// 纯文本半行与逻辑行之间的往返：输出日志的 `pending` 是 String，样式对
-/// 它没有意义（默认样式单个 run 进出）。
-fn plain_line(text: String) -> StoredLine {
-  if text.is_empty() {
-    Vec::new()
-  } else {
-    vec![StoredRun {
-      text,
-      style: StoredStyle::default(),
-    }]
-  }
-}
-
-/// 逻辑行的纯文本视图：拼接全部 run。
+/// 逻辑行的纯文本视图：拼接全部 run（测试断言用）。
+#[cfg(test)]
 fn plain_text(line: &StoredLine) -> String {
   line.iter().map(|run| run.text.as_str()).collect()
 }
@@ -154,12 +141,6 @@ struct LogicalLines<'a> {
 }
 
 impl<'a> LogicalLines<'a> {
-  /// 把上一轮留下的半行接在装配队列前（日志路径跨轮次携带）。
-  fn seed(mut self, pending: StoredLine) -> Self {
-    self.current = pending;
-    self
-  }
-
   /// 取走尚未成行的半行。
   fn take_pending(&mut self) -> StoredLine {
     std::mem::take(&mut self.current)
@@ -236,60 +217,6 @@ fn push_stored_color(out: &mut String, kind: u8, color: StoredColor) {
 }
 
 impl TerminalModel {
-  /// 会话输出日志的行转录（ADR-017 修订）：返回自上次调用后新滚入主网格
-  /// 历史的完成行（渲染后文本，折行接续）。备用屏不产生主网格历史，天然
-  /// 不转录；resize 重排使历史收缩时按当前长度重新对齐，可能留下少量行
-  /// 重复或缺口，不回抄。`logged_history` 是写出游标，`pending` 承接跨
-  /// 轮次仍未完成的折行半行。
-  pub fn transcript_lines(&mut self, logged_history: &mut usize, pending: &mut String) -> Vec<String> {
-    if self.core.modes().alt_screen {
-      return Vec::new();
-    }
-    let history = self.core.history_size();
-    if history < *logged_history {
-      *logged_history = history;
-      pending.clear();
-      return Vec::new();
-    }
-    // 负行号：k 越大越早滚入；从最早的新行向最新行接续。半行跨轮次携带
-    let new_rows = (history - *logged_history) as i32;
-    let mut buffer = RowBuffer::default();
-    let mut rows = self
-      .logical_lines(-new_rows..0, &mut buffer)
-      .seed(plain_line(std::mem::take(pending)));
-    let lines: Vec<String> = rows
-      .by_ref()
-      .map(|line| plain_text(&line).trim_end().to_owned())
-      .collect();
-    *pending = plain_text(&rows.take_pending());
-    *logged_history = history;
-    lines
-  }
-
-  /// 会话收尾冲刷：把仍留在屏幕上的行接在挂起的半行后写出，尾部空行裁掉。
-  /// 备用屏激活时不冲刷——全屏界面按决策不进日志。
-  pub fn screen_transcript(&self, pending: String) -> Vec<String> {
-    if self.core.modes().alt_screen {
-      return Vec::new();
-    }
-    let mut buffer = RowBuffer::default();
-    let mut rows = self
-      .logical_lines(0..self.size.lines as i32, &mut buffer)
-      .seed(plain_line(pending));
-    let mut lines: Vec<String> = rows
-      .by_ref()
-      .map(|line| plain_text(&line).trim_end().to_owned())
-      .collect();
-    let tail = rows.take_pending();
-    if !tail.is_empty() {
-      lines.push(plain_text(&tail).trim_end().to_owned());
-    }
-    while lines.last().is_some_and(|line| line.is_empty()) {
-      lines.pop();
-    }
-    lines
-  }
-
   /// 尾部回滚的带样式转录（ADR-040）：历史 + 视口，折行接续成逻辑行，保留
   /// 颜色与属性。颜色存语义值而不是解析后的 RGB，恢复后切换主题时能和现存
   /// 历史一起换色；程序改写过的槽位按 RGB 固化。裁空白、去尾部空行、封顶
@@ -441,10 +368,10 @@ impl TerminalModel {
     }
   }
 
-  /// 按 WRAPLINE 把物理行接续成逻辑行：日志、收尾冲刷、回滚持久化共用
-  /// 这一份行走。产出的是完整逻辑行（run 序列）；裁空白、去尾部空行、
-  /// 封顶是各消费方的口径，不在这里做。半行留在迭代器里，由
-  /// [`LogicalLines::seed`] / [`LogicalLines::take_pending`] 跨轮次携带。
+  /// 按 WRAPLINE 把物理行接续成逻辑行：回滚持久化用这一份行走。
+  /// 产出的是完整逻辑行（run 序列）；裁空白、去尾部空行、封顶是消费方的
+  /// 口径，不在这里做。半行留在迭代器里，由
+  /// [`LogicalLines::take_pending`] 跨轮次携带。
   fn logical_lines<'a>(&'a self, physical: Range<i32>, buffer: &'a mut RowBuffer) -> LogicalLines<'a> {
     LogicalLines {
       model: self,
@@ -461,126 +388,16 @@ impl TerminalModel {
   }
 }
 
-/// 会话输出日志的行转录（ADR-017 修订）：正文是终端渲染后的行文本——
-/// 完成的行（滚入主网格历史）按时序接续折行写出，重绘只留最终态，
-/// 备用屏（全屏程序）不产生主网格历史、天然不转录。
+/// 回滚转录（ADR-039/040）：逻辑行切分与带样式恢复。
 #[cfg(test)]
 mod transcript_tests {
   use super::plain_text;
   use crate::TerminalModel;
 
-  #[test]
-  fn transcript_emits_scrolled_lines_as_rendered_text() {
-    // 3 行网格打 4 行：前 2 行滚入历史，只转录它们；重复调用不再产出
-    let mut model = TerminalModel::new(20, 3);
-    model.advance(b"one\r\ntwo\r\nthree\r\nfour\r\n");
-    let mut logged = 0;
-    let mut pending = String::new();
-    assert_eq!(
-      model.transcript_lines(&mut logged, &mut pending),
-      vec!["one".to_owned(), "two".to_owned()]
-    );
-    assert!(model.transcript_lines(&mut logged, &mut pending).is_empty());
-  }
-
-  #[test]
-  fn transcript_joins_wrapped_rows_into_logical_lines() {
-    // 10 列网格：16 字符折成两格行，滚入历史后接续成一行
-    let mut model = TerminalModel::new(10, 3);
-    model.advance(b"0123456789ABCDEF\r\nx\r\ny\r\n");
-    let mut logged = 0;
-    let mut pending = String::new();
-    assert_eq!(
-      model.transcript_lines(&mut logged, &mut pending),
-      vec!["0123456789ABCDEF".to_owned()]
-    );
-  }
-
-  /// 折行宽字符的让位格不产生字符：内容口径跳过两类占位格，拼回逻辑行
-  /// 时不多出一个空格（渲染口径才保留让位格承载行末光标格）。
-  #[test]
-  fn transcript_omits_the_wrapped_wide_char_placeholder() {
-    let mut model = TerminalModel::new(10, 3);
-    model.advance("123456789中\r\nx\r\ny\r\n".as_bytes());
-    let mut logged = 0;
-    let mut pending = String::new();
-    assert_eq!(
-      model.transcript_lines(&mut logged, &mut pending),
-      vec!["123456789中".to_owned()]
-    );
-  }
-
-  #[test]
-  fn transcript_records_the_final_state_of_redrawn_lines() {
-    // \r 原位重绘：转录最终状态，不残留被覆盖的旧文本
-    let mut model = TerminalModel::new(20, 3);
-    model.advance(b"50%\r100%\r\ndone\r\nfiller\r\n");
-    let mut logged = 0;
-    let mut pending = String::new();
-    let lines = model.transcript_lines(&mut logged, &mut pending);
-    assert_eq!(lines, vec!["100%".to_owned()]);
-    assert!(!lines.iter().any(|line| line.contains("50%")));
-  }
-
-  #[test]
-  fn transcript_restores_wide_characters_without_padding() {
-    let mut model = TerminalModel::new(20, 3);
-    model.advance("中文宽度\r\nb\r\nc\r\n".as_bytes());
-    let mut logged = 0;
-    let mut pending = String::new();
-    assert_eq!(
-      model.transcript_lines(&mut logged, &mut pending),
-      vec!["中文宽度".to_owned()]
-    );
-  }
-
-  #[test]
-  fn alt_screen_content_is_not_transcribed_and_needs_no_recopy() {
-    let mut model = TerminalModel::new(20, 3);
-    model.advance(b"before-alt\r\nx\r\ny\r\nz\r\n");
-    let mut logged = 0;
-    let mut pending = String::new();
-    assert_eq!(
-      model.transcript_lines(&mut logged, &mut pending),
-      vec!["before-alt".to_owned(), "x".to_owned()]
-    );
-
-    // 备用屏期间与回主屏之后都不转录，也不得把已写出的历史重抄一遍
-    model.advance(b"\x1b[?1049h");
-    model.advance(b"inside-fullscreen\r\nmore\r\nlines\r\n");
-    assert!(model.transcript_lines(&mut logged, &mut pending).is_empty());
-    model.advance(b"\x1b[?1049l");
-    assert!(model.transcript_lines(&mut logged, &mut pending).is_empty());
-  }
-
   /// 尾部回滚（ADR-039）：只取最近若干行，顺序不变，尾部空行裁掉。
   /// 纯文本视图（测试用）：带样式转录拼回文本，断言不关心颜色。
   fn plain_tail(model: &TerminalModel, max_lines: usize) -> Vec<String> {
     model.tail_transcript_styled(max_lines).iter().map(plain_text).collect()
-  }
-
-  /// 同源不变量：日志路径（增量批次 + 收尾冲刷）与回滚路径（带样式转录拼回
-  /// 纯文本）的逻辑行切分逐字节一致——两条路径共用 logical_lines，谁再被
-  /// 单独改掉这里直接红。语料刻意让每行行尾回到默认样式：行尾空格的裁剪
-  /// 口径两条路径有意不同（带样式的行尾空格只有回滚保留），不在本测试射程。
-  #[test]
-  fn log_and_scrollback_transcripts_split_lines_identically() {
-    // 语料覆盖：折行、前景/背景色与索引色、宽字符（占两格带尾格）、组合字符
-    let mut model = TerminalModel::new(10, 3);
-    model.advance(b"plain start\r\n");
-    model.advance(b"\x1b[31mred\x1b[0m and \x1b[1;44mbold-on-blue\x1b[0m\r\n");
-    model.advance("中文宽字符与 a\u{0301} 组合\r\n".as_bytes());
-    // 10 列下必然折行：WRAPLINE 接续由装配处理
-    model.advance(b"0123456789012345678901234567890\r\n");
-    model.advance(b"\x1b[38;5;208mindexed color tail\x1b[0m\r\n");
-
-    let mut cursor = 0;
-    let mut pending = String::new();
-    let mut logged = model.transcript_lines(&mut cursor, &mut pending);
-    logged.extend(model.screen_transcript(pending));
-    let scrollback = plain_tail(&model, 1000);
-    assert_eq!(logged, scrollback, "日志与回滚的逻辑行切分必须一致");
-    assert!(logged.len() >= 5, "语料应产生多行：{logged:?}");
   }
 
   #[test]
@@ -623,8 +440,11 @@ mod transcript_tests {
     );
     // 恢复内容整体进入历史：当前视口是空的，提示符会从顶部开始，
     // 旧内容与分界行在它上方的滚动历史里（ADR-039）
-    let visible = model.screen_transcript(String::new());
-    assert!(visible.is_empty(), "恢复后视口应为空，内容不进当前屏幕：{visible:?}");
+    let visible = model.snapshot().rendered_text();
+    assert!(
+      visible.trim().is_empty(),
+      "恢复后视口应为空，内容不进当前屏幕：{visible:?}"
+    );
     let restored = plain_tail(&model, 10);
     assert_eq!(restored[0], "old output");
     assert_eq!(restored[1], "evil[31mtext", "转义字符必须被剥掉");
@@ -643,28 +463,6 @@ mod transcript_tests {
         "new output".to_owned(),
       ],
       "分界行底部不应多出一个空行"
-    );
-  }
-
-  #[test]
-  fn screen_transcript_flushes_remaining_rows_and_joins_wraps() {
-    // 无换行的折行内容留在屏幕上：冲刷时接续成逻辑行，尾部空行裁掉
-    let mut model = TerminalModel::new(10, 4);
-    model.advance(b"partial-wrappp");
-    assert_eq!(
-      model.screen_transcript(String::new()),
-      vec!["partial-wrappp".to_owned()]
-    );
-  }
-
-  #[test]
-  fn screen_transcript_continues_a_pending_half_line() {
-    // 挂起半行（滚入历史的折行前半）在冲刷时接上屏幕上的后半
-    let mut model = TerminalModel::new(10, 4);
-    model.advance(b"0123456789ABC");
-    assert_eq!(
-      model.screen_transcript("partial".to_owned()),
-      vec!["partial0123456789ABC".to_owned()]
     );
   }
 
@@ -712,7 +510,7 @@ mod transcript_tests {
     let mut model = TerminalModel::new(20, 6);
     model.restore_scrollback_styled(&lines, "-- last session --");
     assert!(
-      model.screen_transcript(String::new()).is_empty(),
+      model.snapshot().rendered_text().trim().is_empty(),
       "恢复内容不进当前视口"
     );
 
@@ -911,8 +709,10 @@ mod transcript_tests {
     assert_eq!(bg_runs.len(), 1, "背景行不应重复");
     assert_eq!(bg_runs[0].columns, 120, "背景行按新宽度完整，不撕裂");
 
-    // 视口回到契约状态：干净，新提示符从顶部开始
-    let visible = model.screen_transcript(String::new());
-    assert!(visible.is_empty(), "重灌后视口应为空：{visible:?}");
+    // 视口回到契约状态：干净，新提示符从顶部开始。快照按当前回看位置
+    // 取视口，先回到底部再断言。
+    model.scroll_to_bottom();
+    let visible = model.snapshot().rendered_text();
+    assert!(visible.trim().is_empty(), "重灌后视口应为空：{visible:?}");
   }
 }

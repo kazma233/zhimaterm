@@ -380,3 +380,10 @@ crates/connections  zhimaterm-connections  SSH 连接管理域（原 zhimaterm-s
 - 格标识口径（GLOSSARY「格标识」词条）：`recorder::PaneId` 是记录门面
   注册键（进程内会话格），`workspace::PaneId` 是磁盘布局叶标识（ADR-037
   投影）——两个标识空间互不相干、各有唯一所有者，不经手换算。
+
+## 修订（2026-12-03，十三）：删除会话输出日志，recording 只保留操作记录
+
+ADR-017/045 退役（ADR-066）：`recording` 的 `output_log` 与 `recorder` 删除，
+`SessionConfig::pane` 与 `session → recording` 依赖边随之消失。该 crate 仍是
+独立叶域，只保留 `history`（操作记录模型与模态，ADR-044），由 app 消费；
+`recorder::PaneId` 不再存在，「格标识」只剩 `workspace::PaneId`。

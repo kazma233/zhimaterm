@@ -792,12 +792,6 @@ impl TerminalModel {
     self.core.display_offset()
   }
 
-  /// 滚动历史当前行数。转录基线推进（日志关闭期不逐行行走）等低频
-  /// 读者用；高频画面路径走快照携带的值。
-  pub fn history_size(&self) -> usize {
-    self.core.history_size()
-  }
-
   /// 执行一次搜索（ADR-015）：正则开关关时模式串按字面匹配（转义元字符），
   /// 开时原样编译；大小写智能：模式全小写不区分大小写。
   ///

@@ -35,8 +35,7 @@ pub fn home_dir() -> Option<PathBuf> {
     .map(PathBuf::from)
 }
 
-/// 本地格滚动回滚的持久化目录（ADR-039）：每格一个 `<会话编号>.log`，
-/// 与输出日志（`logs/`，用户显式开启的审计留档）分开。
+/// 本地格滚动回滚的持久化目录（ADR-039）：每格一个 `<会话编号>.log`。
 pub fn scrollback_dir() -> Result<PathBuf> {
   Ok(config_dir()?.join("scrollback"))
 }

@@ -44,7 +44,7 @@ struct DragGhost {
 impl Render for DragGhost {
   fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
     let tokens = zhimaterm_base::theme::tokens(cx);
-    shell::render_sidebar_row(&tokens, &self.session.label, true, false, false, false)
+    shell::render_sidebar_row(&tokens, &self.session.label, true, false, false)
       .w(px(self.session.width))
       .opacity(0.85)
   }
@@ -240,17 +240,16 @@ impl Render for ZhimaTermApp {
       .filter_map(|(index, tab)| {
         // 标题：用户起的名字优先，否则聚焦格的自动标题（ADR-047/053）
         let label = tab.label(cx);
-        let (exited, bell, log_warning) = tab
+        let (exited, bell) = tab
           .focused_view()
           .map(|view| {
             let view = view.read(cx);
             (
               view.is_exited(),
               tab.views.values().any(|pane| pane.read(cx).bell_pending()),
-              tab.views.values().any(|pane| pane.read(cx).log_warning()),
             )
           })
-          .unwrap_or_else(|| (true, false, false));
+          .unwrap_or_else(|| (true, false));
         // 过滤只影响渲染：行仍携带原始下标，✕/激活/拖拽排序都不受影响
         if !session_matches_filter(&label, &filter) {
           return None;
@@ -258,7 +257,7 @@ impl Render for ZhimaTermApp {
         let bg_drag = tokens.bg_drag;
         let width = self.sidebar_width;
         Some(
-          shell::render_sidebar_row(&tokens, &label, index == self.active, exited, bell, log_warning)
+          shell::render_sidebar_row(&tokens, &label, index == self.active, exited, bell)
             .id(("session-row", index))
             .role(Role::ListItem)
             .aria_label(label.clone())

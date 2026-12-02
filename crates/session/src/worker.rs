@@ -294,14 +294,10 @@ pub(super) fn run(
     backend,
     history,
     scrollback,
-    pane: _,
   } = config;
   // 本地格才采工作目录、才有回滚文件（ADR-039）：目标在建立连接后即被
   // 释放，这里先记下类别
   let is_local = matches!(target, SessionTarget::Local { .. });
-  // 日志左边界先于连接尝试：连不上的尝试也留下一对标记（ADR-017）。
-  // 埋点走记录门面（ADR-045）：本格没开日志或被运行时开关暂停时 no-op
-  zhimaterm_recording::recorder::begin_session(&target.description());
 
   // 尺寸就绪再开工（ADR-046）：PTY 的行列是子进程的出生属性，回滚恢复也
   // 要在最终宽度上折行。等待期间被关闭则无可收尾的资源，回滚文件也不能
@@ -366,7 +362,6 @@ pub(super) fn run(
   // 保留窗口取滚动历史设置：与终端内存里的历史同量级。SSH 格与非本地
   // 测试不建，省掉每 2 秒一次的 lsof。
   let mut scrollback_state = is_local.then(|| ScrollbackState::new(scrollback, shell_pid, history));
-  let mut transcript = TranscriptState::new();
   let mut resize_gate = ResizeGate::new();
   let mut pending_frame: Option<TerminalSnapshot> = None;
   let mut dirty = true;
@@ -498,17 +493,6 @@ pub(super) fn run(
     if new_output && matches!(restore_hold, Some(RestoreHold::Armed { .. })) {
       restore_hold = None;
     }
-    // 日志（ADR-017 修订）：转录采样策略出「哪些行进日志」，门面写入与
-    // 失败上报留在循环（ADR-045 门面：没开或暂停时 no-op；写失败只停写
-    // 不致命，上报一次让用户知道）
-    let logging = zhimaterm_recording::recorder::is_logging();
-    for line in transcript.sample(&mut terminal, logging) {
-      zhimaterm_recording::recorder::output_line(&line);
-    }
-    if let Some(reason) = zhimaterm_recording::recorder::take_log_failure() {
-      emit_control(&control, ControlEvent::LoggingStopped(reason));
-    }
-
     // 回滚持久化（ADR-039）：空闲写回 + 工作目录采样。未灌入的恢复
     // 内容不得触发写盘（ADR-049）
     if let Some(state) = scrollback_state.as_mut() {
@@ -548,7 +532,6 @@ pub(super) fn run(
             scrollback_state
               .as_ref()
               .map(|state| (state, restore_poured(&restore_hold))),
-            &mut transcript,
             output_rx,
             transport,
             writer,
@@ -580,7 +563,6 @@ pub(super) fn run(
         scrollback_state
           .as_ref()
           .map(|state| (state, restore_poured(&restore_hold))),
-        &mut transcript,
         output_rx,
         transport,
         writer,
@@ -669,7 +651,6 @@ pub(super) fn run(
     scrollback_state
       .as_ref()
       .map(|state| (state, restore_poured(&restore_hold))),
-    &mut transcript,
     output_rx,
     transport,
     writer,
@@ -778,56 +759,6 @@ impl ScrollbackState {
         emit_control(control, ControlEvent::CwdChanged(cwd));
       }
     }
-  }
-}
-
-/// 日志转录策略（ADR-017 修订）：主网格历史的写出游标、跨轮次折行的挂起半行
-/// 与运行时开关的上一轮状态（恢复边沿检测）。只出「哪些行进日志」的内容决定，
-/// 门面写入与失败上报由主循环执行。
-#[derive(Default)]
-struct TranscriptState {
-  logged: usize,
-  pending: String,
-  /// 上一轮是否在记日志：恢复的那一轮要先把暂停期间攒下的行排掉
-  was_logging: bool,
-}
-
-impl TranscriptState {
-  fn new() -> Self {
-    Self {
-      was_logging: zhimaterm_recording::recorder::is_logging(),
-      ..Self::default()
-    }
-  }
-
-  /// 采样一轮：返回要写盘的行。恢复轮（上一轮没在记、这一轮开了）与暂停轮
-  /// 只推进基线不返回行——暂停期间的输出不记也不攒（写盘方是记录门面，
-  /// 暂停时本来就是 no-op）。暂停期连逐行行走也省掉：结果注定丢弃，直接
-  /// 把基线推到当前历史并清掉半行，观察行为与「走完再丢」完全一致；
-  /// 备用屏不产生主网格历史，基线原样保留（重开时从头接续）。
-  fn sample(&mut self, terminal: &mut TerminalModel, logging_now: bool) -> Vec<String> {
-    if !logging_now {
-      if !terminal.is_alt_screen() {
-        self.logged = terminal.history_size();
-        self.pending.clear();
-      }
-      self.was_logging = false;
-      return Vec::new();
-    }
-    let lines = terminal.transcript_lines(&mut self.logged, &mut self.pending);
-    let resumed = !self.was_logging;
-    self.was_logging = true;
-    if resumed {
-      return Vec::new();
-    }
-    lines
-  }
-
-  /// 收尾：把仍留在屏幕上的行冲出来——最后一屏通常是会话的尾部输出。
-  /// 备用屏激活时不冲刷（全屏界面不进日志），由 `screen_transcript` 自判。
-  fn finish(&mut self, terminal: &TerminalModel) -> Vec<String> {
-    let pending = std::mem::take(&mut self.pending);
-    terminal.screen_transcript(pending)
   }
 }
 
@@ -1187,15 +1118,14 @@ fn follow_output(terminal: &mut TerminalModel) -> bool {
   true
 }
 
-/// 收尾单点（主循环的三条出口共用）：回滚落盘、尾屏冲进日志，最后按关闭
-/// 顺序回收（放掉收帧通道让卡在背压里的读线程立刻退出）。
+/// 收尾单点（主循环的三条出口共用）：回滚落盘，最后按关闭顺序回收（放掉
+/// 收帧通道让卡在背压里的读线程立刻退出）。
 /// Exited 的发射留在各出口——要不要发、发什么原因只有到达路径知道。
 /// `scrollback_exit` 是（回滚状态, 写盘许可）对，许可语义同 `ScrollbackState::tick`
 /// （ADR-049：未灌入恢复内容的模型不能覆盖回滚文件）。
 fn finish(
   terminal: &TerminalModel,
   scrollback_exit: Option<(&ScrollbackState, bool)>,
-  transcript: &mut TranscriptState,
   output_rx: Receiver<ReaderEvent>,
   transport: Transport,
   writer: Option<Box<dyn Write + Send>>,
@@ -1206,9 +1136,6 @@ fn finish(
     && let Some(path) = &state.path
   {
     let _ = scrollback::persist(path, terminal, state.max_lines);
-  }
-  for line in transcript.finish(terminal) {
-    zhimaterm_recording::recorder::output_line(&line);
   }
   shutdown(output_rx, transport, writer, reader_thread)
 }
@@ -1344,9 +1271,7 @@ mod tests {
   use super::text_area_size_reply;
   use super::wait_startup_size;
   use super::{RESIZE_QUIET, ResizeGate, RestoreHold, SCROLLBACK_IDLE, ScrollbackState, advance_restore_hold};
-  use super::{
-    RequestAction, SessionState, TranscriptState, apply_local_mouse, new_terminal, plan_requests, restore_poured,
-  };
+  use super::{RequestAction, SessionState, apply_local_mouse, new_terminal, plan_requests, restore_poured};
   use crate::{ControlEvent, PointerShape, SessionCommand, StartupSize};
   use smol::channel::bounded;
   use std::sync::mpsc;
@@ -1545,68 +1470,6 @@ mod tests {
     ));
   }
 
-  /// 转录采样的三个行为（ADR-017 修订）：正常轮返回新完成行；暂停轮不返回；
-  /// 恢复轮把暂停期间攒下的行排掉（基线推进）但不出行，下一轮才恢复记录。
-  #[test]
-  fn transcript_sampling_records_pauses_and_drops_the_resume_round() {
-    let mut terminal = TerminalModel::with_backend(BackendKind::default(), 80, 10, 200);
-    let mut transcript = TranscriptState {
-      was_logging: true,
-      ..TranscriptState::default()
-    };
-
-    // 正常轮：滚出一行历史
-    terminal.advance(b"first line\r\n");
-    for _ in 0..10 {
-      terminal.advance(b"\r\n");
-    }
-    let lines = transcript.sample(&mut terminal, true);
-    assert!(
-      lines.iter().any(|line| line.contains("first line")),
-      "正常轮应记录完成行：{lines:?}"
-    );
-
-    // 暂停轮：输出照常滚入，采样只推基线不出行（真实节奏里暂停期间每轮
-    // 都在采样，基线持续跟进）
-    terminal.advance(b"while paused\r\n");
-    for _ in 0..10 {
-      terminal.advance(b"\r\n");
-    }
-    assert!(transcript.sample(&mut terminal, false).is_empty());
-
-    // 恢复轮：翻转那一轮滚入的行被排掉（基线推进但不落盘）
-    terminal.advance(b"flip round\r\n");
-    for _ in 0..10 {
-      terminal.advance(b"\r\n");
-    }
-    assert!(transcript.sample(&mut terminal, true).is_empty());
-
-    // 下一轮起恢复记录：只有新滚入的行
-    terminal.advance(b"after resume\r\n");
-    for _ in 0..10 {
-      terminal.advance(b"\r\n");
-    }
-    let lines = transcript.sample(&mut terminal, true);
-    assert!(
-      lines
-        .iter()
-        .all(|line| !line.contains("while paused") && !line.contains("flip round")),
-      "暂停期间与翻转轮的行不得记录：{lines:?}"
-    );
-    assert!(
-      lines.iter().any(|line| line.contains("after resume")),
-      "恢复之后的新行正常记录：{lines:?}"
-    );
-
-    // 收尾：仍留在屏幕上的行冲出（不换行，留在视口内）
-    terminal.advance(b"tail on screen");
-    let tail = transcript.finish(&terminal);
-    assert!(
-      tail.iter().any(|line| line.contains("tail on screen")),
-      "收尾应冲出尾屏行：{tail:?}"
-    );
-  }
-
   #[test]
   fn join_with_deadline_gives_up_on_a_stuck_reader() {
     let (release, wait) = mpsc::channel();
@@ -1747,7 +1610,7 @@ mod tests {
     assert!(matches!(hold, Some(RestoreHold::Armed { .. })), "灌入后进入 Armed 窗口");
     assert!(restore_poured(&hold));
     assert!(
-      model.screen_transcript(String::new()).is_empty(),
+      model.snapshot().rendered_text().trim().is_empty(),
       "灌入内容只进历史，视口干净"
     );
     assert!(model.snapshot().history_size > 0);
@@ -1764,7 +1627,7 @@ mod tests {
     model.resize(120, 40);
     advance_restore_hold(&mut hold, &mut model, true);
     assert!(
-      model.screen_transcript(String::new()).is_empty(),
+      model.snapshot().rendered_text().trim().is_empty(),
       "吸回发生后重灌，视口不再被恢复内容占据"
     );
     assert_eq!(model.snapshot().history_size, 2, "重灌后只有正文 + 分界行，无重复");

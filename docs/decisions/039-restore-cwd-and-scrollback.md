@@ -148,3 +148,10 @@ SSH 格仍然完全不恢复（不落远端输出、不自动重连）。
   `clearing_scrollback_files_keeps_foreign_files`（只删命名契约内的文件）；
   `scrollback_files_attach_only_to_local_sessions`（SSH 永不挂回滚文件）。
 - 手工：见 `docs/context/manual-acceptance.md`「会话记录与连接编辑分区」。
+
+## 修订（2026-12-03）：输出日志退役，回滚路径不变
+
+ADR-017/045 的会话输出日志随 ADR-066 删除；本文引用的「复用 ADR-017 的渲染后
+行文本」口径只保留在回滚的带样式转录（`tail_transcript_styled` +
+`logical_lines`）里，`transcript_lines`/`screen_transcript` 已删除。回滚的
+文件命名、分界行、容量与失败语义均不受影响。

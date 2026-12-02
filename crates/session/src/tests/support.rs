@@ -31,23 +31,15 @@ pub fn spawn(columns: usize, lines: usize) -> (Session, SessionEvents) {
     backend: zhimaterm_terminal::backend::BackendKind::Alacritty,
     history: 10_000,
     scrollback: None,
-    pane: test_pane(),
   })
 }
 
 /// 按完整配置启动本地会话：走 [`zhimaterm_local::pty::isolate_shell_environment`]
-/// 的同一层隔离。直接构造 `SessionConfig` 的用例（日志、回滚、工作目录等）
+/// 的同一层隔离。直接构造 `SessionConfig` 的用例（回滚、工作目录等）
 /// 从这里进，不各自绕过测试环境约束。
 pub fn spawn_local(config: SessionConfig) -> (Session, SessionEvents) {
   zhimaterm_local::pty::isolate_shell_environment();
   session_spawn(config)
-}
-
-/// 测试自造的格 id（ADR-045）：转发 recorder 的全进程唯一自增源（独立
-/// 计数器会与 recorder 单测撞 id、注入静默覆盖别人的条目）。不注册进
-/// 记录门面——worker 的日志埋点全部 no-op，等价原先的 `log: None`。
-pub fn test_pane() -> zhimaterm_recording::recorder::PaneId {
-  zhimaterm_recording::recorder::test_pane()
 }
 
 /// SSH 测试服务端连接参数；缺任一环境变量即返回 None（用例自行跳过）。
@@ -107,7 +99,6 @@ pub fn ssh_session_with(setup: &SshSetup, auth: SshAuth, columns: usize, lines: 
     backend: zhimaterm_terminal::backend::BackendKind::Alacritty,
     history: 10_000,
     scrollback: None,
-    pane: test_pane(),
   })
 }
 

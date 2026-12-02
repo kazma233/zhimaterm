@@ -255,7 +255,7 @@ mod tests {
     let mut restored = TerminalModel::new(40, 8);
     restore(&path, &mut restored, 100);
     assert_eq!(restored.snapshot().history_size, 0);
-    assert!(restored.screen_transcript(String::new()).is_empty());
+    assert!(restored.snapshot().rendered_text().trim().is_empty());
   }
 
   /// 单行损坏只丢那一行，其他历史照常恢复。

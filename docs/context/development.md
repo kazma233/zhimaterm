@@ -60,9 +60,7 @@ manifest 保持纯声明，不写选型说明；新增或更换依赖时同步�
     `pty_probe` 探针二进制（`src/bin/`）。
   - dev `gpui`（`test-support`）。
 - `zhimaterm-recording`
-  - `gpui`：留痕模态视图（ADR-044；注册表与格标识 `PaneId` 不含任何
-    gpui 类型，ADR-045 修订）；`anyhow`：错误链；`chrono`：输出
-    日志时间戳与任务的结束时刻。
+  - `gpui`：操作记录模态视图（ADR-044）；`chrono`：任务的结束时刻。
 - `zhimaterm-session`
   - `ssh2`（`vendored-openssl`、`openssl-on-win32`）与 `libssh2-sys`：SSH
     传输（ADR-004）；与探针同一版本。
@@ -128,15 +126,15 @@ manifest 保持纯声明，不写选型说明；新增或更换依赖时同步�
 crates/base         zhimaterm-base         叶子与基础层
 crates/terminal     zhimaterm-terminal     终端模型（零 gpui 直接引用）
 crates/local        zhimaterm-local        本地终端域（PTY/Shell/WSL/探针）
-crates/recording    zhimaterm-recording    会话留痕域
+crates/recording    zhimaterm-recording    会话留痕域（任务/操作历史）
 crates/session      zhimaterm-session      会话域：内核、传输（SSH 协议/SFTP）、重量级测试与探针
 crates/connections  zhimaterm-connections  SSH 连接管理域（不实现 SSH 协议）
 crates/app          zhimaterm-app          外壳与视图（workspace 唯一 bin，bin 名 zhimaterm）
 ```
 
 依赖边：`app → connections → session → terminal → base`；`session → local`
-与 `session → recording`（两者只依赖 base，机制保持叶子地位）；app 另可用
-全部 crate。SSH 协议本体（libssh2 会话、认证、pump）在
+（只依赖 base，机制保持叶子地位）；`recording` 是只被 app 消费的叶域
+（操作记录模型与模态）；app 另可用全部 crate。SSH 协议本体（libssh2 会话、认证、pump）在
 `zhimaterm-session` 的 `transport::ssh`，连接的表单/保存/钥匙串在
 `zhimaterm-connections`。
 
@@ -166,7 +164,7 @@ backend/                   终端核心后端：中性契约（TerminalCore trai
 selection.rs               选区语义：词/行/块选与复制文本（共享层，后端无关）
 search.rs                  搜索语义：逐行正则、智能大小写、方向导航（共享层，后端无关）
 contract.rs                后端契约测试：同一行为场景跑全部后端（含 resize 差分）
-transcript.rs              行转录的格式编解码与逻辑行装配（输出日志与回滚共用）
+transcript.rs              行转录的格式编解码与逻辑行装配（回滚持久化）
 colors.rs                  VT 颜色 → RGB 与颜色查询
 input.rs                   输入编码：按键/粘贴/焦点/鼠标手势 → 终端字节（kitty/xterm 口径）
 replay.rs                  录制流回归
@@ -191,12 +189,9 @@ bin/pty_probe.rs           Windows ConPTY e2e 探针（ADR-025）
 ### 会话留痕域（`crates/recording/src/`）
 
 ```
-output_log.rs              会话输出日志：文件分配、首尾标记与故障停写（ADR-017）
-recorder.rs                全局记录门面（ADR-045）：日志埋点与格标识 PaneId 的所有者，
-                           零 gpui；worker 与视图都只依赖它（叶子地位）
-history.rs                 任务/操作的数据模型与两个全屏模态（ADR-044）；操作记录实体
-                           归终端视图（ADR-045 修订），SFTP 任务的进度/终态由写入方折算
-                           成本域投影类型，记录开关经 LoggingTarget 注入
+history.rs                 任务/操作的数据模型与全屏模态（ADR-044）；操作记录实体
+                           归终端视图（ADR-044 追加 2026-11-13 再修订），SFTP 任务的进度/终态由写入方折算
+                           成本域投影类型
 ```
 
 ### 会话域（`crates/session/src/`）

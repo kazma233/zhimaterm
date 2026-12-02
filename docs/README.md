@@ -12,7 +12,7 @@
 ## 核心文档
 
 - [需求规格](context/requirements.md)：产品边界、验收范围和性能目标。
-- [功能行为说明](context/features.md)：各功能的实际行为与交互细节（多会话、分屏、搜索、SSH/SFTP、主题、日志、鼠标与输入法、性能设计等，README 的行为章节移此）。
+- [功能行为说明](context/features.md)：各功能的实际行为与交互细节（多会话、分屏、搜索、SSH/SFTP、主题、鼠标与输入法、性能设计等，README 的行为章节移此）。
 - [按键编码对照](context/key-encoding.md)：用户按键 → 终端字节的完整形态表（legacy / DECCKM / kitty disambiguate / 粘贴），逐节标注守护测试。
 - [VT 入站词汇支持面](context/vt-support-matrix.md)：程序发来的转义序列在 alacritty / ghostty 双核心各自的解析与应答事实清单（对照上游源码逐行核实），含接入层补偿表与上游怪癖记录。
 - [开发指南](context/development.md)：构建、运行、安装、测试与验证、模块划分（README 的开发章节移此）。
@@ -39,7 +39,7 @@
 - [ADR-014：终端分屏](decisions/014-split-panes.md)：标签内的二分嵌套、新格会话类型、比例与键位（布局持久化见 ADR-037）。
 - [ADR-015：终端内搜索](decisions/015-terminal-search.md)：worker 侧搜索、单行匹配边界、搜索条与高亮。
 - [ADR-016：本地格不设底栏](decisions/016-local-pane-without-status-bar.md)：启动与故障信息进网格中央；默认 Shell 格的探针底栏见 ADR-028。
-- [ADR-017：会话输出日志](decisions/017-session-output-log.md)：只记输出、会话内运行时开关（底栏「记录」模态）、行转录与失败语义。
+- [ADR-017：会话输出日志](decisions/017-session-output-log.md)：（已废止，见 ADR-066）只记输出、会话内运行时开关（底栏「记录」模态）、行转录与失败语义。
 - [ADR-018：记住密码](decisions/018-remember-password.md)：OS 安全凭据存储、按条目 id 的条目键与删除时机、连接期临时密码询问。
 - [ADR-019：SSH 会话向远端发送 LANG](decisions/019-send-client-locale-env.md)：下发策略、AcceptEnv 结果与底栏角标。
 - [ADR-020：跳板机/ProxyJump（单级）](decisions/020-jump-host.md)：回环桥、两次主机确认与凭据边界。
@@ -66,8 +66,8 @@
 - [ADR-041：侧栏底部动作行与主题色板入口](decisions/041-sidebar-actions-and-theme-swatch.md)：会话入口单行、设置移至顶栏、主题入口只留色板。
 - [ADR-042：会话显示编号在空列表时重置](decisions/042-display-number-reset.md)：显示编号与回滚键分离、最后一个会话关闭后从 1 重新开始（已废弃，由 ADR-053 取代）。
 - [ADR-043：弹窗焦点作用域](decisions/043-modal-focus-scope.md)：弹窗外壳是焦点归属层——打开不落输入框、点空白回到无焦点态、Tab 焦点环、关闭归还焦点。
-- [ADR-044：统一浮层栈与 ModalView 接入规范](decisions/044-overlay-stack-and-modal-view.md)：OverlayHost 栈是浮层唯一归属（同物种互斥替换、跨物种叠放），业务模态实现 trait 任意视图一行呼出；通用 Dialog；操作记录与「记录」模态入口收到底栏。
-- [ADR-045：全局记录门面（recorder）](decisions/045-global-recorder-facade.md)：输出日志与操作记录的统一埋点入口，注册表按格注册/注销，句柄不再层层穿透。
+- [ADR-044：统一浮层栈与 ModalView 接入规范](decisions/044-overlay-stack-and-modal-view.md)：OverlayHost 栈是浮层唯一归属（同物种互斥替换、跨物种叠放），业务模态实现 trait 任意视图一行呼出；通用 Dialog；操作记录模态入口收到底栏（「记录」模态部分已由 ADR-066 废止）。
+- [ADR-045：全局记录门面（recorder）](decisions/045-global-recorder-facade.md)：（已废止，见 ADR-066）输出日志与操作记录的统一埋点入口，注册表按格注册/注销，句柄不再层层穿透。
 - [ADR-046：会话在尺寸就绪后才开工](decisions/046-startup-size-gate.md)：worker 等 UI 首个 Resize（250ms 兜底）再开 PTY、建模型、灌回滚；恢复内容不被首次 resize 吸回视口。
 - [ADR-047：侧栏会话行手动重命名](decisions/047-sidebar-session-rename.md)：名字挂标签不挂格、右键菜单入口与 Esc 捕获、通用 Dialog prompt 首个消费方、随工作区落盘。
 - [ADR-048：连接弹窗列表优先、编辑与连接分离、连接名称](decisions/048-connect-modal-list-first-and-names.md)：列表行上「连接」「编辑」「删除」显式按钮、「编辑」才进表单、主按钮不再随改动跳文案、仅密码条目叠密码框、校验错误随编辑即时消长（单字段贴输入框、组合结论与钥匙串失败进底栏）、连接名随条目落盘并成为标签初始名。
@@ -88,6 +88,7 @@
 - [ADR-063：终端右键菜单与格动作行退役](decisions/063-retire-terminal-context-menu-and-pane-actions.md)：终端右键回归鼠标上报管线、格右上角动作行删除，拆分/搜索/关闭只保留键位；搜索条与转发卡片回到右上角 8px（取代 ADR-058，修订 ADR-015/023）。
 - [ADR-064：终端网格留白与分屏焦点标识](decisions/064-terminal-grid-padding-and-pane-focus.md)：网格四周 6px 内边距（绘制/命中/PTY/IME 同源）、多格时焦点格 2px 强调色描边（纯渲染覆盖，不触发 resize）。
 - [ADR-065：kitty 图像协议接入（静态图闭环）](decisions/065-kitty-image-protocol.md)：仅 ghostty 后端；渲染态图像迭代器为放置权威源、(image_id, generation, source_rect) 纹理缓存键、快照携带放置 + Arc 位图；三层 z 序分层绘制、光标压在最上层；动画与介质后置。澄清 ADR-051「关 glyph 协议」的两协议混淆。2026-11-30 实机验收修订：启动格像素缺口与 PNG 解码钩子两处当日修复；2026-12-01 收尾修正绘制裁剪、失败重试与绑定生成标准。Windows 本地/WSL 会话不发图，根因是系统自带 conhost 不转发 APC（OpenConsole 会转发，本仓未采用）。
+- [ADR-066：退役 SSH 会话输出日志（「记录」）](decisions/066-retire-session-output-log.md)：整条「记录」链删除（UI、记录模态、recorder 门面、output_log 文件机制、SessionConfig.pane 与 LoggingStopped）；保留 SFTP 操作历史与本地回滚；既有 logs/ 文件不主动清理。
 
 ## 背景与调研（`context/`）
 

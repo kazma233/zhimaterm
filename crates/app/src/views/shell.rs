@@ -73,7 +73,7 @@ pub const STATUS_BAR_HEIGHT: f32 = 30.0;
 /// 状态开关 chip 的「开」配色语义：开关亮起时说的是什么。
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ChipTone {
-  /// 普通开关（SFTP / 历史 / 记录 / 进程面板）：亮起 = 功能开着。
+  /// 普通开关（SFTP / 历史 / 进程面板）：亮起 = 功能开着。
   Success,
   /// 开着也带警示（转发：规则生效意味着流量在走，ADR-011）。
   Warn,
@@ -88,7 +88,7 @@ pub enum ChipState {
   Attention,
 }
 
-/// 底栏右侧的状态开关 chip（可点）：样式五处一份——SFTP、历史、记录、
+/// 底栏右侧的状态开关 chip（可点）：样式四处一份——SFTP、历史、
 /// 转发与探针「进程」开关共用。点击语义各异（切面板、开模态、翻浮层），
 /// 由调用方在返回值上链式接 `on_click`（与连接表单的 `bind_chip` 同一模式）。
 pub fn status_chip(
@@ -769,16 +769,9 @@ pub fn header_button(
 /// 超长末行省略；已结束的会话用暗色区分）。行底三态走专属 token：选中
 /// `bg_accent`（强调色暗调，色相差异一眼可辨，与 WSL 管理页激活态同款）、
 /// 未选中 `bg_row`、未选中悬停 `bg_row_hover`（选中行悬停不再变化）。
-/// 🔔 响铃与 ⚠ 日志告警仅以图标内联在标题之前（主题语义色着色，行内
-/// 垂直居中）。拖拽排序的落点高亮与幻影在调用侧接线，这里只管一行本身的样子。
-pub fn render_sidebar_row(
-  tokens: &UiTokens,
-  label: &str,
-  active: bool,
-  exited: bool,
-  bell: bool,
-  log_warning: bool,
-) -> gpui::Div {
+/// 🔔 响铃告警仅以图标内联在标题之前（主题语义色着色，行内垂直居中）。
+/// 拖拽排序的落点高亮与幻影在调用侧接线，这里只管一行本身的样子。
+pub fn render_sidebar_row(tokens: &UiTokens, label: &str, active: bool, exited: bool, bell: bool) -> gpui::Div {
   let (row_bg, row_hover_bg) = if active {
     (tokens.bg_accent, tokens.bg_accent)
   } else {
@@ -796,8 +789,7 @@ pub fn render_sidebar_row(
     .bg(gpui::rgb(row_bg))
     .hover(move |style| style.bg(gpui::rgb(row_hover_bg)))
     // 告警在标题之前，仅图标（flex_none 不吃标题宽度）。🔔 是 emoji 字形，
-    // 恒彩色、text_color 不生效；⚠ 默认文本呈现（单色字形），主题 danger
-    // 色能染上——两种告警的色相区分依赖这一点
+    // 恒彩色、text_color 不生效
     // 响铃通知：该格响过铃且用户还没看过（看过即清）
     .children(bell.then(|| {
       div()
@@ -805,14 +797,6 @@ pub fn render_sidebar_row(
         .text_size(ui_rems(11.))
         .text_color(gpui::rgb(tokens.warn))
         .child("🔔")
-    }))
-    // 日志已失效（ADR-017）：与响铃不同，坏了不会自愈，持续亮到本格结束
-    .children(log_warning.then(|| {
-      div()
-        .flex_none()
-        .text_size(ui_rems(11.))
-        .text_color(gpui::rgb(tokens.danger_text))
-        .child("⚠")
     }))
     .child(
       // 行高恒为两行文本：块高与行高都显式标定（2 × 行高），单行在块内

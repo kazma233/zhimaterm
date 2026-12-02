@@ -96,166 +96,6 @@ fn wait_for_pointer(events: &SessionEvents, timeout: Duration) -> Option<Pointer
   })
 }
 
-/// 会话输出日志（ADR-017）：注册进记录门面并预置打开的日志后，输出字节应
-/// 落盘并夹在首尾标记之间。走本地 PTY 验证 worker 全链路（协议层不区分
-/// 本地与 SSH 的日志路径；注入入口与生产同一张注册表，ADR-045）。
-#[test]
-fn output_is_logged_between_markers() {
-  let dir = std::env::temp_dir().join(format!("zhimaterm-log-e2e-{}", std::process::id()));
-  let _ = std::fs::remove_dir_all(&dir);
-  let log = zhimaterm_recording::output_log::SessionLog::create_at(&dir, "local-e2e").expect("创建日志应成功");
-  let pane = crate::tests::support::test_pane();
-  zhimaterm_recording::recorder::attach_pane_with_log(
-    pane,
-    "local-e2e",
-    std::sync::Arc::new(std::sync::Mutex::new(Some(log))),
-    None,
-  );
-  let (session, events) = spawn_local(SessionConfig {
-    size: StartupSize::Fixed(96, 30),
-    target: SessionTarget::Local {
-      shell: LocalShell::Default { cwd: None },
-    },
-    backend: zhimaterm_terminal::backend::BackendKind::Alacritty,
-    history: 10_000,
-    scrollback: None,
-    pane,
-  });
-  type_line(&session, "echo zt-log-probe-9527");
-  wait_for_frame(&events, Duration::from_secs(10), |snapshot| {
-    snapshot.rendered_text().contains("zt-log-probe-9527")
-  })
-  .expect("回显应出现在画面上");
-  session.close();
-  wait_for_control(&events, Duration::from_secs(10)).expect("会话应结束");
-
-  // 结束标记在 worker 收尾时写，可能晚于 Exited 事件到达：按截止时间等它出现
-  let deadline = Instant::now() + Duration::from_secs(5);
-  let content = loop {
-    let read = std::fs::read_dir(&dir)
-      .expect("日志目录应存在")
-      .filter_map(|entry| entry.ok())
-      .map(|entry| std::fs::read_to_string(entry.path()).ok())
-      .find(|content| content.is_some())
-      .flatten();
-    match read {
-      Some(content) if content.contains("==== 会话结束 ") => break content,
-      _ if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
-      _ => panic!("日志应写入并在收尾时闭合：{:?}", std::fs::read_dir(&dir)),
-    }
-  };
-  let begin = content.find("==== 会话开始 ").expect("应有开始标记");
-  let probe = content.find("zt-log-probe-9527").expect("输出应落盘");
-  let end = content.find("==== 会话结束 ").expect("应有结束标记");
-  assert!(begin < probe && probe < end, "输出应夹在首尾标记之间：{content}");
-  // ADR-017 修订：正文是终端渲染后的行文本——无转义序列、无 \r 噪声
-  assert!(
-    !content.contains('\u{1b}') && !content.contains('\r'),
-    "正文应为纯文本行：{content:?}"
-  );
-  zhimaterm_recording::recorder::unregister_pane(pane);
-}
-
-/// 日志中途写失败（ADR-017）：以只读句柄模拟磁盘满/文件失效——首次写输出
-/// 即失败，必须作为 `LoggingStopped` 事件报出且此后停写，会话本身不受影响。
-#[test]
-fn log_write_failure_surfaces_as_an_event_and_stops() {
-  let dir = std::env::temp_dir().join(format!("zhimaterm-log-fail-{}", std::process::id()));
-  let _ = std::fs::remove_dir_all(&dir);
-  std::fs::create_dir_all(&dir).unwrap();
-  let path = dir.join("readonly.log");
-  std::fs::write(&path, b"").unwrap();
-  let file = std::fs::OpenOptions::new().read(true).open(&path).unwrap();
-  let log = zhimaterm_recording::output_log::from_file_for_test(file);
-  let pane = crate::tests::support::test_pane();
-  zhimaterm_recording::recorder::attach_pane_with_log(
-    pane,
-    "local-log-fail",
-    std::sync::Arc::new(std::sync::Mutex::new(Some(log))),
-    None,
-  );
-
-  let (session, events) = spawn_local(SessionConfig {
-    size: StartupSize::Fixed(96, 30),
-    target: SessionTarget::Local {
-      shell: LocalShell::Default { cwd: None },
-    },
-    backend: zhimaterm_terminal::backend::BackendKind::Alacritty,
-    history: 10_000,
-    scrollback: None,
-    pane,
-  });
-  type_line(&session, "echo zt-logfail");
-  let mut stopped = None;
-  let deadline = Instant::now() + Duration::from_secs(10);
-  while stopped.is_none() && Instant::now() < deadline {
-    if let Some(ControlEvent::LoggingStopped(reason)) = wait_for_control(&events, Duration::from_secs(2)) {
-      stopped = Some(reason);
-    }
-  }
-  assert!(stopped.is_some(), "写失败必须作为事件报出，不能静默停写");
-  session.close();
-  wait_for_control(&events, Duration::from_secs(10)).expect("会话应正常结束");
-
-  let content = std::fs::read_to_string(&path).unwrap();
-  assert!(content.is_empty(), "失败后不应有任何字节落盘：{content:?}");
-  zhimaterm_recording::recorder::unregister_pane(pane);
-}
-
-/// 日志在主循环之前就写失败（begin 首写失败）且连接随即失败：只有 spawn
-/// 包装器的收尾检查能把它报出来——右边界与失败上报都不能漏这条提前退出的路。
-#[test]
-fn log_failure_before_the_main_loop_is_still_reported() {
-  let dir = std::env::temp_dir().join(format!("zhimaterm-log-early-{}", std::process::id()));
-  let _ = std::fs::remove_dir_all(&dir);
-  std::fs::create_dir_all(&dir).unwrap();
-  let path = dir.join("readonly.log");
-  std::fs::write(&path, b"").unwrap();
-  let file = std::fs::OpenOptions::new().read(true).open(&path).unwrap();
-  let log = zhimaterm_recording::output_log::from_file_for_test(file);
-  let pane = crate::tests::support::test_pane();
-  zhimaterm_recording::recorder::attach_pane_with_log(
-    pane,
-    "local-log-early",
-    std::sync::Arc::new(std::sync::Mutex::new(Some(log))),
-    None,
-  );
-
-  // 1 端口上不会有 sshd：连接立刻被拒，worker 在主循环前就返回 Err
-  let (session, events) = crate::spawn(SessionConfig {
-    size: StartupSize::Fixed(80, 24),
-    target: SessionTarget::Ssh(SshTarget {
-      host: "127.0.0.1".into(),
-      port: 1,
-      user: "nobody".into(),
-      auth: SshAuth::agent_only(),
-      forward_agent: false,
-      forwards: Vec::new(),
-      jump: None,
-      credential_id: None,
-    }),
-    backend: zhimaterm_terminal::backend::BackendKind::Alacritty,
-    history: 10_000,
-    scrollback: None,
-    pane,
-  });
-  let mut stopped = false;
-  let deadline = Instant::now() + Duration::from_secs(10);
-  while !stopped && Instant::now() < deadline {
-    if let Some(event) = wait_for_control(&events, Duration::from_secs(2)) {
-      // 这条路上只会有两种事件：连接失败（Failed）与包装器补报的日志停写
-      stopped = match event {
-        ControlEvent::LoggingStopped(_) => true,
-        ControlEvent::Failed(_) => false,
-        _ => panic!("提前失败的路径上不应有别的事件"),
-      };
-    }
-  }
-  assert!(stopped, "主循环前的写失败也必须报出");
-  session.close();
-  zhimaterm_recording::recorder::unregister_pane(pane);
-}
-
 /// Windows 本地会话默认应启动 PowerShell 而不是 cmd（见 transport::local）。
 #[test]
 #[cfg(windows)]
@@ -287,7 +127,6 @@ fn configured_shell_and_workdir_take_effect() {
     backend: zhimaterm_terminal::backend::BackendKind::Alacritty,
     history: 10_000,
     scrollback: None,
-    pane: crate::tests::support::test_pane(),
   });
   type_line(&session, "pwd");
 
@@ -319,7 +158,6 @@ fn local_scrollback_is_restored_by_the_next_session() {
       backend: zhimaterm_terminal::backend::BackendKind::Alacritty,
       history: 10_000,
       scrollback: Some(path),
-      pane: crate::tests::support::test_pane(),
     })
   };
 
@@ -448,7 +286,6 @@ fn restored_scrollback_opens_at_the_delivered_size() {
     backend: zhimaterm_terminal::backend::BackendKind::Alacritty,
     history: 10_000,
     scrollback: Some(path.clone()),
-    pane: crate::tests::support::test_pane(),
   });
   // PowerShell 5.1 给原生 exe 传无空格参数会剥掉反斜杠，printf 的转义直接
   // 失效（PATH 上有 GNU printf 也救不回来）；Windows 分支用 $e 拼 ESC 原生
@@ -483,7 +320,6 @@ fn restored_scrollback_opens_at_the_delivered_size() {
     backend: zhimaterm_terminal::backend::BackendKind::Alacritty,
     history: 10_000,
     scrollback: Some(path),
-    pane: crate::tests::support::test_pane(),
   });
   session.resize(120, 40, 8, 16).expect("发送 resize");
   let first = wait_for_frame(&events, Duration::from_secs(10), |snapshot| snapshot.history_size > 0)
@@ -527,7 +363,6 @@ fn restored_scrollback_waits_for_a_late_resize() {
     backend: zhimaterm_terminal::backend::BackendKind::Alacritty,
     history: 10_000,
     scrollback: Some(path.clone()),
-    pane: crate::tests::support::test_pane(),
   });
   // 同 restored_scrollback_opens_at_the_delivered_size 的平台分支
   #[cfg(windows)]
@@ -562,7 +397,6 @@ fn restored_scrollback_waits_for_a_late_resize() {
     backend: zhimaterm_terminal::backend::BackendKind::Alacritty,
     history: 10_000,
     scrollback: Some(path.clone()),
-    pane: crate::tests::support::test_pane(),
   });
   std::thread::sleep(Duration::from_millis(2_800));
   assert_eq!(
@@ -618,7 +452,6 @@ fn local_cwd_changes_are_reported_for_workspace_persistence() {
     history: 10_000,
     // 记录关掉（不挂回滚文件）也必须照常上报 cwd
     scrollback: None,
-    pane: crate::tests::support::test_pane(),
   });
   let first = wait_session_event(&events, Duration::from_secs(10), |event| match event {
     SessionEvent::Control(ControlEvent::CwdChanged(path)) => Some(path),
@@ -911,7 +744,6 @@ fn failed_connection_reports_the_reason_instead_of_hanging() {
     backend: zhimaterm_terminal::backend::BackendKind::Alacritty,
     history: 10_000,
     scrollback: None,
-    pane: crate::tests::support::test_pane(),
   });
 
   match wait_for_control(&events, Duration::from_secs(10)) {
@@ -1610,7 +1442,6 @@ mod ssh {
       backend: zhimaterm_terminal::backend::BackendKind::Alacritty,
       history: 10_000,
       scrollback: None,
-      pane: crate::tests::support::test_pane(),
     });
 
     // 两次主机信任：先跳板（2222），后目标（2223）
@@ -1675,7 +1506,6 @@ mod ssh {
       backend: zhimaterm_terminal::backend::BackendKind::Alacritty,
       history: 10_000,
       scrollback: None,
-      pane: crate::tests::support::test_pane(),
     });
     for _ in [setup.host.clone(), password_setup.base.host.clone()] {
       match wait_for_control(&events, Duration::from_secs(20)) {
@@ -2169,7 +1999,6 @@ mod ssh {
       backend: zhimaterm_terminal::backend::BackendKind::Alacritty,
       history: 10_000,
       scrollback: None,
-      pane: crate::tests::support::test_pane(),
     });
     match wait_for_control(&events, Duration::from_secs(20)) {
       Some(ControlEvent::TrustRequired(_)) => session.trust_host(true),
@@ -2256,7 +2085,6 @@ mod ssh {
       backend: zhimaterm_terminal::backend::BackendKind::Alacritty,
       history: 10_000,
       scrollback: None,
-      pane: crate::tests::support::test_pane(),
     })
   }
 
@@ -2817,7 +2645,6 @@ mod wsl {
       backend: zhimaterm_terminal::backend::BackendKind::Alacritty,
       history: 10_000,
       scrollback: None,
-      pane: crate::tests::support::test_pane(),
     })
   }
 
@@ -2853,93 +2680,4 @@ mod wsl {
     let exit = wait_for_exit(&events, Duration::from_secs(30)).expect("exit 后会话应结束");
     assert_eq!(exit.reason, ExitReason::ShellExit);
   }
-}
-
-/// 日志的运行时开关（记录模态里随时切，经记录门面与生产同路径，ADR-045）：
-/// 暂停期间的输出不记录也不积攒——恢复的那一轮先把攒下的行排掉，之后只记
-/// 新输出；开关边界各落一条标记解释文件里的空白。
-#[test]
-fn runtime_switch_pauses_and_resumes_without_backfill() {
-  let dir = std::env::temp_dir().join(format!("zhimaterm-log-switch-{}", std::process::id()));
-  let _ = std::fs::remove_dir_all(&dir);
-  let log = zhimaterm_recording::output_log::SessionLog::create_at(&dir, "local-e2e").expect("创建日志应成功");
-  let path = std::path::PathBuf::from(log.path());
-  let pane = crate::tests::support::test_pane();
-  zhimaterm_recording::recorder::attach_pane_with_log(
-    pane,
-    "local-e2e",
-    std::sync::Arc::new(std::sync::Mutex::new(Some(log))),
-    Some(path.clone()),
-  );
-  let (session, events) = spawn_local(SessionConfig {
-    size: StartupSize::Fixed(96, 30),
-    target: SessionTarget::Local {
-      shell: LocalShell::Default { cwd: None },
-    },
-    backend: zhimaterm_terminal::backend::BackendKind::Alacritty,
-    history: 10_000,
-    scrollback: None,
-    pane,
-  });
-
-  let wait_logged = |probe: &str| {
-    // worker 的日志转录晚于帧发送：按文件内容等，不按画面等。正文走
-    // 内存缓冲（ADR-017 修订），每次轮询先同步落盘再读——本用例验证
-    // 开关语义，不验证缓冲的落盘节奏（那是 output_log 单测的口径）。
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-      zhimaterm_recording::recorder::flush_now(pane);
-      if let Ok(content) = std::fs::read_to_string(&path)
-        && content.contains(probe)
-      {
-        return;
-      }
-      assert!(
-        Instant::now() < deadline,
-        "{probe} 应在截止时间前落盘：{:?}",
-        std::fs::read_to_string(&path)
-      );
-      std::thread::sleep(Duration::from_millis(50));
-    }
-  };
-
-  // 转录只记滚出屏幕进回滚的行（屏上内容靠会话收尾兜底，ADR-017 修订）。
-  // 每个探针都跟一段大输出把它挤出屏幕；每段都等输出流完再切开关，
-  // 开关时序不与输出流竞争。
-  let settle = |probe: &str| {
-    type_line(&session, &format!("echo {probe}"));
-    type_line(&session, "seq 1 60");
-    wait_for_frame(&events, Duration::from_secs(10), |snapshot| {
-      snapshot.rendered_text().contains("59")
-    })
-    .expect("挤出输出应流完");
-  };
-
-  // 记录中：A 挤出屏幕后落盘
-  settle("zt-switch-A");
-  wait_logged("zt-switch-A");
-
-  // 暂停（生产同路径）：B 挤出屏幕也不落盘（转录轮把它排掉），留缓冲让排空完成
-  assert!(zhimaterm_recording::recorder::set_logging(pane, false), "暂停应成功");
-  settle("zt-switch-B");
-  std::thread::sleep(Duration::from_millis(300));
-
-  // 恢复：门面按原文件追加重开，C 落盘
-  assert!(
-    zhimaterm_recording::recorder::set_logging(pane, true),
-    "按原路径重开应成功"
-  );
-  settle("zt-switch-C");
-  wait_logged("zt-switch-C");
-
-  let content = std::fs::read_to_string(&path).expect("日志文件应可读回");
-  assert!(content.contains("zt-switch-A"), "暂停前的输出应保留：{content}");
-  assert!(
-    !content.contains("zt-switch-B"),
-    "暂停期间滚出的输出不得落盘：{content}"
-  );
-  assert!(content.contains("zt-switch-C"), "恢复后的新输出应记录：{content}");
-  session.close();
-  wait_for_control(&events, Duration::from_secs(10)).expect("会话应结束");
-  zhimaterm_recording::recorder::unregister_pane(pane);
 }

@@ -7969,7 +7969,6 @@ dependencies = [
 name = "zhimaterm-recording"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "chrono",
  "gpui-pre",
  "zhimaterm-base",
@@ -7990,7 +7989,6 @@ dependencies = [
  "windows-sys 0.61.2",
  "zhimaterm-base",
  "zhimaterm-local",
- "zhimaterm-recording",
  "zhimaterm-terminal",
 ]
 

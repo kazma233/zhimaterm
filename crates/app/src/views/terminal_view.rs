@@ -239,12 +239,9 @@ pub struct TerminalView {
   source: String,
   /// 本地会话：不画底栏，启动与故障信息走网格中央，也不产生操作回执（ADR-016）
   local: bool,
-  /// 本格在记录门面的注册键（ADR-045）：域自有格标识，日志 sink 的路由
-  /// 键，Drop 时注销；从视图实体 id 桥接发号
-  pane: zhimaterm_recording::recorder::PaneId,
-  /// 操作记录实体（ADR-044，SSH 格独有）：归视图持有、随格销毁（ADR-045
-  /// 2026-11-13 修订），SFTP 面板在 SftpReady 装配时构造期注入，模态与
-  /// 底栏「历史」读取
+  /// 操作记录实体（ADR-044，SSH 格独有）：归视图持有、随格销毁（归属见
+  /// ADR-044 追加 2026-11-13 再修订；门面已由 ADR-066 删除），SFTP 面板在
+  /// SftpReady 装配时构造期注入，模态与底栏「历史」读取
   history: Option<Entity<zhimaterm_recording::history::SessionHistory>>,
   /// 历史实体的变化订阅：新操作落历史时刷新底栏「历史」高亮（本地格无）。
   /// 只作保活持有（Subscription 被 Drop 即退订），没有读它的代码是正常的
@@ -301,13 +298,8 @@ impl TerminalView {
     // 同样是宿主进程树。SSH 的 dummy shell 被 `local` 排除；WSL 的进程树
     // 在子系统里，宿主侧枚举不到
     let probe_capable = local && !local_shell.is_wsl();
-    // 记录门面注册（ADR-045）：日志 sink 住进注册表，worker 线程经 pane
-    // id 绑定，句柄不再穿透。注册必须先于 spawn——worker 线程一起来就查
-    // 表。格标识从视图实体 id 桥接成域自有 PaneId（ADR-045 修订）
-    let pane = zhimaterm_recording::recorder::PaneId::from_u64(cx.entity_id().as_u64());
-    zhimaterm_recording::recorder::attach_log(pane, &source);
     // 操作记录只有 SSH 格有（本地格没有写入方与读取方，不再白建实体）；
-    // 实体归视图持有、Drop 连带释放（ADR-045 修订），「关闭会话即清空」
+    // 实体归视图持有、Drop 连带释放（ADR-044 追加 2026-11-13 再修订），「关闭会话即清空」
     let history = (!local).then(|| cx.new(|_| zhimaterm_recording::history::SessionHistory::new()));
     // SSH 格的历史实体变化（新操作落历史）要刷新底栏的「历史」高亮；
     // 订阅随格存活（Drop 连带释放）
@@ -327,7 +319,6 @@ impl TerminalView {
       // 关掉「关闭后恢复会话内容」时路径照存（view 的 scrollback 字段留着
       // 给运行中重新打开用），但 worker 不读不写：None 同时是恢复与落盘开关
       scrollback: params.scrollback_enabled.then(|| scrollback.clone()).flatten(),
-      pane,
     });
     // 主题经命令下发而不是构造参数：模型默认以 Default 方案起跑，
     // 首帧之前命令必然已处理，用户看到的永远是当前主题
@@ -396,7 +387,6 @@ impl TerminalView {
       password_prompt: None,
       source,
       local,
-      pane,
       history,
       history_sub,
       number,
@@ -523,11 +513,6 @@ impl TerminalView {
   /// shell 前台是否运行着子程序：探针同步查询，只有本地会话有探针。
   fn foreground_busy(&self) -> bool {
     self.foreground_probe.as_ref().is_some_and(|probe| probe.busy())
-  }
-
-  /// 日志已失效（ADR-017）：侧栏行据此点亮「⚠ 日志」；与响铃不同，不做看清即清。
-  pub fn log_warning(&self) -> bool {
-    self.state.data().log_warning
   }
 
   /// 清掉响铃标记：用户看过这一格（切到该标签或点进去）之后调用。
@@ -772,29 +757,6 @@ impl TerminalView {
   }
 
   /// 手动重连（R 键）：取消自动计划并把尝试计数归零，给用户全新的 5 次额度。
-  /// 会话日志的运行时开关（记录模态里随时切）：逻辑在记录门面（ADR-045），
-  /// 视图只留成败转成的警告态——成功清除旧警告（停写/打开失败的 ⚠ 有了
-  /// 出口），失败亮起
-  pub fn set_logging(&mut self, enabled: bool, cx: &mut Context<Self>) {
-    let ok = zhimaterm_recording::recorder::set_logging(self.pane, enabled);
-    fold_signal(&mut self.state, SessionSignal::LoggingToggled { ok }, Instant::now());
-    cx.notify();
-  }
-
-  pub fn logging_enabled(&self) -> bool {
-    zhimaterm_recording::recorder::logging_enabled(self.pane)
-  }
-
-  /// 日志文件的路径：记录模态展示与外部打开用；从未开过日志为 None。
-  pub fn log_path(&self) -> Option<std::path::PathBuf> {
-    zhimaterm_recording::recorder::log_path(self.pane)
-  }
-
-  pub fn toggle_logging(&mut self, cx: &mut Context<Self>) {
-    let next = !self.logging_enabled();
-    self.set_logging(next, cx);
-  }
-
   pub fn reconnect(&mut self, cx: &mut Context<Self>) {
     fold_signal(&mut self.state, SessionSignal::ReconnectUserInitiated, Instant::now());
     self.start_reconnect(cx);
@@ -821,9 +783,6 @@ impl TerminalView {
       backend: self.backend,
       history: self.runtime.scrolling_history,
       scrollback: self.scrollback.clone(),
-      // 重连复用同一格的记录注册（ADR-045）：worker 绑定同一个日志
-      // sink，追加一对新的首尾标记（ADR-017）
-      pane: self.pane,
     });
     session.set_theme(Arc::new(zhimaterm_base::theme::current(cx).scheme));
     self.session = session;
@@ -1004,7 +963,7 @@ impl TerminalView {
         ControlEvent::SftpReady(handle, events) => {
           // SSH 会话才发：面板实体自己持有句柄与任务事件流，随会话存活；
           // 会话关闭后句柄调用报明确错误，面板里能看到。历史实体构造期
-          // 注入（ADR-045 修订）：面板是唯一写入方，直接写视图持有的实体
+          // 注入（ADR-044 追加 2026-11-13 再修订）：面板是唯一写入方，直接写视图持有的实体
           let font = font::terminal_font(&self.font.family);
           let history = self.history.clone().expect("SSH 格必有历史实体");
           let return_focus = self.focus.clone();
@@ -1721,21 +1680,16 @@ fn render_center_notice(
     }))
 }
 
-/// 标题栏右侧的组合插槽：SFTP、历史、记录与转发开关并排，谁在就放谁。
-/// 底栏右端的附加控件：SFTP 开关、操作历史入口、记录入口与转发开关（谁在放谁）。
+/// 底栏右端的附加控件：SFTP 开关、操作历史入口与转发开关（谁在放谁）。
 fn status_extras(
   sftp_toggle: Option<gpui::AnyElement>,
   history_toggle: Option<gpui::AnyElement>,
-  log_toggle: Option<gpui::AnyElement>,
   forward_toggle: Option<gpui::AnyElement>,
 ) -> Option<gpui::AnyElement> {
   // flex_none：开关区不参与收缩，窄窗口下也钉在底栏右缘（信息区负责让位）
   let mut row = div().flex_none().flex().items_center().gap(px(6.));
   let mut any = false;
-  for toggle in [sftp_toggle, history_toggle, log_toggle, forward_toggle]
-    .into_iter()
-    .flatten()
-  {
+  for toggle in [sftp_toggle, history_toggle, forward_toggle].into_iter().flatten() {
     any = true;
     row = row.child(toggle);
   }
@@ -2143,10 +2097,6 @@ fn forward_states_from(forwards: &[zhimaterm_session::ForwardRule]) -> Vec<Forwa
 impl Drop for TerminalView {
   fn drop(&mut self) {
     self.session.close();
-    // 记录门面注销（ADR-045）：格销毁摘条目，日志句柄随之释放（操作记录
-    // 实体是本视图字段，随视图一起释放，ADR-045 修订）。正常时序 worker
-    // 线程已随会话退出
-    zhimaterm_recording::recorder::unregister_pane(self.pane);
   }
 }
 
@@ -2553,7 +2503,7 @@ impl TerminalView {
       // （ADR-044）。与 SFTP 面板解耦——没开面板也能看历史，SSH 会话即显示
       let history_toggle = {
         let history = self.history.clone();
-        // 有未看过的新操作时高亮（与 SFTP 开关、记录中的状态色同语言）
+        // 有未看过的新操作时高亮（与 SFTP 开关的状态色同语言）
         let fresh = history.as_ref().is_some_and(|history| history.read(cx).has_fresh());
         shell::status_chip(
           tokens,
@@ -2583,34 +2533,6 @@ impl TerminalView {
         })
         .into_any_element()
       };
-      // 「记录」入口（历史右边）：会话输出日志（ADR-017）的开关与打开。
-      // 记录中亮绿（与 SFTP 开关同款状态色），开关状态在弹出的记录模态里切
-      let log_toggle = {
-        let view = cx.entity();
-        let logging = self.logging_enabled();
-        shell::status_chip(
-          tokens,
-          "session-log-entry",
-          "记录",
-          shell::ChipTone::Success,
-          if logging {
-            shell::ChipState::On
-          } else {
-            shell::ChipState::Off
-          },
-        )
-        .on_click(move |_, window, cx| {
-          zhimaterm_base::ui::overlay::overlay_open(
-            Box::new(zhimaterm_recording::history::LoggingModal {
-              target: Rc::new(ViewLoggingTarget { view: view.clone() }),
-            }),
-            window,
-            cx,
-          );
-        })
-        .into_any_element()
-      };
-
       // 转发状态入口（ADR-011/012）：配了规则或开了 agent 转发就有。
       // 开着是警示色（规则生效意味着流量在走）；关着但有规则下发失败
       // 用 Attention（灰底警示字）提示去看，不装成开着
@@ -2674,7 +2596,7 @@ impl TerminalView {
             }
           },
           self.state.data().lang_status.as_ref(),
-          status_extras(sftp_toggle, Some(history_toggle), Some(log_toggle), forward_toggle),
+          status_extras(sftp_toggle, Some(history_toggle), forward_toggle),
         )
         .into_any_element(),
       );
@@ -2715,26 +2637,6 @@ fn forward_overlay_actions(view: &Entity<TerminalView>) -> OverlayActions {
         remove(view.clone(), id, cx);
       })
     },
-  }
-}
-
-/// 记录模态落点的视图侧实现（ADR-007 修订七）：把会话视图适配成
-/// `recording::history::LoggingTarget`，记录域不依赖 `TerminalView`。
-struct ViewLoggingTarget {
-  view: Entity<TerminalView>,
-}
-
-impl zhimaterm_recording::history::LoggingTarget for ViewLoggingTarget {
-  fn enabled(&self, cx: &App) -> bool {
-    self.view.read(cx).logging_enabled()
-  }
-
-  fn log_path(&self, cx: &App) -> Option<std::path::PathBuf> {
-    self.view.read(cx).log_path()
-  }
-
-  fn toggle(&self, cx: &mut App) {
-    self.view.update(cx, |view, cx| view.toggle_logging(cx));
   }
 }
 

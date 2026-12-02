@@ -836,7 +836,6 @@ fn perf_resize_burst_applies_at_trailing_edge() {
     backend: zhimaterm_terminal::backend::BackendKind::Alacritty,
     history: RESIZE_HISTORY,
     scrollback: None,
-    pane: super::support::test_pane(),
   });
 
   let fill_started = Instant::now();
