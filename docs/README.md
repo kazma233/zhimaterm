@@ -13,6 +13,8 @@
 
 - [需求规格](context/requirements.md)：产品边界、验收范围和性能目标。
 - [功能行为说明](context/features.md)：各功能的实际行为与交互细节（多会话、分屏、搜索、SSH/SFTP、主题、日志、鼠标与输入法、性能设计等，README 的行为章节移此）。
+- [按键编码对照](context/key-encoding.md)：用户按键 → 终端字节的完整形态表（legacy / DECCKM / kitty disambiguate / 粘贴），逐节标注守护测试。
+- [VT 入站词汇支持面](context/vt-support-matrix.md)：程序发来的转义序列在 alacritty / ghostty 双核心各自的解析与应答事实清单（对照上游源码逐行核实），含接入层补偿表与上游怪癖记录。
 - [开发指南](context/development.md)：构建、运行、安装、测试与验证、模块划分（README 的开发章节移此）。
 - [聚合待办](context/todo.md)：功能池、人工验收、平台验证、技术债与明确不做的唯一入口。
 - [平台验证现状](context/platform-verification.md)：三平台构建与实机验证记录。

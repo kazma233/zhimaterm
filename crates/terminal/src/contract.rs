@@ -321,10 +321,18 @@ contract!(kitty_keyboard_query_is_answered, |model, label| {
 
 contract!(paste_encoding_follows_bracketed_paste_mode, |model, label| {
   assert_eq!(model.encode_paste("ls\r\n"), b"ls\n".to_vec(), "{label}");
+  // 关闭时 ESC 是字面内容原样透传
+  assert_eq!(model.encode_paste("\x1b[2J"), b"\x1b[2J".to_vec(), "{label}");
   model.advance(b"\x1b[?2004h");
   assert_eq!(
     model.encode_paste("ls\n\x1b[2J"),
     b"\x1b[200~ls\n[2J\x1b[201~".to_vec(),
+    "{label}"
+  );
+  // 开启时内容里的 ESC 被剔除、CR 保留
+  assert_eq!(
+    model.encode_paste("a\r\n"),
+    b"\x1b[200~a\r\n\x1b[201~".to_vec(),
     "{label}"
   );
 });

@@ -1474,6 +1474,28 @@ mod tests {
       }),
       Some(vec![3])
     );
+    // 字母区外的可编码字符：[ 到 _ 映射到 ESC/FS/GS/RS/US 一段（ctrl+[ 即 ESC）
+    assert_eq!(
+      model.encode_key(&KeyInput {
+        key: "[".into(),
+        key_char: Some("[".into()),
+        control: true,
+        alt: false,
+        shift: false,
+      }),
+      Some(vec![0x1b])
+    );
+    // @ 与 [ 同段（0x40..=0x5f）：ctrl+@ 发 NUL
+    assert_eq!(
+      model.encode_key(&KeyInput {
+        key: "@".into(),
+        key_char: Some("@".into()),
+        control: true,
+        alt: false,
+        shift: false,
+      }),
+      Some(vec![0x00])
+    );
     // Alt 按 ESC 前缀发送
     assert_eq!(
       model.encode_key(&KeyInput {
@@ -1485,6 +1507,20 @@ mod tests {
       }),
       Some(b"\x1bb".to_vec())
     );
+  }
+
+  /// Ctrl 组合的边界：控制字节只对字母与 `@[\]^_` 有定义，数字/标点在
+  /// xterm 口径里也不产生输入；功能键表外的多字符键名同样无处可去。
+  /// 返回 None 由调用方丢弃，而不是发出垃圾字节。
+  #[test]
+  fn unencodable_control_combinations_yield_nothing() {
+    let model = TerminalModel::new(20, 4);
+
+    assert_eq!(model.encode_key(&modified(",", true, false, false)), None);
+    assert_eq!(model.encode_key(&modified("1", true, false, false)), None);
+    assert_eq!(model.encode_key(&modified("capslock", true, false, false)), None);
+    // F13 起不在功能键表内，ctrl 组合同样没有编码
+    assert_eq!(model.encode_key(&modified("f13", true, false, false)), None);
   }
 
   /// macOS 的 ⌥ 会把字母键合成特殊字符（⌥+b = ∫）：`key` 是基础键、
@@ -1598,6 +1634,7 @@ mod tests {
     let model = TerminalModel::new(20, 4);
 
     assert_eq!(model.encode_key(&key("left")), Some(b"\x1b[D".to_vec()));
+    assert_eq!(model.encode_key(&key("down")), Some(b"\x1b[B".to_vec()));
     assert_eq!(
       model.encode_key(&modified("left", true, false, false)),
       Some(b"\x1b[1;5D".to_vec())
@@ -1611,6 +1648,15 @@ mod tests {
       model.encode_key(&modified("right", false, true, false)),
       Some(b"\x1bf".to_vec())
     );
+    // meta 表里只有 ←/→：alt+up/down 维持修饰参数
+    assert_eq!(
+      model.encode_key(&modified("up", false, true, false)),
+      Some(b"\x1b[1;3A".to_vec())
+    );
+    assert_eq!(
+      model.encode_key(&modified("down", false, true, false)),
+      Some(b"\x1b[1;3B".to_vec())
+    );
     // 与 ctrl 组合：meta 表达不了 ctrl，维持修饰参数
     assert_eq!(
       model.encode_key(&modified("left", true, true, false)),
@@ -1623,6 +1669,23 @@ mod tests {
     assert_eq!(
       model.encode_key(&modified("delete", true, false, false)),
       Some(b"\x1b[3;5~".to_vec())
+    );
+    // Home/End 与翻页键的修饰组合并入同一套参数
+    assert_eq!(
+      model.encode_key(&modified("home", true, false, false)),
+      Some(b"\x1b[1;5H".to_vec())
+    );
+    assert_eq!(
+      model.encode_key(&modified("end", true, false, false)),
+      Some(b"\x1b[1;5F".to_vec())
+    );
+    assert_eq!(
+      model.encode_key(&modified("pageup", true, false, false)),
+      Some(b"\x1b[5;5~".to_vec())
+    );
+    assert_eq!(
+      model.encode_key(&modified("pagedown", true, false, false)),
+      Some(b"\x1b[6;5~".to_vec())
     );
 
     // SS3 无法表达修饰键：DECCKM 打开后带修饰的方向键仍用 CSI 参数形式
@@ -1643,11 +1706,18 @@ mod tests {
     let plain = |name: &str| modified(name, false, false, false);
 
     assert_eq!(model.encode_key(&plain("f1")), Some(b"\x1bOP".to_vec()));
+    assert_eq!(model.encode_key(&plain("f3")), Some(b"\x1bOR".to_vec()));
     assert_eq!(model.encode_key(&plain("f4")), Some(b"\x1bOS".to_vec()));
     assert_eq!(model.encode_key(&plain("f5")), Some(b"\x1b[15~".to_vec()));
+    assert_eq!(model.encode_key(&plain("f7")), Some(b"\x1b[18~".to_vec()));
+    assert_eq!(model.encode_key(&plain("f8")), Some(b"\x1b[19~".to_vec()));
+    assert_eq!(model.encode_key(&plain("f9")), Some(b"\x1b[20~".to_vec()));
     assert_eq!(model.encode_key(&plain("f10")), Some(b"\x1b[21~".to_vec()));
+    assert_eq!(model.encode_key(&plain("f11")), Some(b"\x1b[23~".to_vec()));
     assert_eq!(model.encode_key(&plain("f12")), Some(b"\x1b[24~".to_vec()));
     assert_eq!(model.encode_key(&plain("insert")), Some(b"\x1b[2~".to_vec()));
+    assert_eq!(model.encode_key(&plain("pageup")), Some(b"\x1b[5~".to_vec()));
+    assert_eq!(model.encode_key(&plain("pagedown")), Some(b"\x1b[6~".to_vec()));
 
     // 修饰参数：shift 2、alt 3、ctrl 5；alt 并入参数，不再叠 ESC 前缀
     assert_eq!(
@@ -1699,6 +1769,11 @@ mod tests {
       Some(b"\x1b[1;4Z".to_vec())
     );
     assert_eq!(model.encode_key(&key("tab")), Some(b"\t".to_vec()));
+    // legacy 下 ctrl 不改变 tab 的形态（与 xterm 一致的歧义，kitty 模式才拆开）
+    assert_eq!(
+      model.encode_key(&modified("tab", true, false, false)),
+      Some(b"\t".to_vec())
+    );
 
     // ctrl+space → NUL；alt 叠 ESC 前缀（Meta 语义）；shift 对空格无意义
     assert_eq!(
@@ -1729,6 +1804,28 @@ mod tests {
     assert_eq!(
       model.encode_key(&modified("space", true, false, false)),
       Some(b"\x1b[32;5u".to_vec())
+    );
+  }
+
+  /// 编辑键的 legacy 修饰组合：alt 是 meta 语义（ESC 前缀——alt+backspace 的
+  /// `\x1b\x7f` 即 zsh 默认的 backward-kill-word；tab 无 shift 不算功能键，
+  /// 同样走前缀）；纯 shift 对非文本键不产生形态变化，shift+enter 与 enter
+  /// 同为 CR（legacy 协议无法表达，与 xterm 一致）。
+  #[test]
+  fn alt_editing_keys_take_the_meta_prefix_and_shift_stays_inert() {
+    let model = TerminalModel::new(20, 4);
+
+    assert_eq!(
+      model.encode_key(&modified("backspace", false, true, false)),
+      Some(vec![0x1b, 0x7f])
+    );
+    assert_eq!(
+      model.encode_key(&modified("tab", false, true, false)),
+      Some(vec![0x1b, b'\t'])
+    );
+    assert_eq!(
+      model.encode_key(&modified("enter", false, false, true)),
+      Some(b"\r".to_vec())
     );
   }
 
@@ -2689,10 +2786,15 @@ mod tests {
   fn paste_is_wrapped_only_when_the_program_enabled_bracketed_paste() {
     let mut model = TerminalModel::new(20, 2);
     assert_eq!(model.encode_paste("ls\r\n"), b"ls\n".to_vec());
+    // 关闭时只剔除 CR：ESC 是字面内容，原样透传
+    assert_eq!(model.encode_paste("\x1b[2J"), b"\x1b[2J".to_vec());
 
     model.advance(b"\x1b[?2004h");
     let bytes = model.encode_paste("ls\n\x1b[2J");
     assert_eq!(bytes, b"\x1b[200~ls\n[2J\x1b[201~".to_vec());
+    // 开启时剔除内容里的 ESC 防伪造控制序列，CR 保留由前台程序处理
+    let bytes = model.encode_paste("a\r\x1b[2J\n");
+    assert_eq!(bytes, b"\x1b[200~a\r[2J\n\x1b[201~".to_vec());
   }
 
   #[test]
