@@ -92,3 +92,10 @@ boot_title` 交给 worker；worker 的请求分派对**等值**（trim 后）的
 - 单测：`plan_requests_filters_boot_title_to_reset`（等值/带空白等值降级
   为重置、普通标题透传、无开机标题平台行为不变），Windows 实机复验见
   `docs/context/manual-acceptance.md` 存档段。
+
+## 修订（2026-12-03：来源标签改名）
+
+本地（宿主）来源标签由 `LOCAL` 改为 `本地Shell`；WSL 仍为发行版名，SSH 仍为
+`user@host:port`。代码类型（`SessionTarget::Local` / `LocalShell`）与
+`local_shell` / `local_workdir` / `kind: local` 等持久化键不变。正文的
+`LOCAL` 保留为当时口径。

@@ -247,7 +247,7 @@ pub struct TerminalView {
   /// 连接期密码询问（ADR-048 修订）：认证走到密码路而手头没有素材时，
   /// 卡片输入框在这里；答复只用于本次认证，不落盘
   password_prompt: Option<Entity<TextInput>>,
-  /// 会话来源：本地显示 LOCAL，远端显示 user@host:port
+  /// 会话来源：本地显示 `本地Shell`，远端显示 user@host:port
   source: String,
   /// 本地会话标识：进程探针与输入语义按它分支；阻塞提示与远端同一套内联块
   /// （ADR-016 的底栏/中央提示方案已由 ADR-067 取代）。
@@ -506,7 +506,7 @@ impl TerminalView {
     self.state.data().title.as_deref()
   }
 
-  /// 会话来源（`LOCAL` / `user@host:port`）：关闭确认模态里标识受影响的格。
+  /// 会话来源（`本地Shell` / `user@host:port`）：关闭确认模态里标识受影响的格。
   pub fn source(&self) -> &str {
     &self.source
   }

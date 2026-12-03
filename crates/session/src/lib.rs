@@ -47,6 +47,10 @@ pub use transport::ssh::TrustRequest;
 #[cfg(test)]
 pub use transport::ssh::client_lang;
 
+/// 宿主本地 Shell 的来源标签。WSL 与 SSH 的描述带发行版/主机身份，不能拿
+/// 这个值判断「是否本地」；关闭确认据此决定来源行是否还有信息量。
+pub const LOCAL_SOURCE_LABEL: &str = "本地Shell";
+
 /// 会话要连到哪里。终端协议完全相同，差别只在传输层。
 #[derive(Clone, Debug)]
 pub enum SessionTarget {
@@ -280,12 +284,12 @@ pub(crate) fn wipe(secret: &mut String) {
 }
 
 impl SessionTarget {
-  /// 会话栏与标题栏里显示的来源：本地会话显示 LOCAL（WSL 格显示发行版名），
+  /// 会话栏与标题栏里显示的来源：本地会话显示 本地Shell（WSL 格显示发行版名），
   /// 远端显示 user@host:port。
   pub fn description(&self) -> String {
     match self {
       Self::Local { shell } => match shell {
-        LocalShell::Default { .. } | LocalShell::Program { .. } => "LOCAL".into(),
+        LocalShell::Default { .. } | LocalShell::Program { .. } => LOCAL_SOURCE_LABEL.into(),
         #[cfg(windows)]
         LocalShell::Wsl { distro } => format!("WSL · {distro}"),
       },
@@ -799,7 +803,7 @@ mod session_tests {
 
   use super::{ControlEvent, ExitReason, LocalShell, SessionEvent, SessionEvents, SessionTarget};
 
-  /// 来源标签（ADR-021）：默认本地 shell 是 LOCAL——与远端输出不可信要区分的
+  /// 来源标签（ADR-021）：默认本地 shell 是 本地Shell——与远端输出不可信要区分的
   /// 既有原则同源，一眼看出每格连的是哪。
   #[test]
   fn local_target_description_is_local() {
@@ -808,7 +812,7 @@ mod session_tests {
         shell: LocalShell::Default { cwd: None }
       }
       .description(),
-      "LOCAL"
+      "本地Shell"
     );
   }
 

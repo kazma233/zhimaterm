@@ -15,10 +15,8 @@ use zhimaterm_base::ui::overlay::KeyHandling;
 use zhimaterm_base::ui::overlay::overlay_dispatch;
 use zhimaterm_base::ui::panel;
 use zhimaterm_base::ui::ui_rems;
+use zhimaterm_session::LOCAL_SOURCE_LABEL;
 
-/// 关闭确认浮层（验收需求）：显式关掉未结束的 SSH、全屏程序或前台运行中的
-/// 子程序前的二次确认。`sources` 是将被关闭的会话来源标签（多格并排时逐个列出）；
-/// 点遮罩视为取消。
 /// 快捷键参考模态（ADR-044 接入统一浮层栈）：只读提示，不提供自定义。数据与
 /// 实际 keymap 绑定同源（`input::shortcut_reference`），表改了这里自动跟着变；
 /// 按生效范围分两组。点遮罩、「关闭」或 Esc 都能关。
@@ -258,10 +256,12 @@ pub(crate) enum CloseTarget {
 }
 
 /// 关闭会话的确认浮层（验收需求；ADR-044 起 Dialog 物种，可叠在业务模态上）：
-/// 用户显式关掉未结束的 SSH 或备用屏全屏程序前先弹确认。警示皮肤；确认走
-/// 显式按钮、只接 Esc=取消——销毁性确认的误触代价不对称。点遮罩等于取消。
-/// 文案与目标是打开时刻的快照（挂起期间会话可能自己结束，执行关闭时才按
-/// 目标现算），由外壳装配（`close_confirm_text` 留在壳里：它读应用状态）。
+/// 用户显式关掉未结束的 SSH、备用屏全屏程序或本地前台子程序前先弹确认。
+/// `sources` 是目标格的来源标签（多格并排时逐个列出；纯本地Shell 不显示——原因
+/// 行已经说明是本地会话）。警示皮肤；确认走显式按钮、只接 Esc=取消——销毁性
+/// 确认的误触代价不对称。点遮罩等于取消。文案与目标是打开时刻的快照（挂起
+/// 期间会话可能自己结束，执行关闭时才按目标现算），由外壳装配
+/// （`close_confirm_text` 留在壳里：它读应用状态）。
 pub(crate) struct ConfirmCloseModal {
   reason: String,
   sources: Vec<String>,
@@ -285,6 +285,15 @@ impl ConfirmCloseModal {
   }
 }
 
+/// 关闭确认的来源行：纯本地Shell 目标不显示（原因行已经说明是本地会话），
+/// 只要有一格是 SSH/WSL 就把全部来源列出来，含同标签里的本地Shell 格。
+fn close_sources_line(sources: &[String]) -> Option<String> {
+  sources
+    .iter()
+    .any(|source| source != LOCAL_SOURCE_LABEL)
+    .then(|| format!("将关闭：{}", sources.join("、")))
+}
+
 impl zhimaterm_base::ui::overlay::ModalView for ConfirmCloseModal {
   fn species(&self) -> zhimaterm_base::ui::overlay::Species {
     zhimaterm_base::ui::overlay::Species::Dialog
@@ -296,7 +305,8 @@ impl zhimaterm_base::ui::overlay::ModalView for ConfirmCloseModal {
 
   fn content(&self, _window: &Window, cx: &App) -> AnyElement {
     let tokens = &zhimaterm_base::theme::tokens(cx);
-    let (reason, sources) = (&self.reason, &self.sources);
+    let reason = &self.reason;
+    let sources = close_sources_line(&self.sources);
     div()
       .flex()
       .flex_col()
@@ -308,11 +318,7 @@ impl zhimaterm_base::ui::overlay::ModalView for ConfirmCloseModal {
           .text_color(gpui::rgb(tokens.fg_secondary))
           .child(reason.to_owned()),
       )
-      .child(
-        div()
-          .text_color(gpui::rgb(tokens.fg_secondary))
-          .child(format!("将关闭：{}", sources.join("、"))),
-      )
+      .children(sources.map(|sources| div().text_color(gpui::rgb(tokens.fg_secondary)).child(sources)))
       .into_any_element()
   }
 
@@ -354,5 +360,27 @@ impl zhimaterm_base::ui::overlay::ModalView for ConfirmCloseModal {
 
   fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
     self
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::close_sources_line;
+
+  /// 关闭确认来源行：纯本地Shell 目标没有身份可列，不显示；含 SSH/WSL 时
+  /// 逐个列出全部来源（包括同标签里的本地Shell 格）。
+  #[test]
+  fn close_sources_line_hides_pure_local_targets() {
+    assert_eq!(close_sources_line(&[]), None);
+    assert_eq!(close_sources_line(&["本地Shell".into()]), None);
+    assert_eq!(close_sources_line(&["本地Shell".into(), "本地Shell".into()]), None);
+    assert_eq!(
+      close_sources_line(&["本地Shell".into(), "tester@example.com:22".into()]).as_deref(),
+      Some("将关闭：本地Shell、tester@example.com:22")
+    );
+    assert_eq!(
+      close_sources_line(&["WSL · dev".into()]).as_deref(),
+      Some("将关闭：WSL · dev")
+    );
   }
 }
