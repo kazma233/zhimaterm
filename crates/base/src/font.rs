@@ -105,7 +105,10 @@ pub fn resolve_font_family(text_system: &TextSystem) -> String {
     .into_iter()
     .next()
     .unwrap_or_else(|| {
-      eprintln!("警告：未找到等宽字体，终端字形可能无法对齐网格");
+      log::warn!(
+        target: "zhimaterm_base",
+        "monospace font not found; terminal glyphs may not align"
+      );
       SYSTEM_UI_FONT.to_owned()
     })
 }

@@ -42,7 +42,8 @@ manifest 保持纯声明，不写选型说明；新增或更换依赖时同步�
 - `zhimaterm-base`
   - `gpui`：theme 的进程级 Global 与 ui 组件；ui 单测经 dev-dependency 开
     `test-support`（release 不带）。
-  - `anyhow`：配置路径的错误链；`smol`：`wake::WakingSender` 的通道；
+  - `anyhow`：配置路径的错误链；`chrono`/`log`：diagnostics 的运行日志与
+    panic 报告（ADR-068）；`smol`：`wake::WakingSender` 的通道；
     `unicode-segmentation`：ui 的文本边界处理。
   - Unix `libc`：唤醒管道的自管道。
 - `zhimaterm-terminal`
@@ -51,7 +52,8 @@ manifest 保持纯声明，不写选型说明；新增或更换依赖时同步�
     口径的后端（ADR-060）。构建需要 Zig 0.17.x（PATH 或 `ZIG`），首次联网下载
     `GHOSTTY.lock` 固定的源码包（sha256 校验），离线构建用 `GHOSTTY_SOURCE_DIR`；
     绑定预生成提交，日常构建不需要 bindgen/libclang。
-  - `regex`：搜索；`serde`/`serde_json`：转录格式；`smol`：回放与异步等待。
+  - `regex`：搜索；`serde`/`serde_json`：转录格式；`smol`：回放与异步等待；
+    `log`：libghostty-vt 核心日志转发（ADR-068）。
 - `zhimaterm-local`
   - `gpui`：本地探针面板；`anyhow`：错误链；`smol`：探针的事件通道。
   - Unix `libc`：PTY 与 cwd 采集。
@@ -64,7 +66,8 @@ manifest 保持纯声明，不写选型说明；新增或更换依赖时同步�
 - `zhimaterm-session`
   - `ssh2`（`vendored-openssl`、`openssl-on-win32`）与 `libssh2-sys`：SSH
     传输（ADR-004）；与探针同一版本。
-  - `smol`：通道与等待；`anyhow`：错误链；`chrono`/`serde_json`：回滚格式。
+  - `smol`：通道与等待；`anyhow`：错误链；`chrono`/`serde_json`：回滚格式；
+    `log`：会话生命周期与 worker panic 的进程日志（ADR-068）。
   - Unix `libc`：`poll.rs` 的多路等待；`socket2`：监听 socket 在 bind 前设
     `SO_REUSEADDR`（ADR-038，运行中删规则后同端口重建不被 TIME_WAIT 挡住；
     Windows 不设，避免端口劫持）。
@@ -81,7 +84,8 @@ manifest 保持纯声明，不写选型说明；新增或更换依赖时同步�
 - app（`zhimaterm-app`）
   - `gpui` + `gpui_platform`（`font-kit`、`runtime_shaders`、`wayland`、`x11`）：
     桌面 UI 与窗口平台；`serde`/`serde_json`：设置与工作区；`anyhow`：
-    错误链；`chrono`/`regex`/`unicode-segmentation`/`unicode-width`：视图层
+    错误链；`log`：启动/退出与视图错误的进程日志（ADR-068）；
+    `chrono`/`regex`/`unicode-segmentation`/`unicode-width`：视图层
     的时间、搜索与文本边界。
   - macOS `objc2` 三件套：窗口几何恢复时用 AppKit 类方法实测标准标题栏高度
     （外框→内容区换算）。
@@ -142,6 +146,7 @@ crates/app          zhimaterm-app          外壳与视图（workspace 唯一 bi
 
 ```
 config_paths.rs            应用配置目录（主机密钥记录与保存的连接都在这里）
+diagnostics.rs             进程诊断：按次运行文件日志、panic hook 与崩溃报告（ADR-068）
 font.rs                    字体领域：等宽候选实测、回退链、格尺寸测量（CellMetrics）与默认字号
 input.rs                   输入提取与语义类型：KeyInput、鼠标手势、快捷键绑定（keymap）与滚轮判定
 wake.rs                    唤醒管道：WakeupHandle/WakeupRead/wakeup_pair 与 WakingSender；

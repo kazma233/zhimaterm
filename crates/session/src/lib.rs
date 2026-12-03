@@ -753,6 +753,16 @@ impl Session {
 
 /// 启动会话线程并返回句柄与事件流。
 pub fn spawn(config: SessionConfig) -> (Session, SessionEvents) {
+  let target_kind = match &config.target {
+    SessionTarget::Local { .. } => "local",
+    SessionTarget::Ssh(_) => "ssh",
+  };
+  log::info!(
+    target: "zhimaterm_session",
+    "session.spawn target={target_kind} backend={}",
+    config.backend.name()
+  );
+
   let (command_tx, command_rx) = smol::channel::bounded(COMMAND_QUEUE_CAPACITY);
   let (frame_tx, frame_rx) = smol::channel::bounded(FRAME_QUEUE_CAPACITY);
   let (control_tx, control_rx) = smol::channel::bounded(CONTROL_QUEUE_CAPACITY);
@@ -771,6 +781,7 @@ pub fn spawn(config: SessionConfig) -> (Session, SessionEvents) {
       match outcome {
         Ok(Ok(())) => {}
         Ok(Err(error)) => {
+          log::error!(target: "zhimaterm_session", "session.failed error={error:#}");
           worker::emit_control(&control_tx, ControlEvent::Failed(format!("{error:#}")));
         }
         Err(panic) => {
@@ -779,6 +790,9 @@ pub fn spawn(config: SessionConfig) -> (Session, SessionEvents) {
             .map(|text| (*text).to_owned())
             .or_else(|| panic.downcast_ref::<String>().cloned())
             .unwrap_or_else(|| "worker 崩溃（未知原因）".to_owned());
+          // hook 已经写了带 backtrace 的 panic 报告；这里补一条会话侧上下文，
+          // 让运行日志不依赖崩溃文件的文件名也能对上时间线。
+          log::error!(target: "zhimaterm_session", "session.worker_panic message={message}");
           worker::emit_control(&control_tx, ControlEvent::Failed(format!("会话内部错误：{message}")));
         }
       }

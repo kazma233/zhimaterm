@@ -30,6 +30,24 @@ use app::ZhimaTermApp;
 use zhimaterm_base::input::{Quit, app_key_bindings};
 
 fn main() {
+  // 必须在平台初始化之前：GPUI 创建渲染设备时已经在用 log 记录诊断信息。
+  let diagnostics = zhimaterm_base::diagnostics::init(zhimaterm_base::diagnostics::BuildInfo {
+    name: "ZhimaTerm",
+    version: env!("CARGO_PKG_VERSION"),
+  });
+  if let Some(diagnostics) = &diagnostics {
+    log::info!(
+      target: "zhimaterm_app",
+      "app.start version={} os={} arch={} log={}",
+      env!("CARGO_PKG_VERSION"),
+      std::env::consts::OS,
+      std::env::consts::ARCH,
+      diagnostics.log_path().display()
+    );
+  } else {
+    eprintln!("诊断日志初始化失败；应用继续启动");
+  }
+
   gpui_platform::application().run(|cx: &mut App| {
     cx.bind_keys(app_key_bindings());
     // 输入组件的编辑键位（选区、剪贴板、撤销重做、多行换行等）：
@@ -47,6 +65,9 @@ fn main() {
       Ok(workspace) => (workspace, None),
       Err(error) => (None, Some(format!("{error:#}"))),
     };
+    if let Some(error) = &workspace_error {
+      log::warn!(target: "zhimaterm_app", "workspace.load_failed error={error}");
+    }
     let displays: Vec<_> = cx.displays().iter().map(|display| display.bounds()).collect();
     // 几何恢复不做内容区/外框换算：自绘顶栏（ADR-057）后 macOS 走
     // FullSizeContentView，内容区矩形 == 窗口外框矩形，workspace 保存的
@@ -98,6 +119,7 @@ fn main() {
     .detach();
     cx.activate(true);
   });
+  log::info!(target: "zhimaterm_app", "app.exit");
 }
 
 /// 应用菜单（仅 macOS）。菜单项的键等效提示取自 keymap 绑定（`input::app_key_bindings`），

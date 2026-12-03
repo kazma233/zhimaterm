@@ -896,7 +896,7 @@ fn underline_segments(kind: UnderlineKind, width: f32, cell_width: f32) -> Vec<(
 /// 中断整帧；失败通常是字体解析问题，会在日志里重复暴露。
 fn log_paint_error(result: Result<(), anyhow::Error>) {
   if let Err(error) = result {
-    eprintln!("终端网格绘制失败: {error}");
+    log::error!(target: "zhimaterm_app", "terminal.grid_paint_failed error={error}");
   }
 }
 

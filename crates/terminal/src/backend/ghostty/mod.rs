@@ -30,7 +30,7 @@ use ghostty_vt_sys::bindings as ffi;
 use vt::ClipboardContent;
 use vt::{
   CellIterator, Graphics, ImageIterator, Mode, PlacementMeta, RenderState, RowIterator, ScrollViewport, StyleColorRepr,
-  Terminal, VtEvent, install_png_decoder,
+  Terminal, VtEvent, install_log_callback, install_png_decoder,
 };
 
 use super::{CellColor, ColorPalette, CursorState, GridCell, GridView, NamedSlot, RowBuffer, ViewportFrame, pack_rgb};
@@ -83,8 +83,10 @@ impl GhosttyCore {
   /// 没有可降级的形态，会话线程也无优雅出口，静默吞掉只会得到不可用
   /// 的终端——这是与 refresh「不 panic」纪律的有意分歧。
   pub(super) fn new(columns: usize, lines: usize, history: usize) -> Self {
-    // 进程级钩子先于任何终端：PNG 解码器装好，核心才认 kitty 图像的 PNG 传输
+    // 进程级钩子先于任何终端：PNG 解码器装好，核心才认 kitty 图像的 PNG 传输；
+    // 日志回调装好后，核心的 error/warn 才进入进程诊断日志（ADR-068）。
     install_png_decoder();
+    install_log_callback();
     let mut terminal = Terminal::new(
       columns.min(u16::MAX as usize) as u16,
       lines.min(u16::MAX as usize) as u16,

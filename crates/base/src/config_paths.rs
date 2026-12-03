@@ -40,6 +40,12 @@ pub fn scrollback_dir() -> Result<PathBuf> {
   Ok(config_dir()?.join("scrollback"))
 }
 
+/// 进程诊断日志目录（ADR-068）。与 ADR-066 遗留的会话输出日志 `logs/` 分开，
+/// 避免支持人员把用户审计文件和进程日志混在一起。
+pub fn diagnostics_dir() -> Result<PathBuf> {
+  Ok(config_dir()?.join("diagnostics"))
+}
+
 /// 原子写盘（工作区、设置、保存连接、回滚共用）：写同目录临时文件后 rename
 /// 替换，读到的要么是旧内容、要么是新内容；写临时文件失败时旧文件原样保留。
 /// 临时文件名是本函数的内部细节，孤儿清理经各持久化自己的命名解析进行

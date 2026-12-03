@@ -143,9 +143,12 @@ const TYPES: &[&str] = &[
   "GhosttyKittyGraphicsImageData",
   "GhosttyKittyImageFormat",
   "GhosttyBuildInfo",
-  // 进程级系统钩子（ADR-065 修订 2）：选项枚举、PNG 解码回调与出参结构体
+  // 进程级系统钩子（ADR-065 修订 2、ADR-068）：选项枚举、PNG 解码回调、
+  // 日志回调与出参结构体
   "GhosttySysOption",
   "GhosttySysDecodePngFn",
+  "GhosttySysLogFn",
+  "GhosttySysLogLevel",
   "GhosttySysImage",
 ];
 

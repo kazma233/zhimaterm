@@ -90,6 +90,7 @@
 - [ADR-065：kitty 图像协议接入（静态图闭环）](decisions/065-kitty-image-protocol.md)：仅 ghostty 后端；渲染态图像迭代器为放置权威源、(image_id, generation, source_rect) 纹理缓存键、快照携带放置 + Arc 位图；三层 z 序分层绘制、光标压在最上层；动画与介质后置。澄清 ADR-051「关 glyph 协议」的两协议混淆。2026-11-30 实机验收修订：启动格像素缺口与 PNG 解码钩子两处当日修复；2026-12-01 收尾修正绘制裁剪、失败重试与绑定生成标准。Windows 本地/WSL 会话不发图，根因是系统自带 conhost 不转发 APC（OpenConsole 会转发，本仓未采用）。
 - [ADR-066：退役 SSH 会话输出日志（「记录」）](decisions/066-retire-session-output-log.md)：整条「记录」链删除（UI、记录模态、recorder 门面、output_log 文件机制、SessionConfig.pane 与 LoggingStopped）；保留 SFTP 操作历史与本地回滚；既有 logs/ 文件不主动清理。
 - [ADR-067：控制台布局收敛——左栏三段、网格下阻塞提示与 toast 回执](decisions/067-sidebar-segments-and-inline-notices.md)：删除底栏与右侧停靠面板；左侧栏改为会话/运行/SFTP 三段 + 新建入口；SSH 监控与本地探针进运行段，SFTP 进侧栏；阻塞态改为网格下方内联提示块，回执走窗口级 toast。
+- [ADR-068：进程诊断日志与 panic 报告](decisions/068-crash-diagnostics.md)：`<config>/diagnostics/` 下每次运行独立 app 日志与 panic 报告；hook 直接落盘、带 location/backtrace/日志尾部；libghostty-vt 核心日志经 `SysOption::LOG` 进入同一日志；与 ADR-066 退役的会话输出日志分离；原生崩溃仍由 OS 工件覆盖。
 
 ## 背景与调研（`context/`）
 
@@ -107,6 +108,7 @@
 - [性能验收](runbooks/perf-acceptance.md)：固定输入、目标环境、结果记录与人工交互清单。
 - [SSH 端到端测试](runbooks/ssh-e2e.md)：门控 sshd 环境的三种形态、跑法与用例覆盖表。
 - [ghostty 绑定](runbooks/ghostty-bindings.md)：FFI 绑定再生成、更新 pin 与离线构建。
+- [崩溃与诊断日志排查](runbooks/crash-diagnostics.md)：app/panic 日志位置与判读、Windows WER、macOS `.ips`、Linux coredump 与符号化。
 
 ## 归档（`archive/`，仅作历史依据）
 

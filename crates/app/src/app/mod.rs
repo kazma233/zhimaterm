@@ -298,6 +298,7 @@ impl ZhimaTermApp {
     })
     .detach();
     cx.on_app_quit(|this, cx| {
+      log::info!(target: "zhimaterm_app", "app.quit");
       this.persist_workspace(cx);
       async {}
     })

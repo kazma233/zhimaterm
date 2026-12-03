@@ -21,6 +21,7 @@ chrono = "0.4"
 image = "0.25"
 gpui = { package = "gpui-pre", version = "=0.3.12" }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.12", features = ["font-kit", "runtime_shaders", "wayland", "x11"] }
+log = "0.4"
 regex = "1"
 serde = { version = "=1.0.229", features = ["derive"] }
 smallvec = "1.6"

@@ -1045,6 +1045,59 @@ pub(super) fn install_png_decoder() {
   });
 }
 
+// ---------- 进程级系统钩子：核心日志 ----------
+
+/// 安装核心日志回调（进程级，只装一次）。不装时 libghostty-vt 的 error/warn
+/// 被静默丢弃，原生 abort 前就没有任何上下文（ADR-068）。
+pub(super) fn install_log_callback() {
+  static LOG_CALLBACK: Once = Once::new();
+  LOG_CALLBACK.call_once(|| {
+    // 与 PNG 钩子相同：value 是回调函数地址本身，不是指向函数指针的指针。
+    let callback: ffi::SysLogFn = Some(cb_log);
+    let value = callback.map_or(std::ptr::null(), |log| log as *const c_void);
+    let _ = unsafe { ffi::ghostty_sys_set(ffi::SysOption::LOG, value) };
+  });
+}
+
+/// 核心日志回调：可能来自任意线程，C 指针只在调用期间有效，必须立即拷出。
+unsafe extern "C" fn cb_log(
+  _userdata: *mut c_void,
+  level: ffi::SysLogLevel::Type,
+  scope: *const u8,
+  scope_len: usize,
+  message: *const u8,
+  message_len: usize,
+) {
+  // FFI 回调不能把 Rust panic 展开到 C 栈上；logger 自身出问题时吞掉本次日志。
+  let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let scope = if scope.is_null() || scope_len == 0 {
+      String::new()
+    } else {
+      // SAFETY: sys.h 保证 (scope, scope_len) 在回调期间有效。
+      String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(scope, scope_len) }).into_owned()
+    };
+    let message = if message.is_null() || message_len == 0 {
+      String::new()
+    } else {
+      // SAFETY: sys.h 保证 (message, message_len) 在回调期间有效。
+      String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(message, message_len) }).into_owned()
+    };
+    let message = if scope.is_empty() {
+      message
+    } else {
+      format!("{scope}: {message}")
+    };
+    // 保持上游级别：release 核心只发 info 及以上，debug 消息不会到这里。
+    match level {
+      ffi::SysLogLevel::ERROR => log::error!(target: "ghostty", "{message}"),
+      ffi::SysLogLevel::WARNING => log::warn!(target: "ghostty", "{message}"),
+      ffi::SysLogLevel::INFO => log::info!(target: "ghostty", "{message}"),
+      ffi::SysLogLevel::DEBUG => log::debug!(target: "ghostty", "{message}"),
+      _ => log::debug!(target: "ghostty", "{message}"),
+    }
+  }));
+}
+
 /// PNG 解码回调：按 sys.h 契约用库的分配器出像素缓冲，返回 true 后缓冲归库
 /// 所有、由库用同一分配器释放。
 ///
@@ -1300,6 +1353,56 @@ mod tests {
     assert_eq!(raw.tag, ffi::TerminalScrollViewportTag::ROW);
     // SAFETY: 同上
     assert_eq!(unsafe { raw.value.row }, 42);
+  }
+
+  /// 核心日志回调只做转发：级别保持、scope 进消息、指针内容立即拷出。
+  /// 用进程级 capture logger 验证，不依赖上游是否真的产生某条日志。
+  #[test]
+  fn log_callback_preserves_level_and_scope() {
+    #[derive(Clone)]
+    struct Capture(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+
+    impl log::Log for Capture {
+      fn enabled(&self, _: &log::Metadata<'_>) -> bool {
+        true
+      }
+
+      fn log(&self, record: &log::Record<'_>) {
+        self
+          .0
+          .lock()
+          .expect("capture lock")
+          .push(format!("{} {}: {}", record.level(), record.target(), record.args()));
+      }
+
+      fn flush(&self) {}
+    }
+
+    let lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    log::set_boxed_logger(Box::new(Capture(lines.clone()))).expect("set capture logger");
+    log::set_max_level(log::LevelFilter::Trace);
+
+    let scope = b"term";
+    let message = b"boom";
+    // SAFETY: 两个切片都在调用期间有效，回调只读并立即拷出。
+    unsafe {
+      cb_log(
+        std::ptr::null_mut(),
+        ffi::SysLogLevel::WARNING,
+        scope.as_ptr(),
+        scope.len(),
+        message.as_ptr(),
+        message.len(),
+      );
+    }
+
+    let lines = lines.lock().expect("capture lock");
+    assert!(
+      lines
+        .iter()
+        .any(|line| line.contains("WARN") && line.contains("ghostty") && line.contains("term: boom")),
+      "{lines:?}"
+    );
   }
 
   #[test]

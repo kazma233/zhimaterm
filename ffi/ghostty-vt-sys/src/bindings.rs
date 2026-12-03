@@ -1731,6 +1731,26 @@ impl Default for SysImage {
     }
   }
 }
+pub mod SysLogLevel {
+  #[doc = " Log severity levels for the log callback."]
+  pub type Type = ::std::os::raw::c_int;
+  pub const ERROR: Type = 0;
+  pub const WARNING: Type = 1;
+  pub const INFO: Type = 2;
+  pub const DEBUG: Type = 3;
+  pub const MAX_VALUE: Type = 2147483647;
+}
+#[doc = " Callback type for logging.\n\n When installed, internal library log messages are delivered through\n this callback instead of being discarded. You are responsible\n for formatting and routing log output.\n\n When the log is unscoped (default scope), @p scope_len is 0.\n\n All pointer arguments are only valid for the duration of the callback.\n The callback must be safe to call from any thread.\n"]
+pub type SysLogFn = ::std::option::Option<
+  unsafe extern "C" fn(
+    userdata: *mut ::std::os::raw::c_void,
+    level: SysLogLevel::Type,
+    scope: *const u8,
+    scope_len: usize,
+    message: *const u8,
+    message_len: usize,
+  ),
+>;
 #[doc = " Callback type for PNG decoding.\n\n The library calls this when it receives a PNG image and needs the raw\n pixels. The callback decodes the PNG bytes in @p data and describes\n the result in @p out. See the example in the @ref sys overview for a\n complete callback.\n\n ### On success\n\n Allocate the pixel buffer with ghostty_alloc() and @p allocator, write\n the decoded pixels into it, set `width`, `height`, `data` and\n `data_len` in @p out, and return true. The library then owns the\n buffer and frees it with the same allocator. See GhosttySysImage for\n the expected pixel layout.\n\n The allocator limits how much memory a single image may use, so\n ghostty_alloc() can return NULL for very large images. Treat that as\n a failure.\n\n ### On failure\n\n Free anything that was allocated and return false. The library does\n not read @p out in this case, and the image is rejected.\n\n ### The output struct starts zeroed\n\n The library sets every field of @p out to zero before it calls the\n callback, so any field the callback does not write reads as zero.\n This has two practical effects:\n\n - If the callback returns true but `data` is still NULL, the library\n   treats the call as a failure.\n - Language bindings can store a pointer into @p out directly. Some\n   runtimes, such as Go, require memory to be initialized before a\n   pointer is written into it, and this guarantee satisfies that\n   requirement.\n\n Only @p out is zeroed. Memory returned by ghostty_alloc() is not.\n\n ### The output struct never changes\n\n GhosttySysImage is frozen. If a later version of libghostty-vt needs\n more fields, it adds a new callback typedef and a new option key, and\n keeps calling this callback with GhosttySysImage forever. A callback\n written against this header keeps working with every later version of\n the library.\n\n callback.\n\n Use @p allocator only through ghostty_alloc() and ghostty_free().\n Dereferencing its vtable is not supported.\n\n                  call, and filled in by the callback on success.\n         false on failure"]
 pub type SysDecodePngFn = ::std::option::Option<
   unsafe extern "C" fn(
