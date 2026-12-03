@@ -152,7 +152,8 @@ ui/                        自己写的 UI 组件（与终端无关，可被别�
 ui/input/                  文本输入组件：调色板、表单行助手（field）与模块组装；core.rs 编辑核心，ime.rs IME 状态机
 ui/overlay.rs              统一浮层栈：全窗口模态唯一归属，栈序即 z 序（ADR-043/044）
 ui/dialog.rs               通用确认/输入/密码对话框（ADR-044/048）
-ui/card.rs / panel.rs / menu.rs / select.rs / dock.rs   卡片四区、模态遮罩与按钮、右键菜单、收起式下拉、右缘停靠面板外壳
+ui/card.rs / panel.rs / menu.rs / select.rs   卡片四区、模态遮罩与按钮、右键菜单、收起式下拉
+ui/toast.rs                窗口级回执 toast：队列、去重、到期与根层渲染
 ui/canvas.rs               组件底座：鼠标监听、输入法处理器、bounds 记录
 ```
 
@@ -246,13 +247,15 @@ views/theme_picker.rs      主题选择器（ADR-027）：侧栏入口行与向�
 views/grid.rs              渲染细节：实测格尺寸、命中测试、run 渲染、侧边栏与浮层
 views/terminal_view.rs     单会话视图：会话句柄、画面帧、输入与鼠标手势、IME、搜索条（ADR-015）
 views/panes.rs             标签内分屏（ADR-014）：二分嵌套布局树、比例与分割条、格区域渲染
-views/sftp_panel.rs        SFTP 文件面板：目录浏览、操作与确认弹窗、进行中任务区（ADR-005）
+views/sftp_panel.rs        SFTP 段内容：目录浏览、操作与确认弹窗、进行中任务区与历史入口（ADR-005/067）
+views/run_panel.rs         左栏运行段：SSH 指标竖向排列、迷你曲线、转发摘要（ADR-067）
+views/session_notice.rs    网格下方阻塞提示块：连接/密码/信任/结束/自动重连（ADR-067）
 views/wsl_page.rs          WSL 管理页与模态（ADR-056，仅 Windows）：分发版列表、行操作、
                            新增/分发版设置子模态、wsl.exe 编排；页面实体自持状态，
                            外壳只注入「开会话」回调
 views/session_state.rs     会话视图归约：控制事件 × 视图状态 → 效果清单（纯数据与纯决策）
 views/terminal_keys.rs     会话视图的按键裁决：keydown 守卫链与死会话裸键的纯决策
-views/shell.rs             外壳框架部件：状态底栏、会话栏、横幅、密钥确认与关闭确认模态
+views/shell.rs             外壳框架部件：侧栏容器、会话行/列表、关闭确认模态（ADR-067 后无底栏）
 app/                       应用外壳（ADR-007 修订八按变更轴拆目录）：
   mod.rs                   状态结构、构造、Tab/拖拽类型、浮层薄转发与共享小工具
   sessions.rs              会话/标签/格的创建、分割、激活、关闭、回收与拖拽排序

@@ -14,7 +14,7 @@ use zhimaterm_session::{LocalShell, SessionTarget, file_for};
 use zhimaterm_terminal::DEFAULT_SCROLLING_HISTORY;
 
 use super::modals::modal_action;
-use super::{MAX_SESSIONS, Tab, ZhimaTermApp};
+use super::{MAX_SESSIONS, SidebarSegment, Tab, ZhimaTermApp};
 
 impl ZhimaTermApp {
   /// 新开一个本地会话标签并切过去：目录继承新开那一刻焦点格的 cwd
@@ -180,7 +180,10 @@ impl ZhimaTermApp {
     let app = cx.entity().downgrade();
     let open_app = app.clone();
     let remove_app = app.clone();
-    let hooks = crate::views::terminal_view::ForwardHooks {
+    let close_app = app.clone();
+    let sftp_app = app.clone();
+    let sidebar_app = app.clone();
+    let hooks = crate::views::terminal_view::SessionHooks {
       open_form: Rc::new(move |view, window, cx| {
         let _ = open_app.update(cx, |app, cx| app.open_forward_form(view, window, cx));
       }),
@@ -198,6 +201,17 @@ impl ZhimaTermApp {
         });
       }),
       saved_connection,
+      close_pane: Rc::new(move |view, window, cx| {
+        let _ = close_app.update(cx, |app, cx| app.close_view(view, window, cx));
+      }),
+      close_sftp: Rc::new(move |window, cx| {
+        let _ = sftp_app.update(cx, |app, cx| {
+          app.set_sidebar_segment(SidebarSegment::Sessions, window, cx)
+        });
+      }),
+      sidebar_changed: Rc::new(move |cx| {
+        let _ = sidebar_app.update(cx, |_, cx| cx.notify());
+      }),
     };
     let editor = self.text_editor.clone();
     cx.new(|cx| {
@@ -231,6 +245,7 @@ impl ZhimaTermApp {
     let focus = view.read(cx).focus_handle();
     window.focus(&focus, cx);
     self.sync_pane_focus_ring(self.active, cx);
+    self.sync_run_activation(cx);
     self.layout_changed(cx);
   }
 
@@ -256,6 +271,7 @@ impl ZhimaTermApp {
       }
     }
     self.sync_pane_focus_ring(tab_index, cx);
+    self.sync_run_activation(cx);
     self.layout_changed(cx);
   }
 
@@ -278,7 +294,85 @@ impl ZhimaTermApp {
       && tab.tree.focus(pane)
     {
       self.sync_pane_focus_ring(tab_index, cx);
+      self.sync_run_activation(cx);
       cx.notify();
+    }
+  }
+
+  /// 切换左侧栏段。进入 SFTP 时把焦点交给文件列表；离开时焦点回终端。
+  /// 运行段不抢焦点——用户可能只是点开看一眼监控。
+  pub(super) fn set_sidebar_segment(&mut self, segment: SidebarSegment, window: &mut Window, cx: &mut Context<Self>) {
+    if self.sidebar_segment == segment {
+      return;
+    }
+    let previous = self.sidebar_segment;
+    self.sidebar_segment = segment;
+    match segment {
+      SidebarSegment::Sftp => self.focus_sftp_panel(window, cx),
+      // 离开会话段时焦点可能还在搜索框里；它一旦被隐藏，按键不能继续写进
+      // 看不见的输入框，统一交回终端。离开 SFTP 同理。
+      SidebarSegment::Sessions | SidebarSegment::Run
+        if previous == SidebarSegment::Sessions || previous == SidebarSegment::Sftp =>
+      {
+        self.focus_terminal(window, cx);
+      }
+      _ => {}
+    }
+    self.sync_run_activation(cx);
+    cx.notify();
+  }
+
+  /// ⌘⇧S：在会话与 SFTP 之间切换（再按一次收起）。
+  pub(super) fn toggle_sftp_segment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    let segment = if self.sidebar_segment == SidebarSegment::Sftp {
+      SidebarSegment::Sessions
+    } else {
+      SidebarSegment::Sftp
+    };
+    self.set_sidebar_segment(segment, window, cx);
+  }
+
+  /// 把焦点交给聚焦格的 SFTP 文件列表；面板尚未就绪时留在终端。
+  fn focus_sftp_panel(&self, window: &mut Window, cx: &mut Context<Self>) {
+    if let Some(view) = self.tabs.get(self.active).and_then(Tab::focused_view)
+      && let Some(focus) = view.read(cx).sftp_focus_handle(cx)
+    {
+      window.focus(&focus, cx);
+      return;
+    }
+    self.focus_terminal(window, cx);
+  }
+
+  fn focus_terminal(&self, window: &mut Window, cx: &mut Context<Self>) {
+    if let Some(view) = self.tabs.get(self.active).and_then(Tab::focused_view) {
+      window.focus(&view.read(cx).focus_handle(), cx);
+    }
+  }
+
+  /// 只有「运行」段且聚焦格的探针需要采样：切段、切会话、切分屏焦点后
+  /// 统一同步。SSH 监控常驻，不在这里处理。
+  fn sync_run_activation(&mut self, cx: &mut Context<Self>) {
+    let active_run = self.sidebar_segment == SidebarSegment::Run;
+    let focused = self.tabs.get(self.active).map(|tab| tab.tree.focused());
+    for (tab_index, tab) in self.tabs.iter().enumerate() {
+      for (pane, view) in &tab.views {
+        let active = active_run && tab_index == self.active && Some(*pane) == focused;
+        view.update(cx, |view, cx| view.set_run_active(active, cx));
+      }
+    }
+  }
+
+  /// 关闭某个视图所在的格（结束提示的「关闭」按钮按视图身份定位）。
+  pub(super) fn close_view(&mut self, view: Entity<TerminalView>, window: &mut Window, cx: &mut Context<Self>) {
+    let found = self.tabs.iter().enumerate().find_map(|(tab_index, tab)| {
+      tab
+        .views
+        .iter()
+        .find(|(_, candidate)| **candidate == view)
+        .map(|(pane, _)| (tab_index, *pane))
+    });
+    if let Some((tab_index, pane)) = found {
+      self.close_pane(tab_index, pane, window, cx);
     }
   }
 
@@ -293,6 +387,7 @@ impl ZhimaTermApp {
       return;
     }
     self.active = index;
+    self.sync_run_activation(cx);
     if focus_terminal {
       let focus = self.tabs[index].focused_view().map(|view| view.read(cx).focus_handle());
       if let Some(focus) = focus {

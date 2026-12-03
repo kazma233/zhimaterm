@@ -6,16 +6,14 @@
 pub mod canvas;
 pub mod card;
 pub mod dialog;
-pub mod dock;
 pub mod input;
 pub mod menu;
 pub mod overlay;
 pub mod panel;
 pub mod scrollbar;
 pub mod select;
+pub mod toast;
 pub mod tooltip;
-
-pub use dock::DockPanel;
 
 use std::rc::Rc;
 

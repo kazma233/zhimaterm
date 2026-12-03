@@ -24,7 +24,7 @@ pub(crate) struct SessionViewState {
 /// `SessionViewState` 的只读投影：字段公开，但只能经 `data()` 拿共享引用，
 /// 写不出去——写入只发生在 session_state 的折算入口。
 pub(crate) struct SessionViewStateData {
-  /// 底栏状态文案（本地格不显示，回执由视图按 `local` 决定去留）。
+  /// 会话状态文案（阻塞提示块与结束态读取；回执已改走 toast）。
   pub status: String,
   /// 前台程序设置的标题；None = 用默认标题。
   pub title: Option<String>,
@@ -154,8 +154,6 @@ pub(crate) enum SessionSignal {
   PasswordPromptDismissed,
   /// 搜索上下文变化（打开/关闭/清空）：旧反馈文案作废。
   SearchFeedbackCleared,
-  /// 底栏操作回执进状态文案（本地格由视图丢弃，不折进来）。
-  Receipt(String),
   /// 输入通道写失败：命令队列已满或会话已结束。
   CommandRejected(CommandError),
   /// 恢复时预填保存的工作目录（ADR-039）：worker 上报真实值前的占位，
@@ -208,7 +206,7 @@ pub(super) fn reduce(
 ) -> Vec<SessionEffect> {
   match event {
     ControlEvent::Started => {
-      // 运行中不写状态文案：底栏只留给连接过程、瞬时反馈与结束原因
+      // 运行中不写状态文案：提示块只留给连接过程与结束原因，回执走 toast
       state.data.status.clear();
       // 认证成功过：断线自动重连的资格与新一轮满额尝试（ADR-013）；
       // 已存凭据的自动应答也重新武装，下次断线回退可再试它
@@ -356,10 +354,6 @@ pub(super) fn fold_signal(state: &mut SessionViewState, signal: SessionSignal, n
     }
     SessionSignal::SearchFeedbackCleared => {
       state.data.search_outcome = None;
-      Vec::new()
-    }
-    SessionSignal::Receipt(text) => {
-      state.data.status = text;
       Vec::new()
     }
     SessionSignal::CommandRejected(error) => {
@@ -738,7 +732,7 @@ mod tests {
   }
 
   #[test]
-  fn command_rejection_and_receipt_write_the_status() {
+  fn command_rejection_writes_the_status() {
     let mut state = ssh_state(None);
     fold_signal(
       &mut state,
@@ -746,12 +740,6 @@ mod tests {
       Instant::now(),
     );
     assert_eq!(state.data.status, "命令队列已满，这次输入被丢弃");
-    fold_signal(
-      &mut state,
-      SessionSignal::Receipt("已复制 3 字符".into()),
-      Instant::now(),
-    );
-    assert_eq!(state.data.status, "已复制 3 字符");
     fold_signal(&mut state, SessionSignal::SearchFeedbackCleared, Instant::now());
     assert_eq!(state.data.search_outcome, None);
   }

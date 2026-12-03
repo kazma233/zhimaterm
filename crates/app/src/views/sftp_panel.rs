@@ -1,10 +1,10 @@
-//! SFTP 文件面板：远端目录浏览与传输任务的会话侧视图（ADR-005 阶段 3）。
+//! SFTP 文件段：远端目录浏览与传输任务的会话侧视图（ADR-005 阶段 3，ADR-067）。
 //!
 //! 每个 SSH 会话一个实例，由 `TerminalView` 在收到 `SftpReady` 时创建。实体自己
-//! 持有 `SftpHandle` 与任务事件流：目录操作经命令通道直达 pump，任务事件在自己的
-//! 异步循环里回收；`TerminalView` 只负责开关与挂载，不接触 SFTP 状态。进行中的
-//! 任务在面板任务区显示并可取消；结束时写入构造期注入的操作记录实体（ADR-044
-//! 追加 2026-11-13 再修订，实体归视图层所有）——新结束的操作由底栏「历史」按钮的高亮提示。
+//! 持有 `SftpHandle` 与任务事件流：目录操作经命令直达 pump，任务事件在自己的
+//! 异步循环里回收；`TerminalView` 只负责持有与段切换，不接触 SFTP 状态。进行中的
+//! 任务在任务区显示并可取消；结束时写入构造期注入的操作记录实体（ADR-044
+//! 追加 2026-11-13 再修订，实体归视图层所有）——新结束的操作在 SFTP 段上挂圆点。
 //!
 //! 破坏性动作的确认规则按 ADR-002：覆盖上传/下载目标、递归删除非空目录，都必须
 //! 先有可见确认；重命名不做覆盖（目标存在即报错，由引擎保证）。界面上比这条底线
@@ -23,10 +23,11 @@ use gpui::{
 
 use zhimaterm_base::theme::{UiTokens, tokens};
 use zhimaterm_base::ui::CLICKABLE;
+use zhimaterm_base::ui::WindowAction;
 use zhimaterm_base::ui::input::TextInput;
 use zhimaterm_base::ui::menu;
 use zhimaterm_base::ui::ui_rems;
-use zhimaterm_base::ui::{DockPanel, card, panel};
+use zhimaterm_base::ui::{card, panel};
 use zhimaterm_recording::history::{
   ProgressUnit, SessionHistory, TaskItem, TaskOutcome, TaskProgress, TaskState, file_name_of,
 };
@@ -41,11 +42,9 @@ const DIRECT_DELETE_ID: TaskId = u64::MAX;
 
 pub struct SftpPanelView {
   focus: FocusHandle,
-  /// 面板里 Esc 归还焦点：终端格的焦点句柄
-  return_focus: FocusHandle,
+  /// 侧栏 Esc：切回会话段（外壳负责焦点与段状态）。
+  close_panel: WindowAction,
   handle: SftpHandle,
-  /// 面板是否展开；关闭只是不渲染，事件循环继续（空转代价可忽略）
-  open: bool,
   /// 会话已结束：面板保留外壳但一切操作不可用（SFTP 随会话关闭）
   closed: bool,
   /// 当前浏览的远端目录
@@ -65,8 +64,6 @@ pub struct SftpPanelView {
   dialog: Option<Dialog>,
   /// 对话框的焦点作用域根：点输入框以外的区域焦点落到这里（ADR-043）
   overlay_focus: FocusHandle,
-  /// 停靠外壳（宽度与左缘拖宽），与进程探针面板共用
-  dock: DockPanel,
   /// 条目右键菜单的锚点（窗口坐标，渲染时换算成面板内位置）；None = 菜单没开。
   /// 动作作用于右键时选中的条目（右键先选中）
   context_menu: Option<gpui::Point<gpui::Pixels>>,
@@ -111,7 +108,7 @@ impl SftpPanelView {
     task_events: SftpEvents,
     font: gpui::Font,
     history: Entity<SessionHistory>,
-    return_focus: FocusHandle,
+    close_panel: WindowAction,
     cx: &mut Context<Self>,
   ) -> Self {
     // 任务事件循环跟着面板走：进度与终态直接更新任务列表
@@ -132,9 +129,8 @@ impl SftpPanelView {
 
     let mut panel = Self {
       focus: cx.focus_handle(),
-      return_focus,
+      close_panel,
       handle,
-      open: false,
       closed: false,
       path: PathBuf::from("."),
       entries: Vec::new(),
@@ -146,7 +142,6 @@ impl SftpPanelView {
       history,
       dialog: None,
       overlay_focus: cx.focus_handle(),
-      dock: DockPanel::default(),
       context_menu: None,
       context_menu_cursor: Default::default(),
       panel_bounds: Rc::new(Cell::new(Bounds::default())),
@@ -156,27 +151,25 @@ impl SftpPanelView {
     panel
   }
 
-  pub fn is_open(&self) -> bool {
-    self.open
-  }
-
-  /// 面板焦点句柄：外壳打开面板后把焦点交给列表。
+  /// 面板焦点句柄：外壳切到 SFTP 段后把焦点交给列表。
   pub fn focus_handle(&self) -> FocusHandle {
     self.focus.clone()
+  }
+
+  /// 确认/输入卡的宽度：按侧栏实宽收缩，第一帧未测量时用保守值。
+  fn card_width(&self) -> gpui::Pixels {
+    let width = self.panel_bounds.get().size.width;
+    if width > px(0.) {
+      (width - px(24.)).max(px(240.))
+    } else {
+      px(300.)
+    }
   }
 
   /// 应用层换终端字体时同步：面板存字体是为了之后创建的输入框
   /// （重命名、新建目录）沿用同一套等宽字体，不参与渲染，无需重画。
   pub fn set_font(&mut self, font: gpui::Font) {
     self.font = font;
-  }
-
-  pub fn toggle(&mut self, cx: &mut Context<Self>) {
-    self.open = !self.open;
-    if self.open {
-      self.refresh(cx);
-    }
-    cx.notify();
   }
 
   // ---------- 目录浏览 ----------
@@ -314,10 +307,8 @@ impl SftpPanelView {
         cx.stop_propagation();
       }
       "escape" => {
-        // 侧面板的 Esc 语义：关闭面板并把焦点还给终端格
-        self.open = false;
-        window.focus(&self.return_focus, cx);
-        cx.notify();
+        // 侧栏 Esc 语义：切回会话段，焦点随之回终端。
+        (self.close_panel)(window, cx);
         cx.stop_propagation();
       }
       _ => {}
@@ -809,85 +800,44 @@ impl SftpPanelView {
 
 impl Render for SftpPanelView {
   fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-    if !self.open {
-      return div();
-    }
     let palette = tokens(cx);
 
-    // 会话已结束：保留面板外壳与宽度（浮层尺寸不变），只说明 SFTP 已关闭；
-    // 列表、操作与弹层都不再渲染，天然不可操作。
+    // 会话已结束：侧栏 SFTP 段保留，只说明 SFTP 已关闭；列表与操作不再渲染。
     if self.closed {
       return div()
-        .absolute()
-        .top_0()
-        .bottom_0()
-        .right_0()
-        .occlude()
-        .w(px(self.dock.width()))
+        .size_full()
         .flex()
         .flex_col()
-        .border_l_1()
-        .border_color(gpui::rgb(palette.border_subtle))
-        .bg(gpui::rgb(palette.bg_input))
+        .items_center()
+        .justify_center()
+        .gap(px(4.))
         .child(
           div()
-            .flex_none()
-            .px(px(10.))
-            .py(px(8.))
-            .flex()
-            .items_center()
-            .border_b_1()
-            .border_color(gpui::rgb(palette.border_subtle))
-            .child(
-              div()
-                .flex_1()
-                .text_size(ui_rems(12.))
-                .text_color(gpui::rgb(palette.fg_muted))
-                .child("SFTP"),
-            ),
+            .text_size(ui_rems(12.))
+            .text_color(gpui::rgb(palette.fg_muted))
+            .child("会话已结束"),
         )
         .child(
           div()
-            .flex_1()
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap(px(4.))
-            .child(
-              div()
-                .text_size(ui_rems(12.))
-                .text_color(gpui::rgb(palette.fg_muted))
-                .child("会话已结束"),
-            )
-            .child(
-              div()
-                .text_size(ui_rems(11.))
-                .text_color(gpui::rgb(palette.fg_muted))
-                .child("SFTP 已随之关闭"),
-            ),
+            .text_size(ui_rems(11.))
+            .text_color(gpui::rgb(palette.fg_muted))
+            .child("SFTP 已随之关闭"),
         );
     }
 
-    // 浮层根：绝对定位贴终端区域右缘，不参与 flex 布局，终端列数不受面板
-    // 开合影响；occlude 让面板区域内的点击与滚轮不再落到下面的终端网格。
-    // absolute 根同时是内部弹层与拖宽手柄的定位基准。
+    // 左侧栏 SFTP 段的内容：宽度由侧栏外壳决定，不再自带宽度的浮层。
+    // 面板本身是键盘焦点落点：点击面板任意空白/行即聚焦，↑↓ 进入文件
+    // 列表导航；聚焦时内框染强调色，告诉用户按键现在归面板。
     let mut column = div()
-      .absolute()
-      .top_0()
-      .bottom_0()
-      .right_0()
-      .occlude()
-      .w(px(self.dock.width()))
+      .relative()
+      .size_full()
       .flex()
       .flex_col()
-      .border_l_1()
-      .border_color(gpui::rgb(palette.border_subtle))
-      // 面板本身是键盘焦点落点：点击面板任意空白/行即聚焦，↑↓ 进入文件
-      // 列表导航；聚焦时左缘线染强调色，告诉用户按键现在归面板。
+      .border_1()
+      .border_color(gpui::rgba(0x00000000))
       .track_focus(&self.focus)
       .focus(|style| style.border_color(gpui::rgb(palette.border_focus)))
-      .bg(gpui::rgb(palette.bg_input))
+      .bg(gpui::rgb(palette.bg_panel))
       .text_size(ui_rems(12.))
       .text_color(gpui::rgb(palette.fg))
       // 对话框与历史弹层开着时，Enter/Esc 从聚焦的输入框冒泡到这里
@@ -940,10 +890,6 @@ impl Render for SftpPanelView {
       column = column.child(overlay);
     }
 
-    // 手柄盖在内容之上（要早于右键菜单挂载，菜单才能盖住手柄）；
-    // 拖拽期间附带的全局监听一并挂上
-    column = self.dock.mount(column, cx, |panel| &mut panel.dock);
-
     // 条目右键菜单（ADR-023）：遮罩先挂截住面板内的点击，浮层锚在指针处；
     // 与对话框同款，只盖面板区域（面板浮在终端之上，这是既有口径）
     if let Some(click) = self.context_menu {
@@ -982,9 +928,8 @@ impl SftpPanelView {
     }
   }
 
-  /// 顶栏：SFTP 标题 + 「往远端放东西」的入口（上传/新建，不依赖选中项）+
-  /// 关闭。刷新入口只留在导航栏右缘一处。窄面板放不下时按钮换行，
-  /// 标题与 ✕ 恒在第一行。
+  /// 顶栏：只放「往远端放东西」的入口（上传/新建，不依赖选中项）与历史。
+  /// 段名由侧栏顶部的 SFTP 段承担，不再重复标题与关闭按钮；窄面板下按钮换行。
   fn render_header(&self, cx: &mut Context<Self>) -> gpui::Div {
     let palette = tokens(cx);
     div()
@@ -997,14 +942,6 @@ impl SftpPanelView {
       .gap(px(6.))
       .border_b_1()
       .border_color(gpui::rgb(palette.border_subtle))
-      .child(
-        div()
-          .flex_1()
-          .min_w(px(0.))
-          .text_size(ui_rems(12.))
-          .font_weight(gpui::FontWeight::SEMIBOLD)
-          .child("SFTP"),
-      )
       .child(action_button(
         &palette,
         "sftp-upload-file",
@@ -1025,17 +962,27 @@ impl SftpPanelView {
       ))
       .child(
         panel::clickable(
-          "sftp-close",
-          cx.listener(|panel, _, _, cx| {
-            panel.open = false;
-            cx.notify();
+          "sftp-history",
+          cx.listener(|panel, _, window, cx| {
+            let history = panel.history.clone();
+            history.update(cx, |history, cx| {
+              history.mark_seen();
+              cx.notify();
+            });
+            zhimaterm_base::ui::overlay::overlay_open(
+              Box::new(zhimaterm_recording::history::HistoryModal { history }),
+              window,
+              cx,
+            );
           }),
         )
         .px(px(6.))
-        .text_size(ui_rems(12.))
-        .text_color(gpui::rgb(palette.fg_muted))
-        .tooltip(zhimaterm_base::ui::tooltip::tip("关闭面板"))
-        .child("✕"),
+        .py(px(2.))
+        .rounded(px(4.))
+        .bg(gpui::rgb(palette.bg_row))
+        .text_size(ui_rems(11.))
+        .tooltip(zhimaterm_base::ui::tooltip::tip("操作历史"))
+        .child("历史"),
       )
   }
 
@@ -1382,6 +1329,7 @@ impl SftpPanelView {
     //（见 open_dialog），远端操作失败发生在弹窗关闭之后，统一落到底部状态行，
     // 与传输提示同区，旧错误不会串进无关的新弹窗
     let mut built = card::Card::new(&palette)
+      .width(self.card_width())
       .header(card::title(&palette, &dialog_title(&self.dialog)))
       .content(card_body)
       .actions(actions);

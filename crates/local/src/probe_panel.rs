@@ -1,21 +1,22 @@
 //! 本地探针面板（ADR-028）：本地默认 Shell 格的进程树与监听端口视图。
 //!
 //! 每个 `ProbeReady` 会话一个实例，由 `TerminalView` 创建。实体自己持有
-//! [`ProbeHandle`]：面板展开时起采样段并在自己的异步循环里收样本，收起即停——
-//! 空闲本地格不挂常驻轮询源。布局是停靠式 flex 子元素：展开时贴终端区右缘，
-//! 终端让宽、PTY 按新列数重排（窗口拉伸方案实机试过后被否决）；开关在本地格
-//! 底栏（与远端底栏同款位置，ADR-028），面板本体左缘可拖宽。
+//! [`ProbeHandle`]：左侧栏「运行」段可见时起采样段并在自己的异步循环里收样本，
+//! 切走即停——空闲本地格不挂常驻轮询源。面板不再自带宽度的停靠外壳：宽度归
+//! 左侧栏统一持有（ADR-067），面板只画内容。
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::prelude::*;
-use gpui::{ClipboardItem, Context, ElementId, IntoElement, Render, div, px};
+use gpui::{Bounds, ClipboardItem, Context, ElementId, IntoElement, Render, div, px};
 
 use crate::probe::{ProbeEvent, ProbeHandle, ProbeSample};
 use zhimaterm_base::theme::{UiTokens, tokens};
 use zhimaterm_base::ui::human_bytes;
-use zhimaterm_base::ui::{DockPanel, card, panel, ui_rems};
+use zhimaterm_base::ui::{card, panel, ui_rems};
 
 /// 树导线每格宽度：树根是会话 shell 本身，后代沿真实父子链每层一格（谁拉起了谁
 /// 一眼可见）；格中点画竖线，相邻行对齐成连续线。
@@ -67,14 +68,15 @@ type DetailField = (&'static str, Option<String>, bool);
 
 pub struct ProbePanelView {
   handle: ProbeHandle,
-  open: bool,
+  /// 采样是否在跑：左侧栏「运行」段可见时为真，切走即停。
+  active: bool,
   state: ProbeState,
   /// 详情弹层的焦点作用域根：弹层打开时焦点可以落在它身上（ADR-043）
   detail_focus: gpui::FocusHandle,
   /// 二次确认弹层的焦点作用域根：叠在详情弹层之上，作用域独立
   kill_focus: gpui::FocusHandle,
-  /// 停靠外壳（宽度与左缘拖宽），与 SFTP 面板共用
-  dock: DockPanel,
+  /// 面板自身 bounds：详情/确认弹层的宽度按它出，窄侧栏里不溢出。
+  panel_bounds: Rc<Cell<Bounds<gpui::Pixels>>>,
   font: gpui::Font,
   /// 详情弹层正在展示的目标；进程退场/端口消失时由下一拍采样顺手关闭
   detail: Option<Detail>,
@@ -91,11 +93,11 @@ impl ProbePanelView {
   pub fn new(handle: ProbeHandle, font: gpui::Font, cx: &mut gpui::Context<Self>) -> Self {
     Self {
       handle,
-      open: false,
+      active: false,
       state: ProbeState::Sampling,
       detail_focus: cx.focus_handle(),
       kill_focus: cx.focus_handle(),
-      dock: DockPanel::default(),
+      panel_bounds: Rc::new(Cell::new(Bounds::default())),
       font,
       detail: None,
       kill: None,
@@ -104,16 +106,13 @@ impl ProbePanelView {
     }
   }
 
-  pub fn is_open(&self) -> bool {
-    self.open
-  }
-
-  /// 开关面板：开 = 起采样段并挂消费循环；关 = 停采样、回「采样中」初始态。
-  /// 停靠面板的宽度由终端让出，PTY 按新列数重排（用户试过窗口拉伸方案后
-  /// 否决——窗口突然变宽的交互很突兀，见 ADR-028）。
-  pub fn toggle(&mut self, cx: &mut Context<Self>) {
-    self.open = !self.open;
-    if self.open {
+  /// 采样启停：左侧栏「运行」段可见即开，切走即停。空闲本地格不挂常驻轮询。
+  pub fn set_active(&mut self, active: bool, cx: &mut Context<Self>) {
+    if self.active == active {
+      return;
+    }
+    self.active = active;
+    if active {
       let events = self.handle.start();
       cx.spawn(async move |this, cx| {
         while let Some(event) = events.recv().await {
@@ -132,6 +131,16 @@ impl ProbePanelView {
       self.kill = None;
     }
     cx.notify();
+  }
+
+  /// 详情/确认卡的宽度：按面板实宽收缩，窄侧栏里不横向溢出。
+  fn card_width(&self) -> gpui::Pixels {
+    let width = self.panel_bounds.get().size.width;
+    if width > px(0.) {
+      (width - px(24.)).max(px(240.))
+    } else {
+      px(300.)
+    }
   }
 
   fn apply_event(&mut self, event: ProbeEvent) {
@@ -173,42 +182,30 @@ impl ProbePanelView {
 
 impl Render for ProbePanelView {
   fn render(&mut self, _window: &mut gpui::Window, cx: &mut Context<Self>) -> impl IntoElement {
-    if !self.open {
-      return div();
-    }
     let palette = tokens(cx);
 
-    // 停靠列：布局里的常规 flex 子元素，展开时贴终端区右缘，终端让宽、
-    // PTY 按新列数重排（用户决策：不悬浮、直接占位，ADR-028）。
-    // relative 是左缘拖宽手柄（absolute）的定位基准；overflow_hidden 是
-    // 最后一道边界——行内容是外部进程数据，任何一处宽度失手都不能画出面板。
+    // 左侧栏「运行」段的内容：宽度由侧栏外壳决定，不再自带宽度的停靠列。
+    // relative 是详情弹层的定位基准；overflow_hidden 是最后一道边界——行内容
+    // 是外部进程数据，任何一处宽度失手都不能画出侧栏。
     let mut column = div()
       .relative()
-      .flex_none()
-      .h_full()
+      .size_full()
       .overflow_hidden()
-      .w(px(self.dock.width()))
       .flex()
       .flex_col()
-      .border_l_1()
-      .border_color(gpui::rgb(palette.border_subtle))
-      .bg(gpui::rgb(palette.bg_input))
       .text_size(ui_rems(12.))
       .text_color(gpui::rgb(palette.fg))
       .child(self.render_header(&palette))
       .child(self.render_body(&palette, cx));
 
-    // 详情弹层先于拖宽手柄挂载：手柄保持最顶（与 SFTP 面板同序）
     if let Some(overlay) = self.render_detail(&palette, cx) {
       column = column.child(overlay);
     }
-    // 结束进程的二次确认叠在详情弹层之上：同在面板内（SFTP 确认弹窗同款）
     if let Some(overlay) = self.render_kill_confirm(&palette, cx) {
       column = column.child(overlay);
     }
 
-    // 最后挂载：手柄盖在内容之上，拖拽期间附带全局监听
-    self.dock.mount(column, cx, |panel| &mut panel.dock)
+    column.child(zhimaterm_base::ui::canvas::bounds_recorder(self.panel_bounds.clone()))
   }
 }
 
@@ -442,7 +439,7 @@ impl ProbePanelView {
     }
 
     let card = card::Card::new(palette)
-      .width(px(self.dock.width() - 24.0))
+      .width(self.card_width())
       .header(card::title(palette, &title))
       .content(content)
       .footer(
@@ -515,7 +512,7 @@ impl ProbePanelView {
       );
 
     let card = card::Card::new(palette)
-      .width(px(self.dock.width() - 24.0))
+      .width(self.card_width())
       .header(card::title(palette, "结束进程"))
       .content(content)
       .actions(panel::dialog_actions(

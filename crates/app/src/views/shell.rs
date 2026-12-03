@@ -1,423 +1,20 @@
-//! 应用外壳的框架部件：会话栏、状态底栏、主机密钥确认与输入法组合条
-//! （窗口顶栏在 `views::title_bar`，ADR-057）。
+//! 应用外壳的框架部件：左侧栏容器、会话行/列表、关闭确认模态
+//! （窗口顶栏在 `views::title_bar`，ADR-057；底栏已由 ADR-067 取消）。
 //!
 //! 这些部件画的是"围着终端内容转的外壳"——多会话切换、状态与提示，
 //! 不是终端网格本身（网格的布局与绘制见 `view`）。全部是无状态的
 //! "数据进、Div 出"函数，监听器绑在谁身上由调用方决定。
 
-use std::collections::VecDeque;
-
 use gpui::prelude::*;
-use gpui::{AnyElement, App, ElementId, Entity, Keystroke, MouseButton, Window, div, px};
+use gpui::{AnyElement, App, Keystroke, Window, div, px};
 
 use crate::workspace::PaneId;
-use zhimaterm_base::theme::{UiTokens, readable_on};
+use zhimaterm_base::theme::UiTokens;
 use zhimaterm_base::ui::WindowAction;
-use zhimaterm_base::ui::input::TextInput;
 use zhimaterm_base::ui::overlay::KeyHandling;
 use zhimaterm_base::ui::overlay::overlay_dispatch;
 use zhimaterm_base::ui::panel;
 use zhimaterm_base::ui::ui_rems;
-use zhimaterm_base::ui::{human_bytes, human_rate};
-use zhimaterm_session::{LangStatus, MonitorSample, TrustRequest};
-
-/// 底栏内容：同一根底栏按会话阶段切换显示——连接中、运行中的监控、
-/// 结束后的原因与出路。常驻不消失，避免布局跳动；只有远端会话有底栏，
-/// 本地格的网格直接顶到窗口下缘（ADR-016）。
-pub enum StatusBar<'a> {
-  /// 连接中：已等待秒数（区分"慢"与"死"）
-  Connecting {
-    /// 会话来源，如 `user@host:port`
-    source: &'a str,
-    elapsed_seconds: u64,
-  },
-  /// 连接期在等用户输密码：不是网络慢，秒表停走，等的是人（ADR-048 修订）
-  AwaitingPassword {
-    /// 会话来源，如 `user@host:port`
-    source: &'a str,
-  },
-  /// 运行中但没有监控可显示，或瞬时反馈：一句话状态
-  Notice(&'a str),
-  /// SSH 运行中但监控缺席：显示原因，终端功能不受影响
-  MonitorUnavailable(&'a str),
-  /// SSH 运行中：实时监控
-  Monitor {
-    sample: &'a MonitorSample,
-    /// 最近 1 分钟 CPU 占用率（0-100），旧在前
-    cpu_history: &'a VecDeque<f32>,
-    /// 最近 1 分钟内存占用率（0-100），旧在前；缺数据的周期不入列
-    mem_history: &'a VecDeque<f32>,
-  },
-  /// 已结束：原因与后续操作
-  Ended {
-    status: &'a str,
-    can_reconnect: bool,
-    /// 自动重连倒计时（ADR-013）：Some 时底栏显示剩余秒数与尝试次数
-    auto_reconnect: Option<AutoReconnect>,
-  },
-}
-
-/// 自动重连的底栏展示数据（ADR-013）。
-pub struct AutoReconnect {
-  /// 距下次自动重连的剩余秒数
-  pub seconds_left: u64,
-  /// 即将进行的是第几次尝试（1 起）
-  pub attempt: u32,
-  pub max_attempts: u32,
-}
-
-/// 底栏统一高度：控制台下方状态栏（仅远端会话）。原与会话栏底部动作行共用，
-/// 动作行已随 ADR-057 收编进窗口顶栏，常量保留给状态底栏。
-pub const STATUS_BAR_HEIGHT: f32 = 30.0;
-
-/// 状态开关 chip 的「开」配色语义：开关亮起时说的是什么。
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum ChipTone {
-  /// 普通开关（SFTP / 历史 / 进程面板）：亮起 = 功能开着。
-  Success,
-  /// 开着也带警示（转发：规则生效意味着流量在走，ADR-011）。
-  Warn,
-}
-
-/// 状态开关 chip 的显示态：关（灰）、开（按 tone 高亮）、注意（灰底 +
-/// 警示前景——转发有规则下发失败时的中间态：提示去看，但不装成开着）。
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum ChipState {
-  Off,
-  On,
-  Attention,
-}
-
-/// 底栏右侧的状态开关 chip（可点）：样式四处一份——SFTP、历史、
-/// 转发与探针「进程」开关共用。点击语义各异（切面板、开模态、翻浮层），
-/// 由调用方在返回值上链式接 `on_click`（与连接表单的 `bind_chip` 同一模式）。
-pub fn status_chip(
-  tokens: &UiTokens,
-  id: impl Into<ElementId>,
-  label: &str,
-  tone: ChipTone,
-  state: ChipState,
-) -> gpui::Stateful<gpui::Div> {
-  let (bg_on, fg_on) = match tone {
-    ChipTone::Success => (tokens.bg_success, tokens.accent),
-    ChipTone::Warn => (tokens.bg_warn, tokens.warn_strong),
-  };
-  let (bg, fg) = match state {
-    ChipState::Off => (tokens.bg_row, tokens.fg_muted),
-    ChipState::On => (bg_on, fg_on),
-    ChipState::Attention => (tokens.bg_row, fg_on),
-  };
-  div()
-    .id(id.into())
-    .px(px(6.))
-    .py(px(2.))
-    .rounded(px(4.))
-    .text_size(ui_rems(10.))
-    .bg(gpui::rgb(bg))
-    .text_color(gpui::rgb(fg))
-    .cursor(zhimaterm_base::ui::CLICKABLE)
-    .child(label.to_owned())
-}
-
-/// 状态开关 chip 的不可点占位：面板实体未就绪的毫秒级窗口里渲染同款灰态
-/// （探针「进程」开关，ADR-028），底栏从首帧起恒在、不因就绪先后抖动。
-pub fn status_chip_plain(tokens: &UiTokens, label: &str) -> gpui::Div {
-  div()
-    .px(px(6.))
-    .py(px(2.))
-    .rounded(px(4.))
-    .text_size(ui_rems(10.))
-    .bg(gpui::rgb(tokens.bg_row))
-    .text_color(gpui::rgb(tokens.fg_muted))
-    .child(label.to_owned())
-}
-
-/// 统一状态底栏：终端画面下方一行，上边框分隔，任何阶段都常驻（仅远端会话，ADR-016）。
-/// `lang` 是 LANG 下发状态（ADR-019）：运行期在信息区尾部展示，已结束的底栏不带。
-/// `extras` 是右端的附加控件（SFTP 与转发开关），始终钉在右缘；信息区整体
-/// 可收缩——监控齐全或文案长时从右侧裁剪，也不把开关挤出去。
-pub fn render_status_bar(
-  tokens: &UiTokens,
-  bar: &StatusBar,
-  lang: Option<&LangStatus>,
-  extras: Option<gpui::AnyElement>,
-) -> gpui::Div {
-  let shell = div()
-    .flex_none()
-    .w_full()
-    .h(px(STATUS_BAR_HEIGHT))
-    .px(px(14.))
-    .flex()
-    .items_center()
-    .gap(px(12.))
-    .border_t_1()
-    .border_color(gpui::rgb(tokens.border_subtle))
-    .bg(gpui::rgb(tokens.bg_panel))
-    .text_size(ui_rems(11.));
-
-  // 信息区可收缩（min_w(0) + 裁剪）：布局挤压时牺牲的是监控/文案的右端，
-  // 不是右侧的功能入口
-  let info = div()
-    .flex_1()
-    .min_w(px(0.))
-    .overflow_hidden()
-    .flex()
-    .items_center()
-    .gap(px(12.));
-
-  let info = match bar {
-    // 连接中：秒数每秒重画（视图的每秒时钟在连接期一直在跑）
-    StatusBar::Connecting {
-      source,
-      elapsed_seconds,
-    } => info.child(
-      div()
-        .flex_1()
-        .min_w(px(0.))
-        .whitespace_nowrap()
-        .text_ellipsis()
-        .text_color(gpui::rgb(tokens.fg_status))
-        .child(format!("正在连接 {source}…（{elapsed_seconds}s）")),
-    ),
-    StatusBar::AwaitingPassword { source } => info.child(
-      div()
-        .flex_1()
-        .min_w(px(0.))
-        .whitespace_nowrap()
-        .text_ellipsis()
-        .text_color(gpui::rgb(tokens.fg_status))
-        .child(format!("等待输入密码：{source}")),
-    ),
-    StatusBar::Notice(text) => info.child(
-      div()
-        .flex_1()
-        .min_w(px(0.))
-        .whitespace_nowrap()
-        .text_ellipsis()
-        .text_color(gpui::rgb(tokens.fg_status))
-        .child((*text).to_owned()),
-    ),
-    StatusBar::MonitorUnavailable(reason) => info
-      .child(
-        div()
-          .flex_none()
-          .text_color(gpui::rgb(tokens.fg_faint))
-          .child("远端监控不可用"),
-      )
-      .child(
-        div()
-          .flex_1()
-          .min_w(px(0.))
-          .whitespace_nowrap()
-          .text_ellipsis()
-          .text_color(gpui::rgb(tokens.fg_faint))
-          .child((*reason).to_owned()),
-      ),
-    StatusBar::Monitor {
-      sample,
-      cpu_history,
-      mem_history,
-    } => info
-      .child(percent_metric(tokens, "CPU", sample.cpu_percent, cpu_history))
-      .child(zhimaterm_base::ui::vertical_divider(tokens))
-      .child(mem_metric(tokens, sample, mem_history))
-      .child(zhimaterm_base::ui::vertical_divider(tokens))
-      .child(usage_metric(tokens, "DISK", sample.disk))
-      .child(zhimaterm_base::ui::vertical_divider(tokens))
-      .child(rate_metric(tokens, "↓", sample.rx_bytes_per_sec))
-      .child(zhimaterm_base::ui::vertical_divider(tokens))
-      .child(rate_metric(tokens, "↑", sample.tx_bytes_per_sec)),
-    StatusBar::Ended {
-      status,
-      can_reconnect,
-      auto_reconnect,
-    } => {
-      let keys = if let Some(auto) = auto_reconnect {
-        format!(
-          "{}s 后自动重连（第 {}/{} 次） · Esc 取消 · R 立即重连 · Enter 关闭",
-          auto.seconds_left, auto.attempt, auto.max_attempts
-        )
-      } else if *can_reconnect {
-        "R 重连 · Enter 关闭".to_owned()
-      } else {
-        "Enter 关闭".to_owned()
-      };
-      info
-        .child(
-          div()
-            .flex_1()
-            .min_w(px(0.))
-            .whitespace_nowrap()
-            .text_ellipsis()
-            .text_color(gpui::rgb(tokens.fg_status))
-            .child((*status).to_owned()),
-        )
-        .child(
-          div()
-            .flex_none()
-            .text_size(ui_rems(10.))
-            .text_color(gpui::rgb(tokens.fg_faint))
-            .child(keys),
-        )
-    }
-  };
-
-  let shell = shell.child(info);
-  // LANG 角标（ADR-019）：会话已结束就不带——终态底栏的语义是原因与出路
-  let shell = match lang {
-    Some(status) if !matches!(bar, StatusBar::Ended { .. }) => shell.child(lang_chip(tokens, status)),
-    _ => shell,
-  };
-  match extras {
-    Some(extras) => shell.child(extras),
-    None => shell,
-  }
-}
-
-/// LANG 角标（ADR-019）：`LANG 值`，值文本的颜色承载下发结果。
-fn lang_chip(tokens: &UiTokens, status: &LangStatus) -> gpui::Div {
-  div()
-    .flex_none()
-    .flex()
-    .items_center()
-    .gap(px(4.))
-    .child(div().text_color(gpui::rgb(tokens.fg_muted)).child("LANG"))
-    .child(
-      div()
-        .text_color(gpui::rgb(lang_status_color(tokens, status.applied)))
-        .child(status.lang.clone()),
-    )
-}
-
-/// 角标档位色：远端接受为青绿（与正向指标一致），被拒/失败为红（用户口径）。
-fn lang_status_color(tokens: &UiTokens, applied: bool) -> u32 {
-  if applied { tokens.accent } else { tokens.danger_text }
-}
-
-/// 占用率的档位色（CPU/内存共用）：<60% 正常（青）、<90% 偏高（黄）、其余告急（红）。
-fn load_color(tokens: &UiTokens, percent: f32) -> u32 {
-  if percent < 60. {
-    tokens.accent
-  } else if percent < 90. {
-    tokens.warn
-  } else {
-    tokens.danger_text
-  }
-}
-
-/// 百分比数值单元：档位色 + 固定 min_w。缺数据显示 —，列宽不塌。
-fn percent_value(tokens: &UiTokens, percent: Option<f32>) -> gpui::Div {
-  match percent {
-    Some(percent) => div()
-      .min_w(px(36.))
-      .text_color(gpui::rgb(load_color(tokens, percent)))
-      .child(format!("{}%", percent.round())),
-    None => div().min_w(px(36.)).text_color(gpui::rgb(tokens.fg_faint)).child("—"),
-  }
-}
-
-/// "标签 + 百分比 + 迷你图"的占用率指标组。
-fn percent_metric(tokens: &UiTokens, label: &str, percent: f32, history: &VecDeque<f32>) -> gpui::Div {
-  div()
-    .flex()
-    .items_center()
-    .gap(px(4.))
-    .child(div().text_color(gpui::rgb(tokens.fg_muted)).child(label.to_owned()))
-    .child(percent_value(tokens, Some(percent)))
-    .child(metric_sparkline(tokens, history))
-}
-
-/// "标签 + 百分比 + 用量 + 迷你图"的内存指标组：百分比与用量都可能缺
-/// （远端没有对应来源），迷你图照常固定宽度。
-fn mem_metric(tokens: &UiTokens, sample: &MonitorSample, history: &VecDeque<f32>) -> gpui::Div {
-  div()
-    .flex()
-    .items_center()
-    .gap(px(4.))
-    .child(div().text_color(gpui::rgb(tokens.fg_muted)).child("MEM"))
-    .child(percent_value(tokens, sample.mem_percent()))
-    .child(usage_text(tokens, sample.mem))
-    .child(metric_sparkline(tokens, history))
-}
-
-/// 迷你图槽位数：2 秒一拍 × 30 拍 = 最近 1 分钟。历史容量必须与它一致，
-/// 单一来源，terminal_view 的指标历史容量引用此常量。
-pub const SPARKLINE_SLOTS: usize = 30;
-
-/// 占用率迷你图：固定 SPARKLINE_SLOTS 槽，从第一帧起就是固定宽度；
-/// 样本不足时空槽用透明占位条撑住，底栏布局不随数据累积而移动。
-fn metric_sparkline(tokens: &UiTokens, history: &VecDeque<f32>) -> gpui::Div {
-  const HEIGHT: f32 = 18.;
-  const BAR_WIDTH: f32 = 2.;
-  // 槽宽 + 槽间距的总宽，写死保证与历史长度无关
-  let total_width = SPARKLINE_SLOTS as f32 * BAR_WIDTH + (SPARKLINE_SLOTS - 1) as f32;
-  let filled = history.len().min(SPARKLINE_SLOTS);
-  let empty_slots = SPARKLINE_SLOTS - filled;
-  // 历史比槽位多时只画最近 N 拍（start 为最旧可视样本的下标）：
-  // 容量与槽位一旦失配，展示的也必须是最新样本
-  let start = history.len() - filled;
-  div()
-    .flex()
-    .items_end()
-    .gap(px(1.))
-    .h(px(HEIGHT))
-    .w(px(total_width))
-    .flex_none()
-    .children((0..SPARKLINE_SLOTS).map(|slot| {
-      if slot < empty_slots {
-        // 未填满的槽：透明占位条，只占位不上色
-        div().flex_none().w(px(BAR_WIDTH)).h(px(1.))
-      } else {
-        let value = history[start + slot - empty_slots];
-        div()
-          .flex_none()
-          .w(px(BAR_WIDTH))
-          .h(px(sparkline_ratio(value) * HEIGHT))
-          .rounded(px(0.5))
-          .bg(gpui::rgb(load_color(tokens, value)))
-      }
-    }))
-}
-
-/// 值 → 条高比例。开方映射：线性映射下 1px ≈ 7% 占用率，空闲服务器的小幅
-/// 波动（如 2%↔7%）整段落在同一像素里完全不可见；开方放大低区间、压缩高
-/// 区间，绝对档位由颜色承载（<60 青 / <90 黄 / 其余红），高度只负责趋势。
-/// 最低钳到一格高度：0% 与空槽在图上要能区分。
-fn sparkline_ratio(value: f32) -> f32 {
-  (value / 100.).sqrt().clamp(0.06, 1.)
-}
-
-/// "已用/总量"文本；缺数据（远端没有该来源）显示 —。
-fn usage_text(tokens: &UiTokens, usage: Option<(u64, u64)>) -> gpui::Div {
-  let text = match usage {
-    Some((used, total)) => format!("{}/{}", human_bytes(used), human_bytes(total)),
-    None => "—".to_owned(),
-  };
-  div().text_color(gpui::rgb(tokens.fg_value)).child(text)
-}
-
-/// "标签 + 已用/总量"型指标。
-fn usage_metric(tokens: &UiTokens, label: &str, usage: Option<(u64, u64)>) -> gpui::Div {
-  div()
-    .flex()
-    .items_center()
-    .gap(px(4.))
-    .child(div().text_color(gpui::rgb(tokens.fg_muted)).child(label.to_owned()))
-    .child(usage_text(tokens, usage))
-}
-
-fn rate_metric(tokens: &UiTokens, arrow: &str, bytes_per_sec: f64) -> gpui::Div {
-  div()
-    .flex()
-    .items_center()
-    .gap(px(4.))
-    .child(div().text_color(gpui::rgb(tokens.fg_muted)).child(arrow.to_owned()))
-    .child(
-      div()
-        .text_color(gpui::rgb(tokens.fg_value))
-        .child(human_rate(bytes_per_sec)),
-    )
-}
 
 /// 关闭确认浮层（验收需求）：显式关掉未结束的 SSH、全屏程序或前台运行中的
 /// 子程序前的二次确认。`sources` 是将被关闭的会话来源标签（多格并排时逐个列出）；
@@ -511,186 +108,19 @@ fn shortcut_group(tokens: &UiTokens, title: &str, rows: Vec<zhimaterm_base::inpu
     )
 }
 
-/// 主机密钥的确认浮层（ADR-002：显示算法与 SHA-256 指纹，只确认一次就记录）。
-/// `changed` 是「已记录主机的密钥变化」：标题、警示与按钮措辞都更强（修订后
-/// 的 ADR-002：用户核验新指纹后可显式替换记录，绝不静默）。
-pub fn render_trust_prompt(
-  tokens: &UiTokens,
-  request: &TrustRequest,
-  on_answer: impl Fn(bool, &mut gpui::App) + Clone + 'static,
-) -> gpui::Div {
-  let trusted = on_answer.clone();
-  let cancelled = on_answer;
-  let button = |id: &'static str, label: &str, color: u32, handler: Box<dyn Fn(&mut gpui::App) + 'static>| {
-    panel::clickable(id, move |_, _, cx| handler(cx))
-      .px(px(6.))
-      .py(px(3.))
-      .rounded(px(4.))
-      .bg(gpui::rgb(color))
-      .text_color(gpui::rgb(readable_on(color)))
-      .text_size(ui_rems(11.))
-      .child(label.to_owned())
-  };
-
-  let title = if request.changed {
-    format!("{}:{} 的主机密钥已变化（与此前记录的不同）", request.host, request.port)
-  } else {
-    format!("首次连接到 {}:{}", request.host, request.port)
-  };
-  let accept_label = if request.changed {
-    "信任新密钥并连接"
-  } else {
-    "信任并连接"
-  };
-
-  div()
-    .absolute()
-    .top(px(24.))
-    .left(px(24.))
-    .right(px(24.))
-    .p(px(14.))
-    .rounded(px(8.))
-    .border_1()
-    .border_color(gpui::rgb(if request.changed {
-      tokens.border_danger
-    } else {
-      tokens.border_warn
-    }))
-    .bg(gpui::rgb(tokens.bg_alert))
-    .flex()
-    .flex_col()
-    .gap(px(6.))
-    .text_size(ui_rems(12.))
-    .child(
-      div()
-        .text_color(gpui::rgb(if request.changed {
-          tokens.danger_text
-        } else {
-          tokens.warn
-        }))
-        .child(title),
-    )
-    .children(request.changed.then(|| {
-      div().text_color(gpui::rgb(tokens.fg_secondary)).child(
-        "若服务器没有重装或更换过密钥，请先停下核实：密钥变化也可能是中间人攻击的信号。\
-                     请在可信渠道核对下方新指纹后再信任。",
-      )
-    }))
-    .child(
-      div()
-        .text_color(gpui::rgb(tokens.fg_secondary))
-        .child(format!("主机密钥算法：{}", request.algorithm)),
-    )
-    .child(
-      div()
-        .text_color(gpui::rgb(tokens.fg_secondary))
-        .child(format!("指纹：{}", request.fingerprint)),
-    )
-    .child(
-      div().mt(px(4.)).child(panel::dialog_actions(
-        [button(
-          "trust-accept",
-          accept_label,
-          tokens.accent,
-          Box::new(move |cx| trusted(true, cx)),
-        )
-        .into_any_element()],
-        Some(
-          button(
-            "trust-cancel",
-            "取消",
-            tokens.fg_muted,
-            Box::new(move |cx| cancelled(false, cx)),
-          )
-          .into_any_element(),
-        ),
-      )),
-    )
-}
-
-/// 连接期密码询问卡（ADR-048 修订）：agent/私钥都没成且手头没有密码时向
-/// 用户要一把临时密码——只用于本次认证、不落盘；想下次免输去连接表单输
-/// 一次（那里输入即保存）。挂载位置与信任确认卡同位（终端网格之上）。
-pub fn render_password_prompt(
-  tokens: &UiTokens,
-  input: &Entity<TextInput>,
-  on_answer: impl Fn(Option<String>, &mut App) + Clone + 'static,
-) -> gpui::Div {
-  let confirm = on_answer.clone();
-  let cancelled = on_answer;
-  let button = |id: &'static str, label: &str, color: u32, handler: Box<dyn Fn(&mut App) + 'static>| {
-    panel::clickable(id, move |_, _, cx| handler(cx))
-      .px(px(6.))
-      .py(px(3.))
-      .rounded(px(4.))
-      .bg(gpui::rgb(color))
-      .text_color(gpui::rgb(readable_on(color)))
-      .text_size(ui_rems(11.))
-      .child(label.to_owned())
-  };
-  let confirm = {
-    let input = input.clone();
-    move |cx: &mut App| confirm(Some(input.read(cx).text().to_owned()), cx)
-  };
-  div()
-    .absolute()
-    .top(px(24.))
-    .left(px(24.))
-    .right(px(24.))
-    .p(px(14.))
-    .rounded(px(8.))
-    .border_1()
-    .border_color(gpui::rgb(tokens.border_warn))
-    .bg(gpui::rgb(tokens.bg_alert))
-    .flex()
-    .flex_col()
-    .gap(px(6.))
-    .text_size(ui_rems(12.))
-    // 卡片盖在终端网格上，但不是终端的一部分：按下不冒泡到容器的
-    // 聚焦/选区/右键菜单处理——否则点输入框刚聚焦就被容器抢回终端
-    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-    .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
-    .child(div().text_color(gpui::rgb(tokens.warn)).child("连接需要密码"))
-    .child(div().text_color(gpui::rgb(tokens.fg_secondary)).child(
-      "前面的认证方式没有成功。这里输入的密码只用于本次连接、不会保存；\
-                 想下次免输，到连接表单里输入一次。",
-    ))
-    .child(input.clone())
-    .child(
-      div().mt(px(4.)).child(panel::dialog_actions(
-        [button("password-confirm", "连接", tokens.accent, Box::new(confirm)).into_any_element()],
-        Some(
-          button(
-            "password-cancel",
-            "取消",
-            tokens.fg_muted,
-            Box::new(move |cx| cancelled(None, cx)),
-          )
-          .into_any_element(),
-        ),
-      )),
-    )
-}
-
 /// 会话栏宽度：默认值与拖拽可调范围（手柄在右缘）。
-pub const SIDEBAR_DEFAULT_WIDTH: f32 = 300.0;
-pub const SIDEBAR_MIN_WIDTH: f32 = 140.0;
-pub const SIDEBAR_MAX_WIDTH: f32 = 420.0;
+pub const SIDEBAR_DEFAULT_WIDTH: f32 = 340.0;
+pub const SIDEBAR_MIN_WIDTH: f32 = 240.0;
+pub const SIDEBAR_MAX_WIDTH: f32 = 560.0;
 
-/// 左侧会话栏容器（ADR-057 修订）：宽度由调用方传入（可拖拽），顶部动作行
-/// `header`（搜索框 + 会话入口图标，装配在 app/render.rs——监听器要绑在 app
-/// 上）由这里套上分隔线框，会话行由调用方组装后传入。工作区读写失败提示
-/// 显示在动作行下方（ADR-037），列表单独滚动、占满剩余高度，右缘 5px 是
-/// 拖宽手柄。全局入口（设置/快捷键/主题）在窗口顶栏（ADR-057）。
+/// 左侧栏容器（ADR-057 修订）：宽度由调用方传入（可拖拽），顶部段切换行
+/// `header` 与当前段内容 `content` 由这里竖向排列。内容自己负责滚动；
+/// 右缘 5px 是拖宽手柄。全局入口（设置/快捷键/主题）在窗口顶栏。
 pub fn render_sidebar(
   tokens: &UiTokens,
   header: gpui::Div,
-  rows: Vec<gpui::AnyElement>,
-  // 工作区读写失败提示（ADR-037）：显示在动作行下方，不弹窗
-  error: Option<&str>,
+  content: gpui::AnyElement,
   width: f32,
-  focus: &gpui::FocusHandle,
   on_resize_start: impl Fn(&gpui::MouseDownEvent, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> gpui::Div {
   div()
@@ -703,46 +133,49 @@ pub fn render_sidebar(
     .border_r_1()
     .border_color(gpui::rgb(tokens.border_subtle))
     .bg(gpui::rgb(tokens.bg_panel))
-    .child(
-      div()
-        .flex_1()
-        .min_h(px(0.))
-        .flex()
-        .flex_col()
-        .pt(px(8.))
-        .px(px(8.))
-        // 分隔线框归外壳：动作行与列表之间画一条横线（框架/内容之界）
-        .child(
-          header
-            .px(px(6.))
-            .pb(px(6.))
-            .mb(px(6.))
-            .border_b_1()
-            .border_color(gpui::rgb(tokens.border_subtle)),
-        )
-        .children(error.map(|message| div().px(px(6.)).pb(px(6.)).child(panel::error_line(tokens, message))))
-        // 滚动需要一个稳定的元素 id（滚动位置挂在元素状态上）
-        .child(
-          div()
-            .id("session-list")
-            .role(gpui::Role::List)
-            .track_focus(focus)
-            // 常驻 1px 透明边框，聚焦时染成强调色：键盘浏览会话时有明确的
-            // 焦点落点，且不因边框出现/消失抖动布局
-            .border_1()
-            .border_color(gpui::rgba(0x00000000))
-            .focus(|style| style.border_color(gpui::rgb(tokens.border_focus)))
-            .flex_1()
-            .min_h(px(0.))
-            .overflow_y_scroll()
-            .children(rows),
-        ),
-    )
+    .child(header.flex_none())
+    .child(div().flex_1().min_h(px(0.)).flex().flex_col().child(content))
     // 最后挂载：盖在内容之上，右缘 5px 是拖宽命中区
     .child(zhimaterm_base::ui::resize_grip(
       zhimaterm_base::ui::GripSide::Right,
       on_resize_start,
     ))
+}
+
+/// 会话段内容：搜索框 + 工作区错误行 + 可滚动会话列表。滚动与列表焦点
+/// 只在会话段存在，运行/SFTP 段各自管理内容。
+pub fn render_session_list(
+  tokens: &UiTokens,
+  search: gpui::AnyElement,
+  // 工作区读写失败提示（ADR-037）：显示在搜索行下方，不弹窗
+  error: Option<&str>,
+  rows: Vec<gpui::AnyElement>,
+  focus: &gpui::FocusHandle,
+) -> gpui::Div {
+  div()
+    .flex_1()
+    .min_h(px(0.))
+    .flex()
+    .flex_col()
+    .child(div().px(px(6.)).pt(px(8.)).pb(px(6.)).child(search))
+    .children(error.map(|message| div().px(px(6.)).pb(px(6.)).child(panel::error_line(tokens, message))))
+    // 滚动需要一个稳定的元素 id（滚动位置挂在元素状态上）
+    .child(
+      div()
+        .id("session-list")
+        .role(gpui::Role::List)
+        .track_focus(focus)
+        // 常驻 1px 透明边框，聚焦时染成强调色：键盘浏览会话时有明确的
+        // 焦点落点，且不因边框出现/消失抖动布局
+        .border_1()
+        .border_color(gpui::rgba(0x00000000))
+        .focus(|style| style.border_color(gpui::rgb(tokens.border_focus)))
+        .flex_1()
+        .min_h(px(0.))
+        .overflow_y_scroll()
+        .px(px(6.))
+        .children(rows),
+    )
 }
 
 /// 窗口顶栏图标入口共用的外框（装配在 app/render.rs，ADR-057）：固定宽高，
@@ -921,43 +354,5 @@ impl zhimaterm_base::ui::overlay::ModalView for ConfirmCloseModal {
 
   fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
     self
-  }
-}
-
-#[cfg(test)]
-mod tests {
-  use super::{load_color, sparkline_ratio};
-  use zhimaterm_base::theme::default_theme;
-
-  #[test]
-  fn load_color_marks_load_tiers() {
-    let tokens = default_theme().tokens();
-    assert_eq!(load_color(&tokens, 0.), tokens.accent);
-    assert_eq!(load_color(&tokens, 59.9), tokens.accent);
-    assert_eq!(load_color(&tokens, 60.), tokens.warn);
-    assert_eq!(load_color(&tokens, 89.9), tokens.warn);
-    assert_eq!(load_color(&tokens, 90.), tokens.danger_text);
-  }
-
-  /// LANG 角标（ADR-019）：生效青绿、失败红——失败必须用红色（用户口径）。
-  #[test]
-  fn lang_status_color_marks_applied_and_failed() {
-    let tokens = default_theme().tokens();
-    assert_eq!(super::lang_status_color(&tokens, true), tokens.accent);
-    assert_eq!(super::lang_status_color(&tokens, false), tokens.danger_text);
-  }
-
-  #[test]
-  fn sparkline_ratio_resolves_idle_range_fluctuations() {
-    // 2% 与 7% 在 18px 高度下分别约 2.5px 与 4.8px，肉眼可辨；
-    // 线性映射下两者都落在 1px 最小高度里，完全无波动
-    let low = sparkline_ratio(2.);
-    let high = sparkline_ratio(7.);
-    assert!(high - low > 0.1, "2% 与 7% 的条高差须超过可辨阈值：{low} vs {high}");
-
-    // 边界：0% 钳到一格最小高度，满载与越界都封顶
-    assert_eq!(sparkline_ratio(0.), 0.06);
-    assert_eq!(sparkline_ratio(100.), 1.);
-    assert_eq!(sparkline_ratio(150.), 1.);
   }
 }

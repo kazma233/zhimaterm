@@ -24,6 +24,11 @@ perf-acceptance §5、mobaxterm-gap-and-priorities，现以本文件为唯一入
   Windows/Linux 实机验证与冒烟步骤见小节。
 - 终端搜索条位置（2026-11-16 小节，ADR-015 修订）：右上角浮动条的人工
   验收（不挤占网格、增量搜索与 Esc 语义不变）。
+- 左栏三段与内联提示（2026-12-03 小节，ADR-067）：Windows 实机已用隔离
+  `ZHIMATERM_CONFIG_DIR` + 自建 WSL sshd 走通分段点击/快捷键、信任与密码
+  内联提示、运行监控、SFTP 浏览/新建/删除/历史圆点/历史模态、复制 toast、
+  断线自动重连与关闭按钮、656×400 最小窗口；剩余仅 SFTP 原生选择器上传/
+  下载与 toast 自动消失的逐秒观察。
 - 2026-11-17 批次（ADR-058/059，ADR-015/023/055 修订）：格右上角动作
   图标行（三个图标动作生效、满 8 格拆分钮禁用、tooltip 与 hover；点哪格
   拆哪格、搜索开在本格）；搜索条与转发卡片下移后不与动作行重叠；右键
@@ -85,6 +90,11 @@ perf-acceptance §5、mobaxterm-gap-and-priorities，现以本文件为唯一入
 - 2026-10-23 之后的批次（连接弹窗列表优先、侧栏重命名、探针结束进程与详情弹层、
   连接期密码询问全链路、gpui-pre 0.3.10 升级）只在本机（macOS）验证过；
   Windows/Linux 无实机记录（Windows 侧编译门控 unverified）。
+- 2026-12-03 ADR-067 收尾：Windows 实机 `cargo test --workspace` 中
+  app/base/local/recording 全过；`zhimaterm-session` 的 5 个本地 shell e2e
+  （double_click_selection、pointer_shape、selection_copy、sessions_keep、
+  local_scrollback）在干净 HEAD 上同样失败（PowerShell 下 `printf` 用例不走
+  本地 shell 命令语义），属既有平台环境问题，与本次布局改动无关。
 - 窗口顶栏（ADR-057，2026-11-16）：macOS 全量收尾检查通过；Windows/Linux
   分支（caption 按钮、Client 装饰请求与按钮渲染）是同源 gpui API 的统一代码，
   rustc/clippy 在 macOS 侧已过，但两平台均未编译与实机验证——待 Windows/

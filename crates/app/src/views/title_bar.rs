@@ -27,7 +27,7 @@ use zhimaterm_base::theme::UiTokens;
 use zhimaterm_base::ui::ui_rems;
 
 /// 顶栏高度：定值像素。红绿灯与窗口控制按钮都不随界面字号缩放，跟随缩放
-/// 只会让三平台高度与按钮命中区失配（与 STATUS_BAR_HEIGHT 同口径）。
+/// 只会让三平台高度与按钮命中区失配。
 const TITLE_BAR_HEIGHT: f32 = 34.0;
 
 /// CSD 边缘缩放命中带宽度：定值像素（窗口 chrome 不随界面字号缩放，与

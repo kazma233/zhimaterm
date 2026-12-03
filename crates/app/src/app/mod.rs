@@ -44,6 +44,16 @@ use self::sessions::REAP_INTERVAL_MS;
 /// 每标签的格数上限在 `panes`（ADR-014）。
 pub(super) const MAX_SESSIONS: usize = 32;
 
+/// 左侧栏的三个段：会话列表、当前会话的运行信息（SSH 监控 / 本地进程）、
+/// SFTP。三个段共用同一条宽度，切换不改变终端列数。
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum SidebarSegment {
+  #[default]
+  Sessions,
+  Run,
+  Sftp,
+}
+
 /// 一个标签：分屏布局树 + 格到会话视图的映射。
 struct Tab {
   tree: PaneTree,
@@ -101,6 +111,8 @@ pub struct ZhimaTermApp {
   created: usize,
   /// 会话栏当前宽度（拖右缘手柄调整，范围见 shell::SIDEBAR_*）
   sidebar_width: f32,
+  /// 左侧栏当前段（会话 / 运行 / SFTP）
+  sidebar_segment: SidebarSegment,
   /// 会话栏宽度拖拽中：（按下时指针 x，按下时宽度）
   sidebar_resizing: Option<(f32, f32)>,
   /// 侧栏会话列表的键盘焦点：⌘⇧E 聚焦，↑↓ 切换会话，Enter/Esc 回终端
@@ -230,6 +242,7 @@ impl ZhimaTermApp {
       applied_title: None,
       created: 0,
       sidebar_width: shell::SIDEBAR_DEFAULT_WIDTH,
+      sidebar_segment: SidebarSegment::Sessions,
       sidebar_resizing: None,
       sidebar_focus: cx.focus_handle(),
       sidebar_menu: None,
@@ -247,6 +260,8 @@ impl ZhimaTermApp {
     // 浮层栈（ADR-044 修订）建在窗口级 Global：任意层经 `ui::overlay` 的
     // 原语呼出，本实体只是栈的消费方（读栈顶、装配渲染）。
     zhimaterm_base::ui::overlay::overlay_init(cx);
+    // 窗口级回执 toast：视图只推文案，宿主挂在根层（见 ui::toast）。
+    zhimaterm_base::ui::toast::init(cx);
     // 入栈互斥（ADR-044 单点写入的联动）：任何层入栈都收起锚定浮层
     // （主题下拉 + 侧栏右键菜单），等价两者的「点外部收起」。钩子经
     // AppRoot 回到本实体执行——anchored 状态的所有者在这里。

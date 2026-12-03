@@ -11,6 +11,8 @@ pub mod grid;
 /// 内嵌单色 SVG 图标（侧栏会话入口等 icon-only 控件共用）。
 pub mod icons;
 pub mod panes;
+pub mod run_panel;
+pub mod session_notice;
 pub mod session_state;
 pub mod sftp_panel;
 pub mod shell;

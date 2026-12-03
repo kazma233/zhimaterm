@@ -16,14 +16,15 @@ use crate::views::title_bar;
 use crate::workspace::SplitAxis;
 use zhimaterm_base::font;
 use zhimaterm_base::input::{
-  CloseSession, FocusSidebar, NewSession, NextSession, OpenSettings, PrevSession, SplitDown, SplitRight, ToggleSftp,
+  CloseSession, FocusSidebar, NewSession, NextSession, OpenRunPanel, OpenSettings, PrevSession, SplitDown, SplitRight,
+  ToggleSftp,
 };
 use zhimaterm_base::ui::menu;
 use zhimaterm_base::ui::overlay::{KeyHandling, overlay_host};
 use zhimaterm_base::ui::{panel, ui_rems};
 
 use super::modals::theme_picker_actions;
-use super::{Tab, ZhimaTermApp};
+use super::{SidebarSegment, Tab, ZhimaTermApp};
 
 /// 会话行的拖拽载荷：落点行的 `on_drop` 从它读起点下标，幻影按它画一行快照。
 /// 换位本身不在这里——顺序归 `ZhimaTermApp::drop_session`。
@@ -398,18 +399,76 @@ impl Render for ZhimaTermApp {
       window,
       cx,
     );
-    // 侧栏顶部动作行（ADR-057 修订）：搜索框过滤会话行，右侧是 SSH/WSL/
-    // 本地 的图标入口（从远端到本地）。WSL 仅 Windows 且常显（ADR-056：
-    // 管理页可在线安装，零分发版不再是死按钮）。搜索输入框用列包装——
-    // 交叉轴 stretch 撑满剩余宽度（与 input::field 同款机制）。
-    let mut sidebar_header = div().flex().items_center().gap_x(px(4.)).child(
-      div()
-        .flex_1()
-        .min_w(px(0.))
+    // 侧栏顶部：会话 / 运行 / SFTP 三段切换 + 三个新建入口。三段与入口
+    // 始终可见——进入工具段后会话列表被替换，新建入口不能跟着消失。
+    let focused_view = self.tabs.get(self.active).and_then(Tab::focused_view).cloned();
+    let run_badge = focused_view
+      .as_ref()
+      .is_some_and(|view| view.read(cx).forward_attention());
+    let sftp_badge = focused_view
+      .as_ref()
+      .is_some_and(|view| view.read(cx).history_fresh(cx));
+    let selected = self.sidebar_segment;
+    let mut segments = div()
+      .flex_none()
+      .flex()
+      .items_center()
+      .p(px(2.))
+      .gap(px(2.))
+      .rounded(px(5.))
+      .bg(gpui::rgb(tokens.bg_row));
+    for (value, label, badge) in [
+      (SidebarSegment::Sessions, "会话", false),
+      (SidebarSegment::Run, "运行", run_badge),
+      (SidebarSegment::Sftp, "SFTP", sftp_badge),
+    ] {
+      let active = selected == value;
+      segments = segments.child(
+        panel::clickable(
+          label,
+          cx.listener(move |this, _, window, cx| this.set_sidebar_segment(value, window, cx)),
+        )
+        .role(Role::RadioButton)
+        .aria_label(label)
+        .aria_selected(active)
+        .px(px(8.))
+        .py(px(3.))
+        .rounded(px(4.))
+        .text_size(ui_rems(11.))
         .flex()
-        .flex_col()
-        .child(self.session_search.clone()),
-    );
+        .items_center()
+        .gap(px(4.))
+        .when(active, |segment| {
+          segment
+            .bg(gpui::rgb(tokens.bg_accent))
+            .text_color(gpui::rgb(zhimaterm_base::theme::readable_on(tokens.bg_accent)))
+        })
+        .when(!active, |segment| {
+          segment
+            .text_color(gpui::rgb(tokens.fg_secondary))
+            .hover(|style| style.bg(gpui::rgb(tokens.bg_hover)))
+        })
+        .child(label)
+        .children(badge.then(|| {
+          div()
+            .flex_none()
+            .w(px(6.))
+            .h(px(6.))
+            .rounded(px(3.))
+            .bg(gpui::rgb(tokens.warn))
+        })),
+      );
+    }
+    let mut sidebar_header = div()
+      .flex()
+      .items_center()
+      .gap_x(px(4.))
+      .px(px(8.))
+      .py(px(6.))
+      .border_b_1()
+      .border_color(gpui::rgb(tokens.border_subtle))
+      .child(segments)
+      .child(div().flex_1());
     sidebar_header = sidebar_header.child(self.svg_icon_entry(
       "entry-ssh",
       icons::SSH,
@@ -457,6 +516,33 @@ impl Render for ZhimaTermApp {
       )
     });
 
+    // 侧栏当前段的内容：会话列表 / 当前格运行信息 / 当前格 SFTP。
+    let sidebar_content = match self.sidebar_segment {
+      SidebarSegment::Sessions => shell::render_session_list(
+        &tokens,
+        self.session_search.clone().into_any_element(),
+        self.workspace_error.as_deref(),
+        rows,
+        &self.sidebar_focus,
+      )
+      .into_any_element(),
+      SidebarSegment::Run => match focused_view.as_ref() {
+        Some(view) => view.update(cx, |view, cx| view.render_run_panel(&tokens, cx)),
+        None => sidebar_empty(&tokens, "没有活动会话", "打开或切换一个会话后再看运行信息").into_any_element(),
+      },
+      SidebarSegment::Sftp => match focused_view.as_ref().and_then(|view| view.read(cx).sftp_panel_entity()) {
+        Some(panel) => div().size_full().child(panel).into_any_element(),
+        None => {
+          let (title, note) = match focused_view.as_ref() {
+            Some(view) if view.read(cx).expects_sftp() && view.read(cx).is_exited() => ("SFTP 已关闭", "会话已结束"),
+            Some(view) if view.read(cx).expects_sftp() => ("SFTP 尚未就绪", "连接建立后显示远端文件"),
+            _ => ("当前会话没有 SFTP", "SFTP 只随 SSH 会话提供"),
+          };
+          sidebar_empty(&tokens, title, note).into_any_element()
+        }
+      },
+    };
+
     div()
       // relative：全窗覆盖件（边缘缩放命中带等）以根为定位基准
       .relative()
@@ -500,7 +586,13 @@ impl Render for ZhimaTermApp {
       }))
       .on_action(cx.listener(|this, _: &FocusSidebar, window, cx| {
         if overlay_host(cx).read(cx).is_empty() {
+          this.set_sidebar_segment(SidebarSegment::Sessions, window, cx);
           window.focus(&this.sidebar_focus, cx);
+        }
+      }))
+      .on_action(cx.listener(|this, _: &OpenRunPanel, window, cx| {
+        if overlay_host(cx).read(cx).is_empty() {
+          this.set_sidebar_segment(SidebarSegment::Run, window, cx);
         }
       }))
       .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
@@ -512,9 +604,7 @@ impl Render for ZhimaTermApp {
         if !overlay_host(cx).read(cx).is_empty() {
           return;
         }
-        if let Some(view) = this.tabs.get(this.active).and_then(Tab::focused_view) {
-          view.update(cx, |view, cx| view.focus_sftp_panel(window, cx));
-        }
+        this.toggle_sftp_segment(window, cx);
       }))
       .on_action(cx.listener(|this, _: &NextSession, window, cx| {
         if overlay_host(cx).read(cx).is_empty() {
@@ -543,10 +633,8 @@ impl Render for ZhimaTermApp {
             shell::render_sidebar(
               &tokens,
               sidebar_header,
-              rows,
-              self.workspace_error.as_deref(),
+              sidebar_content,
               self.sidebar_width,
-              &self.sidebar_focus,
               cx.listener(|this, event: &MouseDownEvent, _, cx| {
                 cx.stop_propagation();
                 this.sidebar_resizing = Some((f32::from(event.position.x), this.sidebar_width));
@@ -561,6 +649,8 @@ impl Render for ZhimaTermApp {
       )
       // 侧栏右键菜单的遮罩与浮层：在侧栏与终端区之上、浮层栈之下
       .children(sidebar_menu)
+      // 回执 toast 在内容之上、浮层栈之下：模态打开时不盖住确认对话框。
+      .children(zhimaterm_base::ui::toast::host(cx))
       // 浮层栈按栈序挂在根部末尾（ADR-044）：栈序即 z 序，遮罩、焦点壳
       // 与卡片组装统一在栈层；键裁决/遮罩点击经同一通道派发回栈服务
       .children({
@@ -589,6 +679,32 @@ impl Render for ZhimaTermApp {
       // Server 装饰）内部短路为空壳
       .child(title_bar::render_resize_edges(window))
   }
+}
+
+/// 运行 / SFTP 段在会话类型不支持或面板未就绪时的空态。
+fn sidebar_empty(tokens: &zhimaterm_base::theme::UiTokens, title: &str, note: &str) -> gpui::Div {
+  div()
+    .flex_1()
+    .h_full()
+    .flex()
+    .flex_col()
+    .items_center()
+    .justify_center()
+    .gap(px(4.))
+    .px(px(16.))
+    .child(
+      div()
+        .text_size(ui_rems(12.))
+        .text_color(gpui::rgb(tokens.fg_muted))
+        .child(title.to_owned()),
+    )
+    .child(
+      div()
+        .text_size(ui_rems(11.))
+        .text_color(gpui::rgb(tokens.fg_faint))
+        .text_center()
+        .child(note.to_owned()),
+    )
 }
 
 /// 活动标签聚焦格的标题（窗口标题的默认来源）。

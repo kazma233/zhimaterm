@@ -6,7 +6,7 @@
 
 ## 1. 现状基线
 
-zhimaterm 已具备:多会话侧栏、本地 Shell 与 SSH 交互 Shell、完整 VT/ANSI(256 色/TrueColor、CJK/Emoji、鼠标协议、OSC 8 超链接、IME、选区、bracketed paste)、SSH 认证(agent/私钥/密码 kbd-interactive,素材叠加)、应用受管 known_hosts 与指纹校验、共连接 SFTP(浏览/增删改名/上传下载/目录树/递归删除,原子提交与覆盖确认)、传输任务面板与历史、远端资源监控底栏(CPU/内存/磁盘/网速,超出多数同类)、端口转发(ADR-010/011)、agent 转发(ADR-012)、keepalive 与断线自动重连(ADR-013)、分屏(ADR-014)、终端内搜索(ADR-015)、会话输出日志(ADR-017)、记住密码(ADR-018)、SSH 会话下发客户端 LANG 及底栏状态角标(ADR-019)、跳板机/ProxyJump 单级(ADR-020)、外观设置(字体/字号)、保存连接。
+zhimaterm 已具备:多会话侧栏、本地 Shell 与 SSH 交互 Shell、完整 VT/ANSI(256 色/TrueColor、CJK/Emoji、鼠标协议、OSC 8 超链接、IME、选区、bracketed paste)、SSH 认证(agent/私钥/密码 kbd-interactive,素材叠加)、应用受管 known_hosts 与指纹校验、共连接 SFTP(浏览/增删改名/上传下载/目录树/递归删除,原子提交与覆盖确认)、传输任务面板与历史、远端资源监控(CPU/内存/磁盘/网速,运行段,超出多数同类)、端口转发(ADR-010/011)、agent 转发(ADR-012)、keepalive 与断线自动重连(ADR-013)、分屏(ADR-014)、终端内搜索(ADR-015)、记住密码(ADR-018)、SSH 会话下发客户端 LANG 及运行段状态(ADR-019)、跳板机/ProxyJump 单级(ADR-020)、外观设置(字体/字号)、保存连接。
 
 终端核心与 SFTP 传输正确性已扎实;差距集中在五块:SSH 协议层高级特性、文件管理交互体验、终端生产力功能、凭据与自动化、协议广度。
 
