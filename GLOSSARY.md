@@ -96,6 +96,19 @@ _Avoid_: 读不出来就不写（指散在各写点注释里的旧形态）、Op
 持久化层只有一个标识空间：**工作区布局叶标识** `workspace::PaneId`（`workspace.json` 分屏树的磁盘投影，ADR-037）。进程内会话格曾有的记录门面注册键 `recorder::PaneId` 随会话输出日志退役（ADR-066），不再存在；跨域代码只使用 `workspace::PaneId`。
 _Avoid_: 格 id 直接用 `gpui::EntityId`（UI 框架类型进会话内核的旧形态）、为进程内会话另建与工作区布局混用的标识、两个标识空间互相换算
 
+**Agent 会话记录（AgentSessionRecord）**:
+本地宿主格前台 Agent 的最小恢复记录（ADR-069）：工具、session id、cwd、程序自报的
+恢复 argv 与接受时间，按会话编号存于 `<config>/agent-sessions/<number>.json`（Unix
+0600）。它不包含对话正文，也不代表旧进程仍然存在；重启后只是恢复提示的数据源，
+用户确认后 worker 才用白名单模板命令续接 Agent 自己的会话。
+_Avoid_: Agent 状态、Agent 快照、会话缓存（指把 transcript 或进程状态混进来的说法）
+
+**程序恢复报告（OSC 7577）**:
+前台程序通过 `ESC ] 7577 ; ...` 自报「重启后用什么 argv/cwd 恢复我」的终端协议
+（ADR-069）。每个本地 PTY 一条随机 `OSC7577_TOKEN`；报告必须带 SHA-256 MAC、时间窗
+与所属 pid 校验，终端在进 VT 核心前剥掉序列，只把通过校验的结果写成 Agent 会话记录。
+_Avoid_: resume 序列、7577 标题、进程恢复钩子（指按进程名猜命令的旧思路）
+
 **分发版（Distribution）**:
 WSL 里注册的一个 Linux 实例。枚举只认注册表 `Lxss`（`Modern=1` 保留、过滤 docker-desktop/rancher-desktop 工具分发版，ADR-021），运行态只认 `wsl --list --running`——注册表 `State` 停止后不回写，不可作运行态来源（ADR-056）。文档叙述统一用「分发版」，UI 显示用英文 Distribution；「镜像」专指 `wsl --list --online` 的安装候选，不是已装的分发版。
 _Avoid_: 发行版（ADR-021 等旧文档写法，同一物）、Linux 子系统、把镜像候选与已装分发版混称

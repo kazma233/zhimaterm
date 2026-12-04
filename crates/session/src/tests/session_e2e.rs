@@ -127,6 +127,8 @@ fn configured_shell_and_workdir_take_effect() {
     backend: zhimaterm_terminal::backend::BackendKind::Alacritty,
     history: 10_000,
     scrollback: None,
+    pane: 0,
+    agent_record: None,
   });
   type_line(&session, "pwd");
 
@@ -158,6 +160,8 @@ fn local_scrollback_is_restored_by_the_next_session() {
       backend: zhimaterm_terminal::backend::BackendKind::Alacritty,
       history: 10_000,
       scrollback: Some(path),
+      pane: 0,
+      agent_record: None,
     })
   };
 
@@ -286,6 +290,8 @@ fn restored_scrollback_opens_at_the_delivered_size() {
     backend: zhimaterm_terminal::backend::BackendKind::Alacritty,
     history: 10_000,
     scrollback: Some(path.clone()),
+    pane: 0,
+    agent_record: None,
   });
   // PowerShell 5.1 给原生 exe 传无空格参数会剥掉反斜杠，printf 的转义直接
   // 失效（PATH 上有 GNU printf 也救不回来）；Windows 分支用 $e 拼 ESC 原生
@@ -320,6 +326,8 @@ fn restored_scrollback_opens_at_the_delivered_size() {
     backend: zhimaterm_terminal::backend::BackendKind::Alacritty,
     history: 10_000,
     scrollback: Some(path),
+    pane: 0,
+    agent_record: None,
   });
   session.resize(120, 40, 8, 16).expect("发送 resize");
   let first = wait_for_frame(&events, Duration::from_secs(10), |snapshot| snapshot.history_size > 0)
@@ -363,6 +371,8 @@ fn restored_scrollback_waits_for_a_late_resize() {
     backend: zhimaterm_terminal::backend::BackendKind::Alacritty,
     history: 10_000,
     scrollback: Some(path.clone()),
+    pane: 0,
+    agent_record: None,
   });
   // 同 restored_scrollback_opens_at_the_delivered_size 的平台分支
   #[cfg(windows)]
@@ -397,6 +407,8 @@ fn restored_scrollback_waits_for_a_late_resize() {
     backend: zhimaterm_terminal::backend::BackendKind::Alacritty,
     history: 10_000,
     scrollback: Some(path.clone()),
+    pane: 0,
+    agent_record: None,
   });
   std::thread::sleep(Duration::from_millis(2_800));
   assert_eq!(
@@ -452,6 +464,8 @@ fn local_cwd_changes_are_reported_for_workspace_persistence() {
     history: 10_000,
     // 记录关掉（不挂回滚文件）也必须照常上报 cwd
     scrollback: None,
+    pane: 0,
+    agent_record: None,
   });
   let first = wait_session_event(&events, Duration::from_secs(10), |event| match event {
     SessionEvent::Control(ControlEvent::CwdChanged(path)) => Some(path),
@@ -744,6 +758,8 @@ fn failed_connection_reports_the_reason_instead_of_hanging() {
     backend: zhimaterm_terminal::backend::BackendKind::Alacritty,
     history: 10_000,
     scrollback: None,
+    pane: 0,
+    agent_record: None,
   });
 
   match wait_for_control(&events, Duration::from_secs(10)) {
@@ -1442,6 +1458,8 @@ mod ssh {
       backend: zhimaterm_terminal::backend::BackendKind::Alacritty,
       history: 10_000,
       scrollback: None,
+      pane: 0,
+      agent_record: None,
     });
 
     // 两次主机信任：先跳板（2222），后目标（2223）
@@ -1506,6 +1524,8 @@ mod ssh {
       backend: zhimaterm_terminal::backend::BackendKind::Alacritty,
       history: 10_000,
       scrollback: None,
+      pane: 0,
+      agent_record: None,
     });
     for _ in [setup.host.clone(), password_setup.base.host.clone()] {
       match wait_for_control(&events, Duration::from_secs(20)) {
@@ -1999,6 +2019,8 @@ mod ssh {
       backend: zhimaterm_terminal::backend::BackendKind::Alacritty,
       history: 10_000,
       scrollback: None,
+      pane: 0,
+      agent_record: None,
     });
     match wait_for_control(&events, Duration::from_secs(20)) {
       Some(ControlEvent::TrustRequired(_)) => session.trust_host(true),
@@ -2085,6 +2107,8 @@ mod ssh {
       backend: zhimaterm_terminal::backend::BackendKind::Alacritty,
       history: 10_000,
       scrollback: None,
+      pane: 0,
+      agent_record: None,
     })
   }
 
@@ -2645,6 +2669,8 @@ mod wsl {
       backend: zhimaterm_terminal::backend::BackendKind::Alacritty,
       history: 10_000,
       scrollback: None,
+      pane: 0,
+      agent_record: None,
     })
   }
 

@@ -90,11 +90,24 @@ pub(super) fn pty_size(columns: usize, lines: usize, cell_size: (u16, u16)) -> P
   }
 }
 
-pub(super) fn open(columns: usize, lines: usize, shell: &LocalShell) -> Result<Transport> {
+pub(super) fn open(columns: usize, lines: usize, shell: &LocalShell, pane: usize) -> Result<Transport> {
   let mut command = shell_command(shell);
   command.env("TERM", "xterm-256color");
   // 真彩声明（ADR-032）：核心支持 SGR 38;2，不声明则按 COLORTERM 探测的程序会降到 256 色
   command.env("COLORTERM", "truecolor");
+  // OSC 7577（ADR-069）：token 只进宿主 PTY 的首个进程，程序据此自报恢复
+  // 命令。WSL 的 Linux 进程看不到宿主环境，SSH 更不应该拿到 token；两处
+  // 都不设置，避免跨边界伪造恢复命令。
+  let osc7577_token = match shell {
+    LocalShell::Default { .. } | LocalShell::Program { .. } => {
+      let token = crate::program_resume::new_token();
+      command.env("OSC7577_TOKEN", &token);
+      command.env("ZHIMATERM_PANE_ID", pane.to_string());
+      Some(token)
+    }
+    #[cfg(windows)]
+    LocalShell::Wsl { .. } => None,
+  };
   // 开机标题与 lpApplicationName 同源解析（spawn 内部即用此值），必须在
   // command 被 move 进 spawn 前取出；pwsh 这类 PATH 命中的相对名解析后
   // 才对得上 ConPTY 上报的绝对路径
@@ -146,6 +159,7 @@ pub(super) fn open(columns: usize, lines: usize, shell: &LocalShell) -> Result<T
       foreground_probe,
       shell_pid,
       boot_title,
+      osc7577_token,
       ..SessionExtras::default()
     },
   );

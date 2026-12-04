@@ -22,6 +22,8 @@ use zhimaterm_base::input::{KeyInput, MouseGesture};
 
 use zhimaterm_terminal::{SearchDirection, SearchOutcome, TerminalSnapshot};
 
+pub mod agent;
+mod program_resume;
 mod reconnect;
 mod scrollback;
 mod transport;
@@ -31,6 +33,8 @@ pub mod sftp;
 #[cfg(test)]
 mod tests;
 
+/// Agent 会话恢复记录（ADR-069）：按本地格编号落盘，重启后由用户确认恢复。
+pub use agent::{AGENT_SESSION_VERSION, AgentSessionRecord};
 /// 自动重连的裁决单点（重连计划，GLOSSARY）：视图喂事件与时钟、消费决定。
 pub use reconnect::{ConnectFacts, ReconnectPlanner, ScheduleOutcome, TickOutcome};
 /// 回滚文件的命名契约（构造与解析两侧，`scrollback` 单点）。
@@ -325,6 +329,9 @@ pub struct SessionConfig {
   /// 初始行列的来源与兜底值。
   pub size: StartupSize,
   pub target: SessionTarget,
+  /// 本地格的会话编号：OSC 7577 报告需要按 pane 归属，hook 事件也用同一
+  /// 编号关联（ADR-069）。SSH 格没有持久化编号，调用方给 0。
+  pub pane: usize,
   /// 终端核心后端（ADR-050）：构造终端模型时选定，会话存活期内不变，
   /// 重连沿用同一后端。
   pub backend: zhimaterm_terminal::backend::BackendKind,
@@ -334,6 +341,9 @@ pub struct SessionConfig {
   /// 本地格的回滚持久化文件（ADR-039）：worker 启动时读回、空闲时写回；
   /// SSH 格为 None（不持久化远端输出）。
   pub scrollback: Option<std::path::PathBuf>,
+  /// Agent 会话恢复记录文件（ADR-069）：None = 不记录（设置关闭、SSH/WSL）。
+  /// worker 收到合法的 7577 报告后立即写私有文件；用户显式丢弃时删除。
+  pub agent_record: Option<std::path::PathBuf>,
 }
 
 /// 命令队列上限：界面卡顿时不允许按键在内存里无限堆积。
@@ -420,6 +430,13 @@ enum SessionCommand {
   AddForward(ForwardRule),
   /// 运行中移除一条转发规则（ADR-038）：关闭监听与它在途连接。
   RemoveForward(ForwardId),
+  /// 用户确认恢复 Agent 会话（ADR-069）：worker 只接受记录折算出的模板
+  /// 命令，不直接拼原始字符串。
+  ResumeAgent(AgentSessionRecord),
+  /// 丢弃本格的 Agent 恢复记录（用户点「忽略」或设置关闭）。
+  DiscardAgent,
+  /// 运行中开关 Agent 记录（ADR-069）：None = 停止并删除本格记录。
+  SetAgentRecord(Option<std::path::PathBuf>),
   Close,
 }
 
@@ -494,6 +511,9 @@ pub enum ControlEvent {
   /// 本地 shell 的工作目录变化（ADR-039）：UI 记下它，随工作区落盘；
   /// 重启后用这个目录启动新 shell。WSL 与 SSH 不发。
   CwdChanged(std::path::PathBuf),
+  /// 前台 Agent 的恢复记录（ADR-069）：Some = 已接受并落盘的新记录，
+  /// None = 程序发送 clear 或用户丢弃，记录失效。仅本地宿主格会发。
+  AgentSession(Option<AgentSessionRecord>),
   Exited(SessionExit),
   Failed(String),
 }
@@ -715,6 +735,23 @@ impl Session {
   /// 用户在终端刷屏的同时改设置是极少数场景，且下一次「应用」会重发同一结论。
   pub fn set_scrollback(&self, path: Option<std::path::PathBuf>) {
     let _ = self.inner.commands.try_send(SessionCommand::SetScrollback(path));
+  }
+
+  /// 用户确认恢复 Agent 会话（ADR-069）。这是显式动作，不丢命令：队列满
+  /// 或会话已结束时如实报错，由视图回执。
+  pub fn resume_agent(&self, record: AgentSessionRecord) -> Result<(), CommandError> {
+    self.send(SessionCommand::ResumeAgent(record))
+  }
+
+  /// 丢弃本格的 Agent 恢复记录（用户「忽略」或设置关闭）。用户明确做了
+  /// 决定，队列满时如实报错，避免「点了忽略、下次还问」。
+  pub fn discard_agent_record(&self) -> Result<(), CommandError> {
+    self.send(SessionCommand::DiscardAgent)
+  }
+
+  /// 运行中开关 Agent 记录：None = 停止写盘并删除本格文件。
+  pub fn set_agent_record(&self, path: Option<std::path::PathBuf>) {
+    let _ = self.inner.commands.try_send(SessionCommand::SetAgentRecord(path));
   }
 
   /// 运行中新增转发规则（ADR-038）。与设置类命令不同，这里不丢命令：

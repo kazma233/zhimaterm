@@ -10,7 +10,7 @@ use crate::views::panes::PaneTree;
 use crate::views::shell::{self, CloseTarget};
 use crate::views::terminal_view::TerminalView;
 use crate::workspace::{PaneId, SplitAxis};
-use zhimaterm_session::{LocalShell, SessionTarget, file_for};
+use zhimaterm_session::{AgentSessionRecord, LocalShell, SessionTarget, file_for};
 use zhimaterm_terminal::DEFAULT_SCROLLING_HISTORY;
 
 use super::modals::modal_action;
@@ -118,7 +118,7 @@ impl ZhimaTermApp {
 
     let number = self.created + 1;
     self.created = number;
-    let view = self.new_view(number, target, cx);
+    let view = self.new_view(number, target, None, cx);
     let pane = 1;
     let mut views = HashMap::new();
     views.insert(pane, view.clone());
@@ -131,11 +131,19 @@ impl ZhimaTermApp {
   }
 
   // 建一个会话视图（标签首格与分屏新格共用）。
-  pub(super) fn new_view(&self, number: usize, target: SessionTarget, cx: &mut Context<Self>) -> Entity<TerminalView> {
+  pub(super) fn new_view(
+    &self,
+    number: usize,
+    target: SessionTarget,
+    remembered_agent: Option<AgentSessionRecord>,
+    cx: &mut Context<Self>,
+  ) -> Entity<TerminalView> {
     // 本地格的回滚文件按会话编号命名（ADR-039），SSH 不持久化；命名
     // 契约（构造/解析）单点在 zhimaterm-session 的 scrollback。路径与
     // 开关分开：开关关掉时路径仍记在视图上，运行中重新打开按它续写
     let scrollback = scrollback_file_for(&target, number);
+    // Agent 记录同构（ADR-069）：只挂本地宿主格；路径恒存，开关态另记。
+    let agent_record = agent_record_file_for(&target, number);
     let metrics = self.metrics;
     let font = self.font.clone();
     // 会话固有参数从设置取一次：后端随格定型（ADR-050），运行中改设置
@@ -159,6 +167,7 @@ impl ZhimaTermApp {
         .map(|store| store.terminal_backend_or_default())
         .unwrap_or_default(),
       scrollback_enabled: self.scrollback_enabled(),
+      agent_resume_enabled: self.agent_resume_enabled(),
     };
 
     // 运行中转发的外壳入口（ADR-038）：视图不持有保存的连接与 id 分配，
@@ -215,7 +224,18 @@ impl ZhimaTermApp {
     };
     let editor = self.text_editor.clone();
     cx.new(|cx| {
-      let mut view = TerminalView::new(cx, metrics, font, number, target, params, scrollback, hooks);
+      let mut view = TerminalView::new(
+        cx,
+        metrics,
+        font,
+        number,
+        target,
+        params,
+        scrollback,
+        agent_record,
+        remembered_agent,
+        hooks,
+      );
       // 编辑器档位随会话建立带上（ADR-055）；后续变更由 apply_settings 推送
       view.set_editor(editor);
       view
@@ -238,7 +258,7 @@ impl ZhimaTermApp {
     let target = focused_view.read(cx).split_target();
     let number = self.created + 1;
     self.created = number;
-    let view = self.new_view(number, target, cx);
+    let view = self.new_view(number, target, None, cx);
     let tab = &mut self.tabs[self.active];
     tab.views.insert(pane, view.clone());
     // 新格获得键盘焦点与树焦点
@@ -648,6 +668,15 @@ fn scrollback_file_for(target: &SessionTarget, number: usize) -> Option<std::pat
   matches!(target, SessionTarget::Local { .. })
     .then(|| file_for(number))
     .flatten()
+}
+
+/// Agent 会话记录路径（ADR-069）：只挂本地宿主格；WSL 的进程/环境都在
+/// 子系统里，宿主侧拿不到 7577 报告，不建记录。
+pub(super) fn agent_record_file_for(target: &SessionTarget, number: usize) -> Option<std::path::PathBuf> {
+  match target {
+    SessionTarget::Local { shell } if !shell.is_wsl() => zhimaterm_session::agent::record_file(number).ok(),
+    _ => None,
+  }
 }
 
 /// 检查"会话是否已结束"的节奏。只读几个布尔值，不需要更密。

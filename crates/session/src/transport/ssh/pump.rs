@@ -302,6 +302,7 @@ pub(super) fn spawn_pump(
       foreground_probe: None,
       shell_pid: None,
       boot_title: None,
+      osc7577_token: None,
     },
   );
   Ok(transport)

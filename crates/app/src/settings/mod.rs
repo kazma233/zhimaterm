@@ -76,6 +76,9 @@ pub struct Settings {
   /// 开 = 本地格回滚照常读写。关掉时所有本地会话立即停止记录、
   /// `<config>/scrollback` 清零。
   pub restore_scrollback: Option<bool>,
+  /// 重启后提示恢复 Agent 会话（ADR-069）：None = 默认开（只记录会话 id/
+  /// 恢复命令，重启后由用户确认；不自动执行）。关掉时停止记录并清空目录。
+  pub restore_agent_sessions: Option<bool>,
 }
 
 /// 设置表单的值：打开时的生效快照与「应用」出口共用一份字段。
@@ -105,6 +108,8 @@ pub struct SettingsValues {
   pub text_editor: Option<String>,
   /// 关闭后恢复会话内容（ADR-039）：本地格是否读写回滚文件。
   pub restore_scrollback: bool,
+  /// 重启后提示恢复 Agent 会话（ADR-069）：记录前台 agent 的恢复命令。
+  pub restore_agent_sessions: bool,
 }
 
 impl SettingsValues {
@@ -127,6 +132,7 @@ impl SettingsValues {
       terminal_backend: Some(self.terminal_backend.name().to_owned()),
       text_editor: self.text_editor.clone(),
       restore_scrollback: Some(self.restore_scrollback),
+      restore_agent_sessions: Some(self.restore_agent_sessions),
     }
   }
 
@@ -194,6 +200,12 @@ impl Settings {
   /// 关掉时本地格不读也不写回滚文件，目录由应用层清空。
   pub fn restore_scrollback_or_default(&self) -> bool {
     self.restore_scrollback.unwrap_or(false)
+  }
+
+  /// 生效的「重启后恢复 Agent 会话」：未配置 = 开。只记录会话元数据与
+  /// 恢复命令，重启后仍要用户确认；关掉时应用层清空记录目录。
+  pub fn restore_agent_sessions_or_default(&self) -> bool {
+    self.restore_agent_sessions.unwrap_or(true)
   }
 
   /// 生效滚动历史上限：未配置用默认；手改文件塞进坏值时夹回来
@@ -637,6 +649,7 @@ mod tests {
       terminal_backend: zhimaterm_terminal::backend::BackendKind::Ghostty,
       text_editor: Some("vscode".into()),
       restore_scrollback: false,
+      restore_agent_sessions: true,
     };
     assert_eq!(
       values.to_settings(&existing),
@@ -655,8 +668,9 @@ mod tests {
         terminal_backend: Some("ghostty".into()),
         text_editor: Some("vscode".into()),
         restore_scrollback: Some(false),
+        restore_agent_sessions: Some(true),
       },
-      "13 个编辑字段全部落盘，theme 从现有设置抄回；特性串裁剪存储"
+      "14 个编辑字段全部落盘，theme 从现有设置抄回；特性串裁剪存储"
     );
   }
 
@@ -681,6 +695,7 @@ mod tests {
       terminal_backend: zhimaterm_terminal::backend::BackendKind::Alacritty,
       text_editor: None,
       restore_scrollback: true,
+      restore_agent_sessions: true,
     };
     assert_eq!(values.to_settings(&existing).ui_font_family, None);
     assert_eq!(
@@ -708,6 +723,7 @@ mod tests {
       terminal_backend: None,
       text_editor: Some("zed".into()),
       restore_scrollback: Some(false),
+      restore_agent_sessions: Some(true),
     };
     settings.save_at(path.clone()).expect("保存应成功");
 
@@ -736,6 +752,10 @@ mod tests {
     assert!(
       !partial.restore_scrollback_or_default(),
       "未配置 = 默认关闭会话内容恢复（不记录也不恢复）"
+    );
+    assert!(
+      partial.restore_agent_sessions_or_default(),
+      "未配置 = 默认开启 Agent 记录（恢复仍要用户确认）"
     );
   }
 
@@ -904,6 +924,7 @@ mod tests {
       terminal_backend: zhimaterm_terminal::backend::BackendKind::default(),
       text_editor: None,
       restore_scrollback: true,
+      restore_agent_sessions: true,
     };
     assert_eq!(
       store.apply(&edited).unwrap_err(),
@@ -948,6 +969,7 @@ mod tests {
       terminal_backend: zhimaterm_terminal::backend::BackendKind::default(),
       text_editor: None,
       restore_scrollback: false,
+      restore_agent_sessions: true,
     };
     store.apply(&edited).expect("可写时应用应成功");
     let saved = Settings::load_at(path.clone()).expect("落盘应可读回");

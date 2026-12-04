@@ -46,6 +46,9 @@ pub(super) struct SessionExtras {
   pub forward: Option<super::ForwardEvents>,
   /// SSH 会话的 LANG 下发结果（ADR-019）；客户端推不出 LANG 时为 None。
   pub lang_status: Option<ssh::LangStatus>,
+  /// 本地宿主格的 OSC 7577 token（ADR-069）：与 PTY 首个进程环境里的
+  /// `OSC7577_TOKEN` 同值，worker 用它验报告 MAC。WSL/SSH 为 None。
+  pub osc7577_token: Option<String>,
 }
 
 /// 一次会话的数据通路。读端与写端分别被读线程和主循环独占，
@@ -172,10 +175,11 @@ pub(super) fn open(
   target: &super::SessionTarget,
   columns: usize,
   lines: usize,
+  pane: usize,
   asks: &mut dyn ConnectAsks,
 ) -> Result<Transport> {
   match target {
-    super::SessionTarget::Local { shell } => local::open(columns, lines, shell),
+    super::SessionTarget::Local { shell } => local::open(columns, lines, shell, pane),
     super::SessionTarget::Ssh(target) => ssh::open(target, columns, lines, asks),
   }
 }

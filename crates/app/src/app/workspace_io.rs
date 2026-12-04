@@ -39,7 +39,7 @@ impl ZhimaTermApp {
       for (leaf, pane) in leaves.into_iter().zip(panes) {
         let number = restored_number(leaf.leaf_number(), self.created);
         self.created = self.created.max(number);
-        let target = SessionTarget::Local {
+        let mut target = SessionTarget::Local {
           shell: restored_shell(
             leaf,
             self
@@ -52,11 +52,28 @@ impl ZhimaTermApp {
               .and_then(|store| store.local_workdir_or_default()),
           ),
         };
-        let view = self.new_view(number, target, cx);
+        // Agent 会话恢复（ADR-069）：记录按会话编号取回；cwd 以 agent
+        // 上报的为准（shell 自己的 cwd 不会跟着前台子进程变化）。目录已
+        // 不存在时不恢复，也不静默换目录。
+        let remembered_agent = if self.agent_resume_enabled() {
+          super::sessions::agent_record_file_for(&target, number)
+            .and_then(|path| zhimaterm_session::AgentSessionRecord::load_from(&path).ok().flatten())
+            .filter(|record| record.cwd.is_absolute() && record.cwd.is_dir())
+        } else {
+          None
+        };
+        if let (SessionTarget::Local { shell }, Some(record)) = (&mut target, &remembered_agent) {
+          *shell = shell.clone().with_cwd(Some(record.cwd.clone()));
+        }
+        let remembered_cwd = remembered_agent
+          .as_ref()
+          .map(|record| record.cwd.clone())
+          .or_else(|| leaf.leaf_cwd().map(std::path::PathBuf::from));
+        let view = self.new_view(number, target, remembered_agent, cx);
         // worker 上报真实目录之前，先把保存的值记在视图上：恢复过程中
         // 的第一次工作区落盘不能把 cwd 抹成 null（ADR-039）
         view.update(cx, |view, _| {
-          view.set_remembered_cwd(leaf.leaf_cwd().map(std::path::PathBuf::from));
+          view.set_remembered_cwd(remembered_cwd);
         });
         views.insert(pane, view);
       }
@@ -175,6 +192,41 @@ impl ZhimaTermApp {
     Ok(())
   }
 
+  // 清掉没有被任何格引用的 Agent 记录（ADR-069）：关掉的格不再占磁盘。
+  pub(super) fn prune_agent_records(&self, cx: &App) {
+    let Ok(dir) = zhimaterm_base::config_paths::agent_sessions_dir() else {
+      return;
+    };
+    if !self.agent_resume_enabled() {
+      let _ = self.clear_agent_records();
+      return;
+    }
+    let referenced: std::collections::HashSet<usize> = self.views().map(|view| view.read(cx).number()).collect();
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+      return;
+    };
+    for entry in entries.flatten() {
+      let name = entry.file_name();
+      let Some(name) = name.to_str() else {
+        continue;
+      };
+      let Some(number) = zhimaterm_session::agent::record_number_of(name) else {
+        continue;
+      };
+      if !referenced.contains(&number) {
+        let _ = std::fs::remove_file(entry.path());
+      }
+    }
+  }
+
+  /// 清掉 Agent 记录目录里的全部记录（设置关闭「重启后恢复 Agent 会话」时）。
+  pub(super) fn clear_agent_records(&self) -> Result<(), String> {
+    let dir = zhimaterm_base::config_paths::agent_sessions_dir()
+      .map_err(|error| format!("无法定位 Agent 会话记录目录：{error:#}"))?;
+    remove_agent_record_files(&dir).map_err(|error| format!("清理 Agent 会话记录目录失败：{error}"))?;
+    Ok(())
+  }
+
   /// 窗口几何防抖写（500ms）：拖拽/缩放期间只记录代际，停下来后写最后一次。
   pub(super) fn schedule_workspace_save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
     self.bounds_save_generation += 1;
@@ -249,6 +301,45 @@ fn remove_scrollback_files(dir: &std::path::Path) -> std::io::Result<usize> {
   }
 }
 
+/// 删除目录里符合 Agent 记录命名契约的全部文件（含原子写的 `.tmp` 孤儿）。
+/// 命名解析归 `session::agent`；目录里的无关文件不动。
+fn remove_agent_record_files(dir: &std::path::Path) -> std::io::Result<usize> {
+  let entries = match std::fs::read_dir(dir) {
+    Ok(entries) => entries,
+    Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+    Err(error) => return Err(error),
+  };
+  let mut removed = 0;
+  let mut first_error = None;
+  for entry in entries {
+    let entry = match entry {
+      Ok(entry) => entry,
+      Err(error) => {
+        first_error.get_or_insert(error);
+        continue;
+      }
+    };
+    let name = entry.file_name();
+    let Some(name) = name.to_str() else {
+      continue;
+    };
+    if zhimaterm_session::agent::record_number_of(name).is_none() {
+      continue;
+    }
+    match std::fs::remove_file(entry.path()) {
+      Ok(()) => removed += 1,
+      Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+      Err(error) => {
+        first_error.get_or_insert(error);
+      }
+    }
+  }
+  match first_error {
+    Some(error) => Err(error),
+    None => Ok(removed),
+  }
+}
+
 /// 按树序收集保存节点里的叶（与 `SavedNode::to_layout` 的格编号顺序一致）。
 /// 恢复叶的编号分配（ADR-037）：v2 文件直取保存值；v1 文件缺编号（0）时按
 /// 当前计数分配（回滚文件以编号为键，不能重号）。调用方据此把计数推进到 max。
@@ -306,6 +397,27 @@ mod tests {
     );
     assert!(!dir.join("1.log").exists());
     assert!(!dir.join("2.log.tmp").exists(), "半写完的临时孤儿一并清");
+    assert!(dir.join("notes.txt").exists(), "无关文件不动");
+    let _ = std::fs::remove_dir_all(&dir);
+  }
+
+  /// 关闭 Agent 恢复时清目录：只删命名契约内的 `<number>.json[.tmp]`，
+  /// 目录里的无关文件不动（ADR-069 与回滚清理同纪律）。
+  #[test]
+  fn clearing_agent_records_keeps_foreign_files() {
+    let dir = std::env::temp_dir().join(format!("zhimaterm-clear-agents-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("建临时目录");
+    for name in ["1.json", "2.json.tmp", "notes.txt"] {
+      std::fs::write(dir.join(name), "x").expect("预置文件");
+    }
+    assert_eq!(
+      remove_agent_record_files(&dir).expect("清理应成功"),
+      2,
+      "两条记录文件都删"
+    );
+    assert!(!dir.join("1.json").exists());
+    assert!(!dir.join("2.json.tmp").exists(), "半写完的临时孤儿一并清");
     assert!(dir.join("notes.txt").exists(), "无关文件不动");
     let _ = std::fs::remove_dir_all(&dir);
   }

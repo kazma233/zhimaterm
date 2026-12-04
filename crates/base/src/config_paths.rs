@@ -40,6 +40,11 @@ pub fn scrollback_dir() -> Result<PathBuf> {
   Ok(config_dir()?.join("scrollback"))
 }
 
+/// Agent 会话恢复记录目录（ADR-069）：每格一个 `<会话编号>.json`。
+pub fn agent_sessions_dir() -> Result<PathBuf> {
+  Ok(config_dir()?.join("agent-sessions"))
+}
+
 /// 进程诊断日志目录（ADR-068）。与 ADR-066 遗留的会话输出日志 `logs/` 分开，
 /// 避免支持人员把用户审计文件和进程日志混在一起。
 pub fn diagnostics_dir() -> Result<PathBuf> {
@@ -58,6 +63,42 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
   temp.push(".tmp");
   let temp = PathBuf::from(temp);
   std::fs::write(&temp, bytes)?;
+  std::fs::rename(&temp, path)
+}
+
+/// 原子写私有文件：与 [`write_atomic`] 同一替换语义，额外保证 Unix 上
+/// 临时文件从创建起就是 0600（ADR-069 的 Agent 会话记录可能含恢复参数）。
+/// Windows 没有等价的单文件模式位，依赖用户配置目录继承的 ACL。
+pub fn write_private_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+  if let Some(parent) = path.parent() {
+    std::fs::create_dir_all(parent)?;
+  }
+  let mut temp = path.as_os_str().to_os_string();
+  temp.push(".tmp");
+  let temp = PathBuf::from(temp);
+  // 上一轮崩溃可能留下同名临时文件；先清掉，避免 create_new 或旧权限位
+  // 干扰本次写入。
+  match std::fs::remove_file(&temp) {
+    Ok(()) => {}
+    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+    Err(error) => return Err(error),
+  }
+  #[cfg(unix)]
+  {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let mut file = std::fs::OpenOptions::new()
+      .write(true)
+      .create_new(true)
+      .mode(0o600)
+      .open(&temp)?;
+    file.write_all(bytes)?;
+  }
+  #[cfg(not(unix))]
+  {
+    std::fs::write(&temp, bytes)?;
+  }
   std::fs::rename(&temp, path)
 }
 
@@ -105,6 +146,20 @@ mod tests {
     std::fs::create_dir_all(temp_sibling(&path)).expect("占住临时位");
     assert!(write_atomic(&path, b"new").is_err());
     assert_eq!(std::fs::read(&path).unwrap(), b"old", "失败不得破坏旧文件");
+  }
+
+  /// 私有写盘（ADR-069）：Unix 上文件从创建起就是 0600，且同样原子替换。
+  #[test]
+  #[cfg(unix)]
+  fn private_atomic_write_uses_owner_only_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let path = temp_dir("private").join("agent-sessions/1.json");
+    super::write_private_atomic(&path, b"{}").expect("私有写入应成功");
+    assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+    super::write_private_atomic(&path, b"{\"v\":1}").expect("替换写入应成功");
+    assert_eq!(std::fs::read(&path).unwrap(), b"{\"v\":1}");
+    assert!(!temp_sibling(&path).exists());
   }
 
   #[test]

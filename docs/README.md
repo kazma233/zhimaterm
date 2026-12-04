@@ -91,6 +91,7 @@
 - [ADR-066：退役 SSH 会话输出日志（「记录」）](decisions/066-retire-session-output-log.md)：整条「记录」链删除（UI、记录模态、recorder 门面、output_log 文件机制、SessionConfig.pane 与 LoggingStopped）；保留 SFTP 操作历史与本地回滚；既有 logs/ 文件不主动清理。
 - [ADR-067：控制台布局收敛——左栏三段、网格下阻塞提示与 toast 回执](decisions/067-sidebar-segments-and-inline-notices.md)：删除底栏与右侧停靠面板；左侧栏改为会话/运行/SFTP 三段 + 新建入口；SSH 监控与本地探针进运行段，SFTP 进侧栏；阻塞态改为网格下方内联提示块，回执走窗口级 toast。
 - [ADR-068：进程诊断日志与 panic 报告](decisions/068-crash-diagnostics.md)：`<config>/diagnostics/` 下每次运行独立 app 日志与 panic 报告；hook 直接落盘、带 location/backtrace/日志尾部；libghostty-vt 核心日志经 `SysOption::LOG` 进入同一日志；与 ADR-066 退役的会话输出日志分离；原生崩溃仍由 OS 工件覆盖。
+- [ADR-069：Agent 会话恢复与 OSC 7577](decisions/069-agent-session-restore.md)：本地宿主格接入程序自报恢复命令；token/MAC/pid 校验、按会话编号私有落盘、重启后提示确认（默认不自动执行）；仅恢复 Agent CLI 自己的 resume 会话，SSH/WSL/tmux 后置。
 
 ## 背景与调研（`context/`）
 

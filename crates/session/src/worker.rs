@@ -6,10 +6,14 @@
 //!    因此每轮把所有待处理输出一次解析完，再按帧间隔发一帧。
 //! 3. 无轮询空转：命令、输出、补帧定时器三者一起等待，空闲终端零唤醒。
 
+use std::collections::HashMap;
 use std::io::{ErrorKind, Read, Write};
+use std::path::PathBuf;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use super::agent::{self, AgentSessionRecord};
+use super::program_resume::{self, ReportAction, Scanner};
 use super::scrollback;
 use super::transport::{self, Transport};
 use anyhow::{Context, Result};
@@ -291,9 +295,11 @@ pub(super) fn run(
   let SessionConfig {
     size,
     target,
+    pane,
     backend,
     history,
     scrollback,
+    agent_record,
   } = config;
   // 本地格才采工作目录、才有回滚文件（ADR-039）：目标在建立连接后即被
   // 释放，这里先记下类别
@@ -322,7 +328,7 @@ pub(super) fn run(
       control: &control,
       pending_resize: &mut pending_resize,
     };
-    transport::open(&target, startup.columns, startup.lines, &mut asks)?
+    transport::open(&target, startup.columns, startup.lines, pane, &mut asks)?
   };
   // 凭据只用于建立连接：认证一结束就抹掉并释放，不让它在整个会话生命周期里留着
   drop(target);
@@ -346,6 +352,7 @@ pub(super) fn run(
   let mut child_exit = transport.take_exit_signal();
   let mut terminal = new_terminal(backend, (columns, lines, cell_size), history);
   let shell_pid = extras.shell_pid;
+  let mut agent_resume = AgentResumeState::new(extras.osc7577_token, agent_record, shell_pid);
   // 回滚灌入门控（ADR-049）：可信尺寸开工即灌；超时兜底的尺寸只够 PTY
   // 开工，内容留在手里等首个 Resize——否则列数不对（满宽背景行被折行
   // 撕裂），行数随后的修正还会把灌入内容吸回视口。
@@ -409,6 +416,7 @@ pub(super) fn run(
       &mut restore_hold,
       &mut scrollback_state,
       &mut resize_gate,
+      &mut agent_resume,
       &control,
     )?;
     closing |= outcome.closing;
@@ -427,6 +435,7 @@ pub(super) fn run(
         &mut restore_hold,
         &mut scrollback_state,
         &mut resize_gate,
+        &mut agent_resume,
         &control,
       )?;
       closing |= outcome.closing;
@@ -445,6 +454,7 @@ pub(super) fn run(
         &mut restore_hold,
         &mut scrollback_state,
         &mut resize_gate,
+        &mut agent_resume,
         &control,
       )?;
       closing |= outcome.closing;
@@ -461,7 +471,7 @@ pub(super) fn run(
     let drain_deadline = Instant::now() + DRAIN_BUDGET;
     let mut new_output = false;
     if let Some(event) = first_output.take() {
-      let (closed, has_data) = absorb(event, &mut terminal)?;
+      let (closed, has_data) = absorb(event, &mut terminal, &mut agent_resume, &control)?;
       output_closed |= closed;
       dirty |= has_data;
       new_output |= has_data;
@@ -473,7 +483,7 @@ pub(super) fn run(
       let Ok(event) = output_rx.try_recv() else {
         break;
       };
-      let (closed, has_data) = absorb(event, &mut terminal)?;
+      let (closed, has_data) = absorb(event, &mut terminal, &mut agent_resume, &control)?;
       output_closed |= closed;
       dirty |= has_data;
       new_output |= has_data;
@@ -658,6 +668,138 @@ pub(super) fn run(
   )
 }
 
+/// Agent 恢复记录的工人侧状态（ADR-069）：扫描 7577、验 MAC、按 pane 归属
+/// 落盘。记录只由 worker 写，应用负责按编号读取与孤儿清理；应用退出不删，
+/// 用户显式丢弃/程序 clear/设置关闭才删。
+struct AgentResumeState {
+  scanner: Scanner,
+  token: Option<String>,
+  path: Option<PathBuf>,
+  shell_pid: Option<u32>,
+  record: Option<AgentSessionRecord>,
+  /// 同一 pid 的报告时间必须单调；防同一 token 内的旧报告覆盖新命令。
+  last_time: HashMap<u32, u64>,
+}
+
+impl AgentResumeState {
+  fn new(token: Option<String>, path: Option<PathBuf>, shell_pid: Option<u32>) -> Self {
+    Self {
+      scanner: Scanner::new(),
+      token,
+      path,
+      shell_pid,
+      record: None,
+      last_time: HashMap::new(),
+    }
+  }
+
+  /// 过滤一段 PTY 输出：返回可交给 VT 核心的字节，同时处理完整报告。
+  fn filter(&mut self, bytes: &[u8], control: &Sender<ControlEvent>) -> Vec<u8> {
+    if self.token.is_none() {
+      return bytes.to_vec();
+    }
+    let scan = self.scanner.feed(bytes);
+    if scan.reports.is_empty() {
+      return scan.bytes;
+    }
+    let token = self.token.clone().expect("token 已在上方判空");
+    let now = unix_now();
+    for body in scan.reports {
+      match program_resume::verify(&body, &token, now) {
+        Ok(report) => self.apply_report(report, control),
+        Err(error) => log::debug!(target: "zhimaterm_session", "agent.resume_report_ignored reason={error:?}"),
+      }
+    }
+    scan.bytes
+  }
+
+  fn apply_report(&mut self, report: program_resume::VerifiedReport, control: &Sender<ControlEvent>) {
+    if self.last_time.get(&report.pid).is_some_and(|last| report.time < *last) {
+      return;
+    }
+    self.last_time.insert(report.pid, report.time);
+    if !self.owned_pid(report.pid) {
+      log::debug!(target: "zhimaterm_session", "agent.resume_report_ignored pid={} reason=not_descendant", report.pid);
+      return;
+    }
+    match report.action {
+      ReportAction::Clear => {
+        if self.record.as_ref().is_some_and(|record| record.pid == report.pid) {
+          self.clear(control);
+        }
+      }
+      ReportAction::Set { argv, cwd } => {
+        let Some((tool, session_id)) = agent::infer_tool_and_session(&argv) else {
+          log::debug!(target: "zhimaterm_session", "agent.resume_report_ignored reason=unknown_tool");
+          return;
+        };
+        let cwd = cwd
+          .or_else(|| zhimaterm_local::cwd::of_process(report.pid))
+          .or_else(|| self.shell_pid.and_then(zhimaterm_local::cwd::of_process));
+        let Some(cwd) = cwd.filter(|cwd| cwd.is_absolute()) else {
+          log::debug!(target: "zhimaterm_session", "agent.resume_report_ignored reason=no_cwd");
+          return;
+        };
+        let mut record = AgentSessionRecord::new(tool, Some(session_id), cwd, argv, report.time);
+        record.pid = report.pid;
+        if let Some(path) = &self.path
+          && let Err(error) = record.write_to(path)
+        {
+          log::warn!(target: "zhimaterm_session", "agent.record_write_failed error={error:#}");
+          return;
+        }
+        self.record = Some(record.clone());
+        emit_control(control, ControlEvent::AgentSession(Some(record)));
+      }
+    }
+  }
+
+  fn owned_pid(&self, pid: u32) -> bool {
+    self
+      .shell_pid
+      .is_some_and(|shell| zhimaterm_local::probe::is_descendant_of(shell, pid).unwrap_or(false))
+  }
+
+  fn clear(&mut self, control: &Sender<ControlEvent>) {
+    if let Some(path) = &self.path
+      && let Err(error) = agent::remove_at(path)
+    {
+      log::warn!(target: "zhimaterm_session", "agent.record_remove_failed error={error:#}");
+    }
+    self.record = None;
+    emit_control(control, ControlEvent::AgentSession(None));
+  }
+
+  fn discard(&mut self, control: &Sender<ControlEvent>) {
+    self.clear(control);
+  }
+
+  /// 运行中开关记录：关闭时删除本格文件并撤下 UI 状态；打开只换路径，
+  /// 等下一次合法报告再落盘。
+  fn set_path(&mut self, path: Option<PathBuf>, control: &Sender<ControlEvent>) {
+    if path.is_none() {
+      if self.path.take().is_some() {
+        self.clear(control);
+      }
+      return;
+    }
+    // 运行中重新打开记录：当前会话若已有报告，立即补写到新路径。
+    if let (Some(record), Some(path)) = (&self.record, &path)
+      && let Err(error) = record.write_to(path)
+    {
+      log::warn!(target: "zhimaterm_session", "agent.record_write_failed error={error:#}");
+    }
+    self.path = path;
+  }
+}
+
+fn unix_now() -> u64 {
+  SystemTime::now()
+    .duration_since(UNIX_EPOCH)
+    .map(|duration| duration.as_secs())
+    .unwrap_or(0)
+}
+
 /// 输出停下来这么久才写：连续刷屏期间不做无谓重写，命令结束后的提示符一定会触发。
 const SCROLLBACK_IDLE: std::time::Duration = std::time::Duration::from_secs(2);
 /// 工作目录采样间隔：macOS 上要起 lsof，只在有新输出后问，且最多这么频繁。
@@ -763,9 +905,19 @@ impl ScrollbackState {
 }
 
 /// 把一次 reader 事件喂给终端，返回（数据流是否结束，是否有新内容）。
-fn absorb(event: ReaderEvent, terminal: &mut TerminalModel) -> Result<(bool, bool)> {
+/// OSC 7577 在进 VT 核心前被剥掉：报告是旁路信号，不参与网格渲染。
+fn absorb(
+  event: ReaderEvent,
+  terminal: &mut TerminalModel,
+  agent_resume: &mut AgentResumeState,
+  control: &Sender<ControlEvent>,
+) -> Result<(bool, bool)> {
   match event {
     ReaderEvent::Data(bytes) => {
+      let bytes = agent_resume.filter(&bytes, control);
+      if bytes.is_empty() {
+        return Ok((false, false));
+      }
       terminal.advance(&bytes);
       Ok((false, true))
     }
@@ -792,6 +944,7 @@ fn apply_command(
   restore_hold: &mut Option<RestoreHold>,
   scrollback: &mut Option<ScrollbackState>,
   resize_gate: &mut ResizeGate,
+  agent_resume: &mut AgentResumeState,
   control: &Sender<ControlEvent>,
 ) -> Result<CommandOutcome> {
   match command {
@@ -972,6 +1125,36 @@ fn apply_command(
       closing: false,
       dirty: false,
     }),
+    // 恢复 Agent 会话（ADR-069）：只写固定模板，不接受记录里的任意字符串。
+    // 命令走 PTY 输入（Enter 用 CR），保留交互式 shell 的环境与作业控制。
+    SessionCommand::ResumeAgent(record) => {
+      let Some(argv) = record.simple_resume_command() else {
+        log::warn!(target: "zhimaterm_session", "agent.resume_rejected reason=not_normalized");
+        return Ok(CommandOutcome {
+          closing: false,
+          dirty: false,
+        });
+      };
+      write_bytes(writer, format!("{}\r", argv.join(" ")).as_bytes())?;
+      Ok(CommandOutcome {
+        closing: false,
+        dirty: true,
+      })
+    }
+    SessionCommand::DiscardAgent => {
+      agent_resume.discard(control);
+      Ok(CommandOutcome {
+        closing: false,
+        dirty: false,
+      })
+    }
+    SessionCommand::SetAgentRecord(path) => {
+      agent_resume.set_path(path, control);
+      Ok(CommandOutcome {
+        closing: false,
+        dirty: false,
+      })
+    }
     SessionCommand::Close => {
       writer.take();
       Ok(CommandOutcome {
@@ -1736,5 +1919,52 @@ mod tests {
       &mut state
     ));
     assert!(!state.selecting);
+  }
+
+  /// OSC 7577 从 PTY 字节流到私有记录的完整旁路：验 MAC、按 pid 归属、
+  /// 写记录、再按 clear 删除；报告本身不进终端网格。
+  #[test]
+  fn agent_resume_report_is_persisted_and_cleared() {
+    use super::AgentResumeState;
+    use base64::Engine;
+    use sha2::{Digest, Sha256};
+
+    let token = "test-token-0123456789";
+    let dir = std::env::temp_dir().join(format!("zhimaterm-agent-record-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("1.json");
+    let pid = std::process::id();
+    let now = super::unix_now();
+    let cwd = base64::engine::general_purpose::STANDARD.encode(dir.to_string_lossy().as_bytes());
+    let argv = ["pi", "--session", "abc"]
+      .into_iter()
+      .map(|arg| base64::engine::general_purpose::STANDARD.encode(arg.as_bytes()))
+      .collect::<Vec<_>>()
+      .join(",");
+    let body = format!("pid={pid}:time={now}:argv={argv}:cwd={cwd}");
+    let mac = hex::encode(Sha256::digest(format!("{body}:{token}").as_bytes()));
+    let report = format!("\x1b]7577;{body}:mac={mac}\x07");
+
+    let (tx, rx) = bounded(4);
+    let mut state = AgentResumeState::new(Some(token.to_owned()), Some(path.clone()), Some(pid));
+    let visible = state.filter(report.as_bytes(), &tx);
+    assert!(visible.is_empty(), "7577 不能漏进 VT 核心");
+    let record = crate::AgentSessionRecord::load_from(&path)
+      .expect("记录应可读")
+      .expect("记录应存在");
+    assert_eq!(record.tool, "pi");
+    assert_eq!(record.session_id.as_deref(), Some("abc"));
+    assert_eq!(record.pid, pid);
+    assert_eq!(record.simple_resume_command(), Some(vec!["pi", "--session", "abc"]));
+    assert!(matches!(rx.try_recv(), Ok(ControlEvent::AgentSession(Some(_)))));
+
+    let clear_body = format!("pid={pid}:time={now}:clear=1");
+    let clear_mac = hex::encode(Sha256::digest(format!("{clear_body}:{token}").as_bytes()));
+    let clear = format!("\x1b]7577;{clear_body}:mac={clear_mac}\x07");
+    state.filter(clear.as_bytes(), &tx);
+    assert!(!path.exists(), "clear 应删除本格记录");
+    assert!(matches!(rx.try_recv(), Ok(ControlEvent::AgentSession(None))));
+    let _ = std::fs::remove_dir_all(&dir);
   }
 }

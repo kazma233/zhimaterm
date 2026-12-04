@@ -71,6 +71,10 @@ perf-acceptance §5、mobaxterm-gap-and-priorities，现以本文件为唯一入
 - PowerShell 下「cd 后退出」的目录恢复无平台途径（Set-Location 不落进程
   cwd，ADR-039 修订段）；要覆盖它需 shell integration（OSC 7 被动监听或
   prompt 注入），是否立项待定。
+- Agent 会话恢复（ADR-069）：Pi 1.7+ 发一条消息后退出应用 → 重启 →
+  网格下方出现恢复提示 → 点「恢复」回到原会话；点「忽略」后记录删除；
+  带 `-t read` 等自定义限制参数的 Pi 不提供自动恢复；关闭设置后目录清空。
+  三平台各过一遍（Windows 还需确认 `OSC7577_TOKEN` 经 ConPTY 继承）。
 
 ## 平台验证
 

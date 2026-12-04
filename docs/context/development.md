@@ -205,6 +205,8 @@ history.rs                 任务/操作的数据模型与全屏模态（ADR-044
 ```
 lib.rs                     会话协议：命令/事件、目标（本地/SSH）、句柄
 worker.rs                  会话 worker：与后端无关的循环、终端模型与回收
+agent.rs                   Agent 会话恢复记录（ADR-069）：私有文件、命名契约、恢复模板白名单
+program_resume.rs          OSC 7577 扫描与校验：分片扫描、MAC/时间/pid/argv/cwd 校验（ADR-069）
 reconnect.rs               重连计划（ADR-013 修订）的纯状态机
 scrollback.rs              本地格回滚持久化：版本化 JSONL 与旧格式回退、文件命名契约（ADR-039/040）
 sftp.rs                    SFTP 契约：SftpHandle 命令句柄、任务事件流、远端条目模型
@@ -254,7 +256,7 @@ views/terminal_view.rs     单会话视图：会话句柄、画面帧、输入�
 views/panes.rs             标签内分屏（ADR-014）：二分嵌套布局树、比例与分割条、格区域渲染
 views/sftp_panel.rs        SFTP 段内容：目录浏览、操作与确认弹窗、进行中任务区与历史入口（ADR-005/067）
 views/run_panel.rs         左栏运行段：SSH 指标竖向排列、迷你曲线、转发摘要（ADR-067）
-views/session_notice.rs    网格下方阻塞提示块：连接/密码/信任/结束/自动重连（ADR-067）
+views/session_notice.rs    网格下方阻塞提示块：连接/密码/信任/结束/自动重连/Agent 恢复（ADR-067/069）
 views/wsl_page.rs          WSL 管理页与模态（ADR-056，仅 Windows）：分发版列表、行操作、
                            新增/分发版设置子模态、wsl.exe 编排；页面实体自持状态，
                            外壳只注入「开会话」回调
@@ -264,7 +266,7 @@ views/shell.rs             外壳框架部件：侧栏容器、会话行/列表�
 app/                       应用外壳（ADR-007 修订八按变更轴拆目录）：
   mod.rs                   状态结构、构造、Tab/拖拽类型、浮层薄转发与共享小工具
   sessions.rs              会话/标签/格的创建、分割、激活、关闭、回收与拖拽排序
-  workspace_io.rs          工作区快照、恢复、防抖落盘与孤儿回滚文件清理
+  workspace_io.rs          工作区快照、恢复、防抖落盘与孤儿回滚/Agent 记录清理
   modals.rs                连接/设置/转发/快捷键/重命名/口令对话框与动作回调装配
   keys.rs                  裸键分发与侧栏菜单的捕获阶段按键
   render.rs                Render 实现、侧栏行/入口、格区域与锚定浮层渲染装配

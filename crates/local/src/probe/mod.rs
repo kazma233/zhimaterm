@@ -308,6 +308,14 @@ impl Drop for ProbeHandle {
   }
 }
 
+/// `pid` 是否是 `root_pid` 的可达后代（含根自身）。用于 OSC 7577 报告的
+/// pid 归属校验（ADR-069）：token 能证明报告来自本 PTY 的某个进程，后代
+/// 关系再把它限制在本会话的进程树内。进程表取不到时按"无法确认"报错。
+pub fn is_descendant_of(root_pid: u32, pid: u32) -> Result<bool> {
+  let processes = platform::processes()?;
+  Ok(build_tree(processes, root_pid).is_some_and(|root| root.find(pid).is_some()))
+}
+
 /// 一次采样的装配：平台层交「全量进程表 + 全系统 LISTEN 表」，树构建、按树内
 /// 进程过滤与端口合并在这一处完成——三平台的端口归属口径单点维护（ADR-028）。
 fn collect_sample(root_pid: u32) -> Result<ProbeSample> {

@@ -154,6 +154,58 @@ pub fn ended(
   notice.child(buttons)
 }
 
+/// 重启后恢复 Agent 会话（ADR-069）：只给鼠标动作，不挂 Enter/Esc——
+/// 恢复会执行外部程序，必须由用户明确点一次；不自动执行。
+pub fn agent_resume(
+  tokens: &UiTokens,
+  record: &zhimaterm_session::AgentSessionRecord,
+  can_resume: bool,
+  on_resume: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+  on_dismiss: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> gpui::Div {
+  let id = record.session_id.as_deref().unwrap_or("未知会话");
+  let mut notice = block(tokens, Tone::Normal)
+    .child(title(tokens, "恢复上次的 Agent 会话"))
+    .child(body(
+      tokens,
+      &format!("{} · {} · {id}", record.tool_label(), record.cwd.display()),
+    ));
+  if can_resume {
+    notice = notice.child(body(tokens, "确认后会在这个 shell 里执行恢复命令；不会自动运行。"));
+    notice = notice.child(
+      actions_row()
+        .child(panel::primary_button(
+          tokens,
+          "agent-session-resume",
+          "恢复",
+          None,
+          on_resume,
+        ))
+        .child(panel::secondary_button(
+          tokens,
+          "agent-session-dismiss",
+          "忽略",
+          None,
+          on_dismiss,
+        )),
+    );
+  } else {
+    notice = notice
+      .child(body(
+        tokens,
+        "该会话带自定义启动参数，暂不支持自动恢复；请手动重新打开。",
+      ))
+      .child(actions_row().child(panel::secondary_button(
+        tokens,
+        "agent-session-dismiss",
+        "忽略",
+        None,
+        on_dismiss,
+      )));
+  }
+  notice
+}
+
 /// 终端不可写入：会话还在但输入通道已失效，只给关闭动作（Enter 没有接手处，
 /// 不挂键位标记）。
 pub fn write_error(tokens: &UiTokens, status: &str, close: WindowAction) -> gpui::Div {

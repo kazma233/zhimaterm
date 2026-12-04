@@ -280,6 +280,9 @@ impl ZhimaTermApp {
       restore_scrollback: store
         .map(|store| store.restore_scrollback_or_default())
         .unwrap_or(false),
+      restore_agent_sessions: store
+        .map(|store| store.restore_agent_sessions_or_default())
+        .unwrap_or(true),
     };
     // 候选只在打开时取一次：系统字体列表与注册表不会在表单打开期间变化
     let lists = CandidateLists {
@@ -455,11 +458,19 @@ impl ZhimaTermApp {
     // 空目录。开启没有销毁性，也同样放在落盘之后，失败时行为维持原样。
     for view in self.views() {
       view.update(cx, |view, _| view.set_scrollback_enabled(edited.restore_scrollback));
+      view.update(cx, |view, _| {
+        view.set_agent_resume_enabled(edited.restore_agent_sessions)
+      });
     }
     // 已结束会话留下的记录由目录清理收口；worker 删自己的文件与这里并发
     // 删除同一命名空间是安全的（删不到按成功处理）
     if !edited.restore_scrollback
       && let Err(message) = self.clear_scrollback_files()
+    {
+      return self.fail_settings(format!("已应用，但{message}"), cx);
+    }
+    if !edited.restore_agent_sessions
+      && let Err(message) = self.clear_agent_records()
     {
       return self.fail_settings(format!("已应用，但{message}"), cx);
     }

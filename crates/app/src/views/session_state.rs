@@ -308,7 +308,9 @@ pub(super) fn reduce(
     | ControlEvent::MonitorReady(..)
     | ControlEvent::ProbeReady(..)
     | ControlEvent::ForegroundProbeReady(..)
-    | ControlEvent::ForwardReady(..) => Vec::new(),
+    | ControlEvent::ForwardReady(..)
+    // Agent 记录由视图直接接管（ADR-069），不进重连/结束归约。
+    | ControlEvent::AgentSession(..) => Vec::new(),
   }
 }
 

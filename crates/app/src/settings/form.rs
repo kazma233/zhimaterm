@@ -171,6 +171,8 @@ pub struct SettingsForm {
   workdir: Entity<TextInput>,
   /// 关闭后恢复会话内容（ADR-039）：新开的本地格是否读写回滚文件。
   restore_scrollback: bool,
+  /// 重启后提示恢复 Agent 会话（ADR-069）：记录前台 agent 的恢复命令。
+  restore_agent_sessions: bool,
   /// macOS 上 ⌥ 键当 Alt（ADR-033）。默认关：保持系统原生特殊字符输入。
   option_as_alt: bool,
   /// 可选的等宽字体：打开表单时取一次（系统字体列表不会在运行中变化）
@@ -268,6 +270,7 @@ impl SettingsForm {
       custom_editor,
       workdir,
       restore_scrollback: current.restore_scrollback,
+      restore_agent_sessions: current.restore_agent_sessions,
       option_as_alt: current.option_as_alt,
       candidates,
       ui_candidates,
@@ -336,6 +339,7 @@ impl SettingsForm {
       terminal_backend: self.terminal_backend,
       text_editor,
       restore_scrollback: self.restore_scrollback,
+      restore_agent_sessions: self.restore_agent_sessions,
     })
   }
 
@@ -360,6 +364,12 @@ impl SettingsForm {
   /// 切换「关闭后恢复会话内容」（ADR-039）；生效仍由「应用」触发。
   pub fn toggle_restore_scrollback(&mut self, cx: &mut Context<Self>) {
     self.restore_scrollback = !self.restore_scrollback;
+    cx.notify();
+  }
+
+  /// 切换「重启后恢复 Agent 会话」（ADR-069）；生效仍由「应用」触发。
+  pub fn toggle_restore_agent_sessions(&mut self, cx: &mut Context<Self>) {
+    self.restore_agent_sessions = !self.restore_agent_sessions;
     cx.notify();
   }
 
@@ -572,6 +582,7 @@ impl SettingsForm {
     self.custom_editor.update(cx, |input, cx| input.set_text("", cx));
     self.workdir.update(cx, |input, cx| input.set_text("", cx));
     self.restore_scrollback = false;
+    self.restore_agent_sessions = true;
     self.option_as_alt = false;
     self.ligatures = true;
     self.features.update(cx, |input, cx| input.set_text("", cx));
@@ -1023,6 +1034,19 @@ impl ModalView for SettingsModal {
       .child(section_header(tokens, "会话记录", Some("关掉即停止记录并清空目录")))
       .child(checkbox_row(
         tokens,
+        "toggle-restore-agent-sessions",
+        "重启后提示恢复 Agent 会话",
+        "开：记录本地格前台 Agent 的会话 id 与恢复命令，重启后在网格下方提示恢复；不会自动执行。关：停止记录并清空目录。SSH/WSL 不记录",
+        form.restore_agent_sessions,
+        {
+          let form = self.form.clone();
+          move |_, _, cx| {
+            form.update(cx, |form, cx| form.toggle_restore_agent_sessions(cx));
+          }
+        },
+      ))
+      .child(checkbox_row(
+        tokens,
         "toggle-restore-scrollback",
         "关闭后恢复会话内容",
         "开：重开应用时本地会话续接上次回滚（带「上次会话结束于」分界行）；关：立即停止记录并清空目录，新会话也不恢复。SSH 会话不记录",
@@ -1403,6 +1427,7 @@ mod tests {
       text_editor: Some("vscode".to_owned()),
       // 取与默认（关）不同的值，往返才有区分度
       restore_scrollback: true,
+      restore_agent_sessions: true,
     }
   }
 
@@ -1751,6 +1776,10 @@ mod tests {
 
     // 连字开关与特性输入框在场（ADR-059）；会话记录开关与目录按钮在场（ADR-039）
     assert!(cx.debug_bounds("toggle-ligatures").is_some(), "连字开关要渲染出来");
+    assert!(
+      cx.debug_bounds("toggle-restore-agent-sessions").is_some(),
+      "重启后恢复 Agent 会话的开关要渲染出来"
+    );
     assert!(
       cx.debug_bounds("toggle-restore-scrollback").is_some(),
       "关闭后恢复会话内容的开关要渲染出来"

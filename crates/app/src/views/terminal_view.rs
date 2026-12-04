@@ -265,6 +265,11 @@ pub struct TerminalView {
   /// 回滚持久化文件（ADR-039）：本地格恒有路径，开关态另记——关掉记录后
   /// 重新打开按同一文件续写；SSH 格为 None
   scrollback: Option<std::path::PathBuf>,
+  /// Agent 恢复记录文件（ADR-069）：本地宿主格恒有路径，开关态另记；
+  /// SSH/WSL 为 None。
+  agent_record: Option<std::path::PathBuf>,
+  /// 重启后待用户确认的恢复记录；确认或忽略后撤下。
+  agent_offer: Option<zhimaterm_session::AgentSessionRecord>,
 }
 
 /// 会话固有的、由设置决定的参数：随格构造定型，重连沿用同一份。
@@ -277,6 +282,9 @@ pub struct SessionParams {
   /// 建格时的取值；运行中变更经 [`TerminalView::set_scrollback_enabled`]
   /// 推给 worker，不经过这里。
   pub scrollback_enabled: bool,
+  /// Agent 记录开关的初始值（ADR-069）；运行中变更经
+  /// [`TerminalView::set_agent_resume_enabled`] 推给 worker。
+  pub agent_resume_enabled: bool,
 }
 
 impl TerminalView {
@@ -291,6 +299,8 @@ impl TerminalView {
     target: SessionTarget,
     params: SessionParams,
     scrollback: Option<std::path::PathBuf>,
+    agent_record: Option<std::path::PathBuf>,
+    remembered_agent: Option<zhimaterm_session::AgentSessionRecord>,
     hooks: SessionHooks,
   ) -> Self {
     // 来源在会话建立前就确定，标题栏据此标明这是本地还是远端会话；
@@ -330,11 +340,14 @@ impl TerminalView {
       // 真实行列首帧 layout 才知道：worker 等首个 Resize 再开工（ADR-046）
       size: StartupSize::AwaitLayout { fallback: (96, 30) },
       target,
+      pane: number,
       backend: params.backend,
       history: params.runtime.scrolling_history,
       // 关掉「关闭后恢复会话内容」时路径照存（view 的 scrollback 字段留着
       // 给运行中重新打开用），但 worker 不读不写：None 同时是恢复与落盘开关
       scrollback: params.scrollback_enabled.then(|| scrollback.clone()).flatten(),
+      // Agent 记录同构（ADR-069）：路径恒存，开关关闭时 worker 不写。
+      agent_record: params.agent_resume_enabled.then(|| agent_record.clone()).flatten(),
     });
     // 主题经命令下发而不是构造参数：模型默认以 Default 方案起跑，
     // 首帧之前命令必然已处理，用户看到的永远是当前主题
@@ -363,6 +376,8 @@ impl TerminalView {
       backend_badge_until: None,
       backend_badge_done: false,
       scrollback,
+      agent_record,
+      agent_offer: remembered_agent,
       last_size: Rc::new(Cell::new(grid::GridGeometry::default())),
       offsets_cache: Rc::new(RefCell::new(grid::OffsetsCache::default())),
       image_textures: Rc::new(RefCell::new(grid::ImageTextures::default())),
@@ -804,10 +819,13 @@ impl TerminalView {
       // 真实行列首帧 layout 才知道：worker 等首个 Resize 再开工（ADR-046）
       size: StartupSize::AwaitLayout { fallback: (96, 30) },
       target: SessionTarget::Ssh(target),
+      pane: self.number,
       // 重连沿用本格原后端，不读当前设置：同一格换终端内核不可行
       backend: self.backend,
       history: self.runtime.scrolling_history,
       scrollback: self.scrollback.clone(),
+      // 只有 SSH 会话会重连；Agent 记录属于本地宿主格。
+      agent_record: None,
     });
     session.set_theme(Arc::new(zhimaterm_base::theme::current(cx).scheme));
     self.session = session;
@@ -870,6 +888,42 @@ impl TerminalView {
     if let Some(path) = &self.scrollback {
       self.session.set_scrollback(enabled.then(|| path.clone()));
     }
+  }
+
+  /// 运行中开关 Agent 记录（ADR-069）：路径照存，关闭时 worker 停写并删
+  /// 本格文件；重新打开后等下一次合法报告再落盘。
+  pub fn set_agent_resume_enabled(&self, enabled: bool) {
+    if let Some(path) = &self.agent_record {
+      self.session.set_agent_record(enabled.then(|| path.clone()));
+    }
+  }
+
+  /// 用户点「恢复」：只把记录交给 worker，由 worker 折算固定模板命令并写入
+  /// 交互式 shell；视图不拼命令、不直接碰 PTY。
+  fn resume_agent(&mut self, cx: &mut Context<Self>) {
+    let Some(record) = self.agent_offer.take() else {
+      return;
+    };
+    match self.session.resume_agent(record.clone()) {
+      Ok(()) => {
+        zhimaterm_base::ui::toast::info(cx, "正在恢复 Agent 会话…".to_owned());
+      }
+      Err(error) => {
+        self.agent_offer = Some(record);
+        zhimaterm_base::ui::toast::error(cx, format!("无法恢复 Agent 会话：{error}"));
+      }
+    }
+    cx.notify();
+  }
+
+  /// 用户点「忽略」：撤下提示并删除记录，避免下次重启再问。
+  fn dismiss_agent_offer(&mut self, cx: &mut Context<Self>) {
+    if let Err(error) = self.session.discard_agent_record() {
+      zhimaterm_base::ui::toast::error(cx, format!("无法删除 Agent 会话记录：{error}"));
+      return;
+    }
+    self.agent_offer = None;
+    cx.notify();
   }
 
   /// 设置里的编辑器档位（ADR-055）：应用层在会话建立与设置应用时推送，
@@ -1009,6 +1063,13 @@ impl TerminalView {
         ControlEvent::ForegroundProbeReady(probe) => {
           // 只存句柄不渲染：关闭确认在用户点击那一刻才查询它
           self.foreground_probe = Some(probe);
+        }
+        ControlEvent::AgentSession(record) => {
+          // 运行中的新报告会撤下重启时的旧提示；None = 程序 clear/用户丢弃。
+          self.agent_offer = None;
+          if record.is_some() {
+            cx.notify();
+          }
         }
         ControlEvent::ForwardReady(events) => {
           // 转发状态流独立于帧与控制通道：自己起消费循环，事件到达即重画。
@@ -2239,6 +2300,28 @@ impl TerminalView {
       if !data.status.is_empty() {
         return Some(
           crate::views::session_notice::write_error(tokens, &data.status, actions().close).into_any_element(),
+        );
+      }
+      // 重启恢复提示（ADR-069）：首帧已到（shell 已在提示符附近）才显示；
+      // 只给鼠标动作，用户确认前不执行任何恢复命令。
+      if let Some(record) = self.agent_offer.clone() {
+        let can_resume = record.simple_resume_command().is_some();
+        let view = cx.entity();
+        let resume_view = view.clone();
+        let dismiss_view = view;
+        return Some(
+          crate::views::session_notice::agent_resume(
+            tokens,
+            &record,
+            can_resume,
+            move |_, _, cx| {
+              resume_view.update(cx, |view, cx| view.resume_agent(cx));
+            },
+            move |_, _, cx| {
+              dismiss_view.update(cx, |view, cx| view.dismiss_agent_offer(cx));
+            },
+          )
+          .into_any_element(),
         );
       }
       return None;

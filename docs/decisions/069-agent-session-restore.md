@@ -1,0 +1,99 @@
+# ADR-069：Agent 会话恢复与 OSC 7577
+
+状态：已接受（2026-12-04）。扩展 ADR-037/039 的本地格重启恢复：布局与
+回滚之外，再恢复**前台 Agent 的会话**，但仍是新 shell + Agent 自己的
+resume 语义，不做进程常驻。
+
+## 背景
+
+编码 Agent（Pi、Claude Code、Codex、Grok、OpenCode 等）都把会话保存在
+自己的目录里，并提供 `--resume` / `--session` 一类恢复入口。终端重启后
+用户要自己记 session id、目录和启动参数，体验断档。
+
+两条约束决定了方案：
+
+- 不能常驻 PTY（ADR-037 的边界），也不能解析整个 Agent transcript（格式
+  是各家内部实现，随版本变化）。
+- 恢复等于执行外部命令，requirements §7 明确「重启后不自动执行 Shell
+  命令」，所以默认必须由用户确认。
+
+2026-11-27 Pi 1.7.0 原生接入 **OSC 7577 Program Resume Protocol**：程序在
+`OSC7577_TOKEN` 存在时，自己上报恢复 argv、cwd、pid 与 MAC。这是目前唯一
+稳定、带鉴权、跨 Agent 的契约；其余工具还没有原生支持，先用会话文件/
+hooks 作为过渡通道（hooks 的显式安装与卸载见后续 ADR 修订/实现）。
+
+## 决策
+
+### 1. 通用通道：OSC 7577
+
+- 每个本地宿主 PTY 生成一条新的 CSPRNG token（43 字符 URL-safe base64），
+  只写进 PTY 首个进程环境的 `OSC7577_TOKEN`；WSL/SSH 不设置，避免跨边界
+  伪造恢复命令。
+- 扫描器在 worker 的 `absorb()` 里、VT 核心之前增量解析并**剥掉** 7577
+  序列；必须支持任意 read 分片、BEL/ST 两种结尾、2048 字节上限。两个 VT
+  后端因此行为一致，不需要改 alacritty/ghostty 适配层。
+- 先验 MAC（SHA-256(body + ":" + token)），再验时间窗（±60 秒）、pid 是
+  shell 后代、argv/cwd 格式与长度；MAC 失败不触碰旧记录，MAC 通过但字段
+  非法不建立记录。
+- 同一 pid 的报告时间必须单调，防旧报告覆盖新会话。
+
+### 2. 记录：按会话编号私有落盘
+
+- 路径 `<config>/agent-sessions/<number>.json`，与会话编号（ADR-039，永
+  不复用）绑定；`workspace.json` schema 不变，恢复时按叶的 `number` 取。
+- 字段：`version`、`tool`、`session_id`、`cwd`、`resume_argv`、
+  `captured_at`、`pid`（运行期 clear 归属）。
+- Unix 0600 原子写；Windows 依赖用户配置目录 ACL。记录可能包含启动参数，
+  不写进日志、不打印 token。
+- 生命周期：接受报告/切换会话立即覆盖；程序 `clear`、用户「忽略」、设置
+  关闭时删除；应用退出不删；关格留下的孤儿由启动清理收走。
+
+### 3. 恢复：提示后执行，不自动
+
+- 恢复布局时若记录存在且 cwd 仍存在：shell 从记录 cwd 启动，网格下方
+  内联提示「恢复上次的 Agent 会话 · 工具 · cwd · id」。
+- 用户点「恢复」后，视图只把记录交给 worker；worker 用白名单折算固定模板
+  （M1：Pi `pi --session <id>`），写成 PTY 输入。M1 不执行带额外限制参数的
+  原始 argv——那会丢失工具限制、放大权限；带自定义参数的记录只展示原因，
+  不提供自动恢复。
+- 用户点「忽略」删除记录；不恢复时不自动换目录、不静默启动别的会话。
+- 设置「重启后提示恢复 Agent 会话」默认开：只记录元数据，恢复仍要确认；
+  关掉时停止记录并清空目录。
+
+### 4. 过渡通道（后续）
+
+Claude Code/Codex/Grok/OpenCode 目前可用的 session id 来源不同（hooks
+`session_id`、`session_index`/rollout、`GROK_SESSION_ID`、OpenCode plugin
+或 SQLite）。这些只作为**零配置兜底**；精确 hooks 必须由用户在设置页
+显式点击安装，应用不得主动写配置、自动更新或静默改装，且必须支持卸载与
+冲突检测。具体安装契约另行实现。
+
+### 5. 边界
+
+- 仅本地宿主格。SSH 的会话在远端，WSL 的进程与环境在子系统，tmux/screen
+  可能过滤未知 OSC 且会复用宿主环境变量；都不在 M1 范围。
+- 不恢复旧进程、不恢复 transcript、不恢复 Agent 内部工具状态；只恢复
+  Agent CLI 自己支持的会话。
+- 不把 `--continue`/`--last` 当恢复命令：多格同 cwd 会串会话。
+
+## 后果
+
+- Pi 1.7+ 开箱即用：重启后点一次「恢复」回到原会话；不点则保持普通 shell。
+- 其他 Agent 在接入 7577 前需要后续适配器；在此之前只能靠会话文件或
+  用户显式安装 hooks，且可能降级为「不恢复」。
+- 记录文件是明文（0600）：只含 session id、cwd 与启动参数，不含对话正文；
+  关闭开关即清空。
+- 关掉/崩溃时最后一条记录可能保留，下次启动会再次提示；用户忽略后删除。
+
+## 验证
+
+- `cargo test -p zhimaterm-session program_resume`：规范测试向量（Neovim/
+  lazygit）、错误 MAC、过期时间、非法 cwd/argv、分片、BEL/ST、超长丢弃。
+- `cargo test -p zhimaterm-session agent`：记录命名、模板白名单、私有文件
+  读写与旧字段兼容。
+- `cargo test -p zhimaterm-app workspace`：按编号取记录、孤儿清理、设置关闭
+  清空；恢复时优先记录 cwd。
+- 手工：Pi 1.7 问答后退出应用 → 重启 → 提示 → 恢复 → 原会话继续；Pi
+  正常退出后记录消失；带 `-t` 限制的 Pi 不提供自动恢复。
+- 三平台收尾：`cargo fmt` + `cargo clippy --workspace --all-targets` +
+  `cargo test --workspace`。

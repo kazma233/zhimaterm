@@ -289,6 +289,7 @@ impl ZhimaTermApp {
     // 工作区读成功才清理孤儿回滚文件：读失败时删文件等于把用户历史清空
     if workspace.is_some() {
       app.prune_scrollback_files(cx);
+      app.prune_agent_records(cx);
     }
     // 窗口几何变化（拖拽/缩放/最大化）防抖写；退出时再兜底写一次。
     // 回调里同步缓存几何，退出路径拿不到窗口也能保存。
@@ -340,6 +341,16 @@ impl ZhimaTermApp {
       .settings()
       .map(|store| store.restore_scrollback_or_default())
       .unwrap_or(false)
+  }
+
+  /// 生效的「重启后提示恢复 Agent 会话」开关（ADR-069）：设置未配置/冻结
+  /// 时按默认开。新会话的记录路径、启动清理与运行中跟随共用这一投影。
+  pub(super) fn agent_resume_enabled(&self) -> bool {
+    self
+      .settings
+      .settings()
+      .map(|store| store.restore_agent_sessions_or_default())
+      .unwrap_or(true)
   }
 
   // 收起全部锚定浮层（主题下拉 + 侧栏右键菜单）：锚定物种间的互斥收起

@@ -7982,11 +7982,16 @@ name = "zhimaterm-session"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "chrono",
+ "getrandom 0.3.4",
+ "hex",
  "libc",
  "libssh2-sys",
  "log",
+ "serde",
  "serde_json",
+ "sha2",
  "smol",
  "socket2",
  "ssh2",
