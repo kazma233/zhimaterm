@@ -173,6 +173,8 @@ pub struct SettingsForm {
   restore_scrollback: bool,
   /// 重启后提示恢复 Agent 会话（ADR-069）：记录前台 agent 的恢复命令。
   restore_agent_sessions: bool,
+  /// PowerShell cwd 集成（ADR-070）：新开的 PowerShell 会话注入 OSC 7。
+  powershell_cwd_integration: bool,
   /// macOS 上 ⌥ 键当 Alt（ADR-033）。默认关：保持系统原生特殊字符输入。
   option_as_alt: bool,
   /// 可选的等宽字体：打开表单时取一次（系统字体列表不会在运行中变化）
@@ -271,6 +273,7 @@ impl SettingsForm {
       workdir,
       restore_scrollback: current.restore_scrollback,
       restore_agent_sessions: current.restore_agent_sessions,
+      powershell_cwd_integration: current.powershell_cwd_integration,
       option_as_alt: current.option_as_alt,
       candidates,
       ui_candidates,
@@ -340,6 +343,7 @@ impl SettingsForm {
       text_editor,
       restore_scrollback: self.restore_scrollback,
       restore_agent_sessions: self.restore_agent_sessions,
+      powershell_cwd_integration: self.powershell_cwd_integration,
     })
   }
 
@@ -370,6 +374,14 @@ impl SettingsForm {
   /// 切换「重启后恢复 Agent 会话」（ADR-069）；生效仍由「应用」触发。
   pub fn toggle_restore_agent_sessions(&mut self, cx: &mut Context<Self>) {
     self.restore_agent_sessions = !self.restore_agent_sessions;
+    cx.notify();
+  }
+
+  /// 切换 PowerShell cwd 集成（ADR-070）；只影响新会话，生效仍由「应用」
+  /// 触发。仅 Windows 渲染入口，其他平台没有可观察行为。
+  #[cfg(windows)]
+  pub fn toggle_powershell_cwd_integration(&mut self, cx: &mut Context<Self>) {
+    self.powershell_cwd_integration = !self.powershell_cwd_integration;
     cx.notify();
   }
 
@@ -583,6 +595,7 @@ impl SettingsForm {
     self.workdir.update(cx, |input, cx| input.set_text("", cx));
     self.restore_scrollback = false;
     self.restore_agent_sessions = true;
+    self.powershell_cwd_integration = true;
     self.option_as_alt = false;
     self.ligatures = true;
     self.features.update(cx, |input, cx| input.set_text("", cx));
@@ -1026,6 +1039,22 @@ impl ModalView for SettingsModal {
       "默认工作目录（留空 = home；新会话优先沿用当前会话目录）",
       form.workdir.clone(),
     ));
+    #[cfg(windows)]
+    {
+      content = content.child(checkbox_row(
+        tokens,
+        "toggle-powershell-cwd-integration",
+        "PowerShell 工作目录同步",
+        "开：新开的 PowerShell 会话包装提示符、用 OSC 7 上报 cd 后的目录，重启可恢复；不改 $PROFILE；只影响新会话",
+        form.powershell_cwd_integration,
+        {
+          let form = self.form.clone();
+          move |_, _, cx| {
+            form.update(cx, |form, cx| form.toggle_powershell_cwd_integration(cx));
+          }
+        },
+      ));
+    }
     // 会话记录（ADR-039）：关掉即停记录并清空目录——运行中的本地会话立即
     // 停写，新会话也不恢复。目录行常显，用来查看与清理记录；目录不存在时
     // 由点击路径的动作建好再开。
@@ -1428,6 +1457,7 @@ mod tests {
       // 取与默认（关）不同的值，往返才有区分度
       restore_scrollback: true,
       restore_agent_sessions: true,
+      powershell_cwd_integration: false,
     }
   }
 
@@ -1535,6 +1565,10 @@ mod tests {
       assert_eq!(edited.local_workdir, None);
       assert!(!edited.option_as_alt);
       assert!(!edited.restore_scrollback, "恢复默认 = 关闭会话内容恢复");
+      assert!(
+        edited.powershell_cwd_integration,
+        "恢复默认 = 开启 PowerShell cwd 集成（ADR-070）"
+      );
       // 连字回到默认开、特性清空（ADR-059）
       assert!(edited.font_ligatures);
       assert_eq!(edited.font_features, "");
@@ -1779,6 +1813,11 @@ mod tests {
     assert!(
       cx.debug_bounds("toggle-restore-agent-sessions").is_some(),
       "重启后恢复 Agent 会话的开关要渲染出来"
+    );
+    #[cfg(windows)]
+    assert!(
+      cx.debug_bounds("toggle-powershell-cwd-integration").is_some(),
+      "PowerShell cwd 集成开关要渲染出来"
     );
     assert!(
       cx.debug_bounds("toggle-restore-scrollback").is_some(),

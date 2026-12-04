@@ -283,6 +283,9 @@ impl ZhimaTermApp {
       restore_agent_sessions: store
         .map(|store| store.restore_agent_sessions_or_default())
         .unwrap_or(true),
+      powershell_cwd_integration: store
+        .map(|store| store.powershell_cwd_integration_or_default())
+        .unwrap_or(true),
     };
     // 候选只在打开时取一次：系统字体列表与注册表不会在表单打开期间变化
     let lists = CandidateLists {

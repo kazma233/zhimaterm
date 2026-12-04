@@ -399,3 +399,14 @@ degenerate 配置），跳板密码询问会被目标条目的凭据自动应答
   参数，暂不支持自动恢复」，不提供「恢复」按钮，避免丢限制参数。
 - SSH、WSL、tmux 内的 Pi 不出现恢复提示（v1 边界）。
 - 多格同 cwd 各自恢复自己的会话；记录文件在 Unix 上权限为 0600。
+
+## PowerShell cwd 同步（2026-12-04，ADR-070，待人工验收）
+
+- Windows 设置 → 新会话 → 「PowerShell 工作目录同步」默认开；关闭时行为
+  与旧版完全一致（PowerShell `cd` 后退出仍恢复到启动目录）。
+- 开启后**新开**一个 PowerShell 本地格，`cd D:\some\dir`（含空格路径也试
+  一次），退出应用 → 重启：该格落在 `D:\some\dir`；用户 `$PROFILE` 未被
+  修改，原 prompt 外观保留。
+- 在 PowerShell 里 `cd Registry::HKEY_CURRENT_USER` 后退出：不应把注册表
+  路径写进工作区；恢复仍落在最后一个文件系统目录。
+- 关闭设置后已开会话不受影响，新会话回到 PEB 行为。

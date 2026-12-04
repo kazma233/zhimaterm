@@ -33,6 +33,7 @@ pub fn spawn(columns: usize, lines: usize) -> (Session, SessionEvents) {
     scrollback: None,
     pane: 0,
     agent_record: None,
+    cwd_integration: false,
   })
 }
 
@@ -103,6 +104,7 @@ pub fn ssh_session_with(setup: &SshSetup, auth: SshAuth, columns: usize, lines: 
     scrollback: None,
     pane: 0,
     agent_record: None,
+    cwd_integration: false,
   })
 }
 

@@ -68,9 +68,9 @@ perf-acceptance §5、mobaxterm-gap-and-priorities，现以本文件为唯一入
   `chafa`/`timg` 实机口径；分层 z 序、裁剪矩形、分块大图、删除命令的
   画面级效果（模型层已并入契约测试）；应用内 WSL 会话确认只有文本；
   macOS/Linux 实机。
-- PowerShell 下「cd 后退出」的目录恢复无平台途径（Set-Location 不落进程
-  cwd，ADR-039 修订段）；要覆盖它需 shell integration（OSC 7 被动监听或
-  prompt 注入），是否立项待定。
+- PowerShell 下「cd 后退出」的目录恢复：ADR-070 已提供默认开启的会话级
+  OSC 7 prompt 包装（不改 `$PROFILE`）；待 Windows 实机用 PowerShell 5.1/7
+  验收开启/关闭两种状态。
 - Agent 会话恢复（ADR-069）：Pi 1.7+ 发一条消息后退出应用 → 重启 →
   网格下方出现恢复提示 → 点「恢复」回到原会话；点「忽略」后记录删除；
   带 `-t read` 等自定义限制参数的 Pi 不提供自动恢复；关闭设置后目录清空。

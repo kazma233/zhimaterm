@@ -285,6 +285,8 @@ pub struct SessionParams {
   /// Agent 记录开关的初始值（ADR-069）；运行中变更经
   /// [`TerminalView::set_agent_resume_enabled`] 推给 worker。
   pub agent_resume_enabled: bool,
+  /// PowerShell cwd 集成（ADR-070）：只影响新会话的启动参数与 OSC 7 监听。
+  pub cwd_integration: bool,
 }
 
 impl TerminalView {
@@ -348,6 +350,7 @@ impl TerminalView {
       scrollback: params.scrollback_enabled.then(|| scrollback.clone()).flatten(),
       // Agent 记录同构（ADR-069）：路径恒存，开关关闭时 worker 不写。
       agent_record: params.agent_resume_enabled.then(|| agent_record.clone()).flatten(),
+      cwd_integration: params.cwd_integration,
     });
     // 主题经命令下发而不是构造参数：模型默认以 Default 方案起跑，
     // 首帧之前命令必然已处理，用户看到的永远是当前主题
@@ -824,8 +827,9 @@ impl TerminalView {
       backend: self.backend,
       history: self.runtime.scrolling_history,
       scrollback: self.scrollback.clone(),
-      // 只有 SSH 会话会重连；Agent 记录属于本地宿主格。
+      // 只有 SSH 会话会重连；Agent 记录与 cwd 集成都属于本地宿主格。
       agent_record: None,
+      cwd_integration: false,
     });
     session.set_theme(Arc::new(zhimaterm_base::theme::current(cx).scheme));
     self.session = session;

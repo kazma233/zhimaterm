@@ -79,6 +79,9 @@ pub struct Settings {
   /// 重启后提示恢复 Agent 会话（ADR-069）：None = 默认开（只记录会话 id/
   /// 恢复命令，重启后由用户确认；不自动执行）。关掉时停止记录并清空目录。
   pub restore_agent_sessions: Option<bool>,
+  /// PowerShell cwd 集成（ADR-070）：None = 默认开。只影响新开的
+  /// PowerShell 本地会话；开启时用 OSC 7 代替 PEB 采集 cd 后的目录。
+  pub powershell_cwd_integration: Option<bool>,
 }
 
 /// 设置表单的值：打开时的生效快照与「应用」出口共用一份字段。
@@ -110,6 +113,9 @@ pub struct SettingsValues {
   pub restore_scrollback: bool,
   /// 重启后提示恢复 Agent 会话（ADR-069）：记录前台 agent 的恢复命令。
   pub restore_agent_sessions: bool,
+  /// PowerShell cwd 集成（ADR-070）：新开的 PowerShell 会话注入 OSC 7
+  /// prompt 包装（仅 Windows 有可见入口）。
+  pub powershell_cwd_integration: bool,
 }
 
 impl SettingsValues {
@@ -133,6 +139,7 @@ impl SettingsValues {
       text_editor: self.text_editor.clone(),
       restore_scrollback: Some(self.restore_scrollback),
       restore_agent_sessions: Some(self.restore_agent_sessions),
+      powershell_cwd_integration: Some(self.powershell_cwd_integration),
     }
   }
 
@@ -206,6 +213,11 @@ impl Settings {
   /// 恢复命令，重启后仍要用户确认；关掉时应用层清空记录目录。
   pub fn restore_agent_sessions_or_default(&self) -> bool {
     self.restore_agent_sessions.unwrap_or(true)
+  }
+
+  /// 生效的 PowerShell cwd 集成开关（ADR-070）：未配置 = 开。只影响新会话。
+  pub fn powershell_cwd_integration_or_default(&self) -> bool {
+    self.powershell_cwd_integration.unwrap_or(true)
   }
 
   /// 生效滚动历史上限：未配置用默认；手改文件塞进坏值时夹回来
@@ -650,6 +662,7 @@ mod tests {
       text_editor: Some("vscode".into()),
       restore_scrollback: false,
       restore_agent_sessions: true,
+      powershell_cwd_integration: false,
     };
     assert_eq!(
       values.to_settings(&existing),
@@ -669,8 +682,9 @@ mod tests {
         text_editor: Some("vscode".into()),
         restore_scrollback: Some(false),
         restore_agent_sessions: Some(true),
+        powershell_cwd_integration: Some(false),
       },
-      "14 个编辑字段全部落盘，theme 从现有设置抄回；特性串裁剪存储"
+      "15 个编辑字段全部落盘，theme 从现有设置抄回；特性串裁剪存储"
     );
   }
 
@@ -696,6 +710,7 @@ mod tests {
       text_editor: None,
       restore_scrollback: true,
       restore_agent_sessions: true,
+      powershell_cwd_integration: false,
     };
     assert_eq!(values.to_settings(&existing).ui_font_family, None);
     assert_eq!(
@@ -724,6 +739,7 @@ mod tests {
       text_editor: Some("zed".into()),
       restore_scrollback: Some(false),
       restore_agent_sessions: Some(true),
+      powershell_cwd_integration: Some(false),
     };
     settings.save_at(path.clone()).expect("保存应成功");
 
@@ -756,6 +772,10 @@ mod tests {
     assert!(
       partial.restore_agent_sessions_or_default(),
       "未配置 = 默认开启 Agent 记录（恢复仍要用户确认）"
+    );
+    assert!(
+      partial.powershell_cwd_integration_or_default(),
+      "未配置 = 默认开启 PowerShell cwd 集成"
     );
   }
 
@@ -925,6 +945,7 @@ mod tests {
       text_editor: None,
       restore_scrollback: true,
       restore_agent_sessions: true,
+      powershell_cwd_integration: false,
     };
     assert_eq!(
       store.apply(&edited).unwrap_err(),
@@ -970,6 +991,7 @@ mod tests {
       text_editor: None,
       restore_scrollback: false,
       restore_agent_sessions: true,
+      powershell_cwd_integration: false,
     };
     store.apply(&edited).expect("可写时应用应成功");
     let saved = Settings::load_at(path.clone()).expect("落盘应可读回");

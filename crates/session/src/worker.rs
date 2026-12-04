@@ -300,6 +300,7 @@ pub(super) fn run(
     history,
     scrollback,
     agent_record,
+    cwd_integration,
   } = config;
   // 本地格才采工作目录、才有回滚文件（ADR-039）：目标在建立连接后即被
   // 释放，这里先记下类别
@@ -328,7 +329,14 @@ pub(super) fn run(
       control: &control,
       pending_resize: &mut pending_resize,
     };
-    transport::open(&target, startup.columns, startup.lines, pane, &mut asks)?
+    transport::open(
+      &target,
+      startup.columns,
+      startup.lines,
+      pane,
+      cwd_integration,
+      &mut asks,
+    )?
   };
   // 凭据只用于建立连接：认证一结束就抹掉并释放，不让它在整个会话生命周期里留着
   drop(target);
@@ -353,6 +361,7 @@ pub(super) fn run(
   let mut terminal = new_terminal(backend, (columns, lines, cell_size), history);
   let shell_pid = extras.shell_pid;
   let mut agent_resume = AgentResumeState::new(extras.osc7577_token, agent_record, shell_pid);
+  let mut cwd_reports = CwdIntegrationState::new(cwd_integration && is_local);
   // 回滚灌入门控（ADR-049）：可信尺寸开工即灌；超时兜底的尺寸只够 PTY
   // 开工，内容留在手里等首个 Resize——否则列数不对（满宽背景行被折行
   // 撕裂），行数随后的修正还会把灌入内容吸回视口。
@@ -471,7 +480,12 @@ pub(super) fn run(
     let drain_deadline = Instant::now() + DRAIN_BUDGET;
     let mut new_output = false;
     if let Some(event) = first_output.take() {
-      let (closed, has_data) = absorb(event, &mut terminal, &mut agent_resume, &control)?;
+      let (closed, has_data, cwds) = absorb(event, &mut terminal, &mut agent_resume, &mut cwd_reports, &control)?;
+      if let Some(state) = scrollback_state.as_mut() {
+        for cwd in cwds {
+          state.report_cwd(cwd, &control);
+        }
+      }
       output_closed |= closed;
       dirty |= has_data;
       new_output |= has_data;
@@ -483,7 +497,12 @@ pub(super) fn run(
       let Ok(event) = output_rx.try_recv() else {
         break;
       };
-      let (closed, has_data) = absorb(event, &mut terminal, &mut agent_resume, &control)?;
+      let (closed, has_data, cwds) = absorb(event, &mut terminal, &mut agent_resume, &mut cwd_reports, &control)?;
+      if let Some(state) = scrollback_state.as_mut() {
+        for cwd in cwds {
+          state.report_cwd(cwd, &control);
+        }
+      }
       output_closed |= closed;
       dirty |= has_data;
       new_output |= has_data;
@@ -800,6 +819,31 @@ fn unix_now() -> u64 {
     .unwrap_or(0)
 }
 
+/// OSC 7 的接收端（ADR-070）：只在用户开启集成且是本地会话时持有扫描器。
+/// 解析结果只保留当前存在的绝对目录；空路径/已删除目录不覆盖 PEB 结果。
+struct CwdIntegrationState {
+  scanner: Option<super::osc7::Scanner>,
+}
+
+impl CwdIntegrationState {
+  fn new(enabled: bool) -> Self {
+    Self {
+      scanner: enabled.then(super::osc7::Scanner::new),
+    }
+  }
+
+  fn filter(&mut self, bytes: &[u8]) -> (Vec<u8>, Vec<PathBuf>) {
+    match self.scanner.as_mut() {
+      Some(scanner) => {
+        let scan = scanner.feed(bytes);
+        let cwds = scan.cwds.into_iter().filter(|path| path.is_dir()).collect();
+        (scan.bytes, cwds)
+      }
+      None => (bytes.to_vec(), Vec::new()),
+    }
+  }
+}
+
 /// 输出停下来这么久才写：连续刷屏期间不做无谓重写，命令结束后的提示符一定会触发。
 const SCROLLBACK_IDLE: std::time::Duration = std::time::Duration::from_secs(2);
 /// 工作目录采样间隔：macOS 上要起 lsof，只在有新输出后问，且最多这么频繁。
@@ -821,6 +865,9 @@ struct ScrollbackState {
   shell_pid: Option<u32>,
   /// 有新输出待采样：空闲的 shell 不反复起 lsof
   cwd_pending: bool,
+  /// 已收到 shell integration 的 OSC 7（ADR-070）：此后 PEB 采样会让
+  /// PowerShell 的启动目录把真实 cd 目录覆盖回去，必须停用。
+  osc7_seen: bool,
 }
 
 impl ScrollbackState {
@@ -839,7 +886,20 @@ impl ScrollbackState {
       shell_pid,
       // 启动输出（提示符）会触发第一次采样；即使没有输出也先采一次
       cwd_pending: true,
+      osc7_seen: false,
     }
+  }
+
+  /// shell integration 上报的真实目录（ADR-070）：OSC 7 到达后以它为准，
+  /// 停止 PEB 采样，避免 PowerShell 的启动目录把 cd 结果覆盖回去。
+  fn report_cwd(&mut self, cwd: PathBuf, control: &Sender<ControlEvent>) {
+    self.osc7_seen = true;
+    self.cwd_pending = false;
+    if self.cwd.as_deref() == Some(cwd.as_path()) {
+      return;
+    }
+    self.cwd = Some(cwd.clone());
+    emit_control(control, ControlEvent::CwdChanged(cwd));
   }
 
   /// 运行中开关记录（设置「关闭后恢复会话内容」）：关掉时停写并删掉本格
@@ -888,7 +948,8 @@ impl ScrollbackState {
         self.last_output = Instant::now();
       }
     }
-    if self.cwd_pending
+    if !self.osc7_seen
+      && self.cwd_pending
       && let Some(pid) = self.shell_pid
       && now.duration_since(self.last_cwd_sample) >= CWD_SAMPLE_INTERVAL
     {
@@ -910,18 +971,20 @@ fn absorb(
   event: ReaderEvent,
   terminal: &mut TerminalModel,
   agent_resume: &mut AgentResumeState,
+  cwd_reports: &mut CwdIntegrationState,
   control: &Sender<ControlEvent>,
-) -> Result<(bool, bool)> {
+) -> Result<(bool, bool, Vec<PathBuf>)> {
   match event {
     ReaderEvent::Data(bytes) => {
       let bytes = agent_resume.filter(&bytes, control);
+      let (bytes, cwds) = cwd_reports.filter(&bytes);
       if bytes.is_empty() {
-        return Ok((false, false));
+        return Ok((false, false, cwds));
       }
       terminal.advance(&bytes);
-      Ok((false, true))
+      Ok((false, true, cwds))
     }
-    ReaderEvent::Eof => Ok((true, false)),
+    ReaderEvent::Eof => Ok((true, false, Vec::new())),
     ReaderEvent::Failed(error) => Err(error).context("读取 PTY 输出失败"),
   }
 }
@@ -1919,6 +1982,22 @@ mod tests {
       &mut state
     ));
     assert!(!state.selecting);
+  }
+
+  /// OSC 7 上报后 cwd 以它为准并去重；PEB 采样不再覆盖（ADR-070）。
+  #[test]
+  fn osc7_cwd_is_authoritative_and_deduplicated() {
+    let dir = std::env::temp_dir();
+    let (tx, rx) = bounded(4);
+    let mut state = ScrollbackState::new(None, None, 100);
+    state.report_cwd(dir.clone(), &tx);
+    assert!(state.osc7_seen, "收到 OSC 7 后停止 PEB 采样");
+    assert!(matches!(
+      rx.try_recv(),
+      Ok(ControlEvent::CwdChanged(path)) if path == dir
+    ));
+    state.report_cwd(dir, &tx);
+    assert!(rx.try_recv().is_err(), "相同目录不重复上报");
   }
 
   /// OSC 7577 从 PTY 字节流到私有记录的完整旁路：验 MAC、按 pid 归属、

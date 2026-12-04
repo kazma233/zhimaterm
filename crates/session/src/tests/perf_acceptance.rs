@@ -838,6 +838,7 @@ fn perf_resize_burst_applies_at_trailing_edge() {
     scrollback: None,
     pane: 0,
     agent_record: None,
+    cwd_integration: false,
   });
 
   let fill_started = Instant::now();

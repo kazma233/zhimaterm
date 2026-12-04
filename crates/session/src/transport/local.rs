@@ -36,8 +36,8 @@ fn find_in_path(program: &str) -> Option<std::path::PathBuf> {
 /// 本地会话的子进程命令：默认登录 Shell，或 WSL 发行版（ADR-021）。
 /// `Wsl` 变体仅在 Windows 存在（见 session/mod.rs），臂与变体同门控，
 /// 两侧穷尽性自然成立。
-fn shell_command(shell: &LocalShell) -> Command {
-  match shell {
+fn shell_command(shell: &LocalShell, cwd_integration: bool) -> Command {
+  let mut command = match shell {
     LocalShell::Default { cwd } => {
       let mut command = default_shell();
       if let Some(dir) = cwd {
@@ -65,7 +65,28 @@ fn shell_command(shell: &LocalShell) -> Command {
     }
     #[cfg(windows)]
     LocalShell::Wsl { distro } => zhimaterm_local::wsl::launch_command(distro),
+  };
+
+  // PowerShell 的 cwd 不在 PEB 里更新；只有用户显式开启集成时，才用
+  // -NoExit 加载 prompt 包装脚本（ADR-070）。脚本不写 $PROFILE，路径或
+  // 写入失败时退回原有 PEB 采样，不影响 shell 启动。
+  #[cfg(windows)]
+  if cwd_integration && is_powershell(std::path::Path::new(command.argv()[0].as_os_str())) {
+    match zhimaterm_local::cwd_integration::ensure_powershell_script() {
+      Ok(script) => {
+        command.arg("-NoExit");
+        command.arg("-ExecutionPolicy");
+        command.arg("Bypass");
+        command.arg("-File");
+        command.arg(script);
+      }
+      Err(error) => log::warn!(target: "zhimaterm_session", "cwd_integration.script_failed error={error:#}"),
+    }
   }
+  #[cfg(not(windows))]
+  let _ = cwd_integration;
+
+  command
 }
 
 /// 用户选的程序是不是 PowerShell 家族（pwsh/powershell）：两者都认 `-NoLogo`。
@@ -90,8 +111,14 @@ pub(super) fn pty_size(columns: usize, lines: usize, cell_size: (u16, u16)) -> P
   }
 }
 
-pub(super) fn open(columns: usize, lines: usize, shell: &LocalShell, pane: usize) -> Result<Transport> {
-  let mut command = shell_command(shell);
+pub(super) fn open(
+  columns: usize,
+  lines: usize,
+  shell: &LocalShell,
+  pane: usize,
+  cwd_integration: bool,
+) -> Result<Transport> {
+  let mut command = shell_command(shell, cwd_integration);
   command.env("TERM", "xterm-256color");
   // 真彩声明（ADR-032）：核心支持 SGR 38;2，不声明则按 COLORTERM 探测的程序会降到 256 色
   command.env("COLORTERM", "truecolor");

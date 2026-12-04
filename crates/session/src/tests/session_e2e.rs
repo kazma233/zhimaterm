@@ -129,6 +129,7 @@ fn configured_shell_and_workdir_take_effect() {
     scrollback: None,
     pane: 0,
     agent_record: None,
+    cwd_integration: false,
   });
   type_line(&session, "pwd");
 
@@ -162,6 +163,7 @@ fn local_scrollback_is_restored_by_the_next_session() {
       scrollback: Some(path),
       pane: 0,
       agent_record: None,
+      cwd_integration: false,
     })
   };
 
@@ -292,6 +294,7 @@ fn restored_scrollback_opens_at_the_delivered_size() {
     scrollback: Some(path.clone()),
     pane: 0,
     agent_record: None,
+    cwd_integration: false,
   });
   // PowerShell 5.1 给原生 exe 传无空格参数会剥掉反斜杠，printf 的转义直接
   // 失效（PATH 上有 GNU printf 也救不回来）；Windows 分支用 $e 拼 ESC 原生
@@ -328,6 +331,7 @@ fn restored_scrollback_opens_at_the_delivered_size() {
     scrollback: Some(path),
     pane: 0,
     agent_record: None,
+    cwd_integration: false,
   });
   session.resize(120, 40, 8, 16).expect("发送 resize");
   let first = wait_for_frame(&events, Duration::from_secs(10), |snapshot| snapshot.history_size > 0)
@@ -373,6 +377,7 @@ fn restored_scrollback_waits_for_a_late_resize() {
     scrollback: Some(path.clone()),
     pane: 0,
     agent_record: None,
+    cwd_integration: false,
   });
   // 同 restored_scrollback_opens_at_the_delivered_size 的平台分支
   #[cfg(windows)]
@@ -409,6 +414,7 @@ fn restored_scrollback_waits_for_a_late_resize() {
     scrollback: Some(path.clone()),
     pane: 0,
     agent_record: None,
+    cwd_integration: false,
   });
   std::thread::sleep(Duration::from_millis(2_800));
   assert_eq!(
@@ -466,6 +472,7 @@ fn local_cwd_changes_are_reported_for_workspace_persistence() {
     scrollback: None,
     pane: 0,
     agent_record: None,
+    cwd_integration: false,
   });
   let first = wait_session_event(&events, Duration::from_secs(10), |event| match event {
     SessionEvent::Control(ControlEvent::CwdChanged(path)) => Some(path),
@@ -760,6 +767,7 @@ fn failed_connection_reports_the_reason_instead_of_hanging() {
     scrollback: None,
     pane: 0,
     agent_record: None,
+    cwd_integration: false,
   });
 
   match wait_for_control(&events, Duration::from_secs(10)) {
@@ -1460,6 +1468,7 @@ mod ssh {
       scrollback: None,
       pane: 0,
       agent_record: None,
+      cwd_integration: false,
     });
 
     // 两次主机信任：先跳板（2222），后目标（2223）
@@ -1526,6 +1535,7 @@ mod ssh {
       scrollback: None,
       pane: 0,
       agent_record: None,
+      cwd_integration: false,
     });
     for _ in [setup.host.clone(), password_setup.base.host.clone()] {
       match wait_for_control(&events, Duration::from_secs(20)) {
@@ -2021,6 +2031,7 @@ mod ssh {
       scrollback: None,
       pane: 0,
       agent_record: None,
+      cwd_integration: false,
     });
     match wait_for_control(&events, Duration::from_secs(20)) {
       Some(ControlEvent::TrustRequired(_)) => session.trust_host(true),
@@ -2109,6 +2120,7 @@ mod ssh {
       scrollback: None,
       pane: 0,
       agent_record: None,
+      cwd_integration: false,
     })
   }
 
@@ -2671,6 +2683,7 @@ mod wsl {
       scrollback: None,
       pane: 0,
       agent_record: None,
+      cwd_integration: false,
     })
   }
 

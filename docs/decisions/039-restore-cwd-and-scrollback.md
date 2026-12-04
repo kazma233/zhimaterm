@@ -149,6 +149,12 @@ SSH 格仍然完全不恢复（不落远端输出、不自动重连）。
   `scrollback_files_attach_only_to_local_sessions`（SSH 永不挂回滚文件）。
 - 手工：见 `docs/context/manual-acceptance.md`「会话记录与连接编辑分区」。
 
+## 修订（2026-12-04）：PowerShell cwd 边界可选补齐
+
+ADR-070 为 Windows PowerShell 增加**默认开启**的会话级集成：启动时包装
+`prompt` 发 OSC 7，worker 收到合法目录后以它代替 PEB 采样。设置关闭、
+其他 shell、WSL/SSH 仍按本文 §B 的 PEB/平台边界；不修改 `$PROFILE`。
+
 ## 修订（2026-12-03）：输出日志退役，回滚路径不变
 
 ADR-017/045 的会话输出日志随 ADR-066 删除；本文引用的「复用 ADR-017 的渲染后

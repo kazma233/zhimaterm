@@ -182,6 +182,7 @@ replay.rs                  录制流回归
 shells.rs                  系统 Shell 候选列表（/etc/shells 或 PATH 探测，ADR-036）
 pty/                       自研本地 PTY（ADR-025）：ConPTY/openpty、MSVCRT 引用与退出唤醒
 cwd.rs                     本地 shell 工作目录采集（Linux /proc、macOS lsof，ADR-039）
+cwd_integration.rs         PowerShell cwd 集成脚本（ADR-070）：prompt 包装、OSC 7、幂等写入
 peb.rs                     Windows 跨进程读 PEB：他人 cwd 与完整 argv（#[cfg(windows)]）
 wsl.rs                     WSL 分发版枚举与启动命令（ADR-021）；管理命令层（ADR-056）：
                            安装/卸载/设默认/终止/全部关闭/更新、--manage 系列（稀疏/resize/
@@ -207,6 +208,7 @@ lib.rs                     会话协议：命令/事件、目标（本地/SSH）
 worker.rs                  会话 worker：与后端无关的循环、终端模型与回收
 agent.rs                   Agent 会话恢复记录（ADR-069）：私有文件、命名契约、恢复模板白名单
 program_resume.rs          OSC 7577 扫描与校验：分片扫描、MAC/时间/pid/argv/cwd 校验（ADR-069）
+osc7.rs                    OSC 7 cwd 上报扫描与 file URI 解析（ADR-070）
 reconnect.rs               重连计划（ADR-013 修订）的纯状态机
 scrollback.rs              本地格回滚持久化：版本化 JSONL 与旧格式回退、文件命名契约（ADR-039/040）
 sftp.rs                    SFTP 契约：SftpHandle 命令句柄、任务事件流、远端条目模型

@@ -23,6 +23,7 @@ use zhimaterm_base::input::{KeyInput, MouseGesture};
 use zhimaterm_terminal::{SearchDirection, SearchOutcome, TerminalSnapshot};
 
 pub mod agent;
+mod osc7;
 mod program_resume;
 mod reconnect;
 mod scrollback;
@@ -344,6 +345,9 @@ pub struct SessionConfig {
   /// Agent 会话恢复记录文件（ADR-069）：None = 不记录（设置关闭、SSH/WSL）。
   /// worker 收到合法的 7577 报告后立即写私有文件；用户显式丢弃时删除。
   pub agent_record: Option<std::path::PathBuf>,
+  /// PowerShell cwd 集成（ADR-070）：开启时本地 PowerShell 会话注入 OSC 7
+  /// prompt 包装，worker 用 OSC 7 代替 PEB 采样。仅新会话读取该设置。
+  pub cwd_integration: bool,
 }
 
 /// 命令队列上限：界面卡顿时不允许按键在内存里无限堆积。

@@ -353,6 +353,17 @@ impl ZhimaTermApp {
       .unwrap_or(true)
   }
 
+  /// 生效的 PowerShell cwd 集成开关（ADR-070）：只影响 Windows 新会话；
+  /// 未配置按开。其他平台没有 PowerShell 入口，恒为 false。
+  pub(super) fn powershell_cwd_integration_enabled(&self) -> bool {
+    cfg!(windows)
+      && self
+        .settings
+        .settings()
+        .map(|store| store.powershell_cwd_integration_or_default())
+        .unwrap_or(true)
+  }
+
   // 收起全部锚定浮层（主题下拉 + 侧栏右键菜单）：锚定物种间的互斥收起
   /// 单点——新增第三个锚定浮层时，互斥只改这一个函数。
   pub(super) fn dismiss_anchored(&mut self) {

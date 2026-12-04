@@ -96,6 +96,13 @@ _Avoid_: 读不出来就不写（指散在各写点注释里的旧形态）、Op
 持久化层只有一个标识空间：**工作区布局叶标识** `workspace::PaneId`（`workspace.json` 分屏树的磁盘投影，ADR-037）。进程内会话格曾有的记录门面注册键 `recorder::PaneId` 随会话输出日志退役（ADR-066），不再存在；跨域代码只使用 `workspace::PaneId`。
 _Avoid_: 格 id 直接用 `gpui::EntityId`（UI 框架类型进会话内核的旧形态）、为进程内会话另建与工作区布局混用的标识、两个标识空间互相换算
 
+**cwd 上报（OSC 7）**:
+shell 集成在提示符前发送的当前目录转义序列（ADR-070）：`OSC 7;file://...`。终端只
+在本地会话且设置开启时接收，解析为存在的绝对目录后代替 PEB 采样；它不执行命令，
+也不修改用户的 shell profile。PowerShell 的 `Set-Location` 不改进程 cwd，这是
+ADR-039 平台边界的可选补齐。
+_Avoid_: 目录同步、OSC 7 标题、shell 工作目录钩子（指散在脚本里的旧说法）
+
 **Agent 会话记录（AgentSessionRecord）**:
 本地宿主格前台 Agent 的最小恢复记录（ADR-069）：工具、session id、cwd、程序自报的
 恢复 argv 与接受时间，按会话编号存于 `<config>/agent-sessions/<number>.json`（Unix

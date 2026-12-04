@@ -176,10 +176,11 @@ pub(super) fn open(
   columns: usize,
   lines: usize,
   pane: usize,
+  cwd_integration: bool,
   asks: &mut dyn ConnectAsks,
 ) -> Result<Transport> {
   match target {
-    super::SessionTarget::Local { shell } => local::open(columns, lines, shell, pane),
+    super::SessionTarget::Local { shell } => local::open(columns, lines, shell, pane, cwd_integration),
     super::SessionTarget::Ssh(target) => ssh::open(target, columns, lines, asks),
   }
 }

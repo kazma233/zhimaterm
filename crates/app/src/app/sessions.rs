@@ -168,6 +168,7 @@ impl ZhimaTermApp {
         .unwrap_or_default(),
       scrollback_enabled: self.scrollback_enabled(),
       agent_resume_enabled: self.agent_resume_enabled(),
+      cwd_integration: self.powershell_cwd_integration_enabled(),
     };
 
     // 运行中转发的外壳入口（ADR-038）：视图不持有保存的连接与 id 分配，

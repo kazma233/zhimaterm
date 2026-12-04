@@ -45,6 +45,11 @@ pub fn agent_sessions_dir() -> Result<PathBuf> {
   Ok(config_dir()?.join("agent-sessions"))
 }
 
+/// Shell 集成脚本目录（ADR-070）：PowerShell 等 shell 的只读启动脚本。
+pub fn shell_integration_dir() -> Result<PathBuf> {
+  Ok(config_dir()?.join("shell-integration"))
+}
+
 /// 进程诊断日志目录（ADR-068）。与 ADR-066 遗留的会话输出日志 `logs/` 分开，
 /// 避免支持人员把用户审计文件和进程日志混在一起。
 pub fn diagnostics_dir() -> Result<PathBuf> {

@@ -110,7 +110,7 @@ fn find_prefix(bytes: &[u8]) -> Option<usize> {
 }
 
 /// 找到 OSC 终止符 BEL 或 ST；`from` 之后开始找。返回（终止符起点，长度）。
-fn find_terminator(bytes: &[u8], from: usize) -> Option<(usize, usize)> {
+pub(crate) fn find_terminator(bytes: &[u8], from: usize) -> Option<(usize, usize)> {
   let mut index = from;
   while index < bytes.len() {
     match bytes[index] {
@@ -123,7 +123,7 @@ fn find_terminator(bytes: &[u8], from: usize) -> Option<(usize, usize)> {
 }
 
 /// `bytes` 的后缀里最长的一段，同时是 `prefix` 的前缀。
-fn longest_prefix_suffix(bytes: &[u8], prefix: &[u8]) -> usize {
+pub(crate) fn longest_prefix_suffix(bytes: &[u8], prefix: &[u8]) -> usize {
   let limit = bytes.len().min(prefix.len());
   (1..=limit)
     .rev()

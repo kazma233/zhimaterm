@@ -123,6 +123,12 @@ ADR-037），「必须显式新建」对本地格由布局恢复动作本身承�
 不点击不执行。记录只含 session id、cwd 与恢复参数，不含对话正文；关闭设置即清空。
 SSH、WSL 与 tmux 内的 Agent 不在首版范围。
 
+Windows PowerShell 的 `cd` 不改进程 cwd，PEB 采集只能得到启动目录；设置「新会话 →
+PowerShell 工作目录同步」（ADR-070）默认开，用户可关闭；开启后新会话用
+`-NoExit -File` 加载会话级 prompt 包装脚本、经 OSC 7 上报当前目录，不修改
+`$PROFILE`。收到合法 OSC 7 后该会话以它代替 PEB 采样；设置关闭或其他 shell
+保持原行为（cmd 的 `cd` 更新进程 cwd，继续由 PEB 恢复，不需要该集成）。
+
 ## 8. 初始性能验收提案
 
 下列指标待目标硬件确认后生效：
