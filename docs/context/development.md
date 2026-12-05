@@ -207,6 +207,9 @@ history.rs                 任务/操作的数据模型与全屏模态（ADR-044
 lib.rs                     会话协议：命令/事件、目标（本地/SSH）、句柄
 worker.rs                  会话 worker：与后端无关的循环、终端模型与回收
 agent.rs                   Agent 会话恢复记录（ADR-069）：私有文件、命名契约、恢复模板白名单
+agent_hook.rs              Agent hook 状态与 helper（ADR-069 修订）：typed 事件、跨进程锁、总开关
+agent_hook_install.rs      Agent hook 显式安装/卸载（ADR-069 修订）：逐工具、Claude/Codex/Grok 合并、OpenCode plugin
+record_file.rs             编号记录文件的公共读写：命名契约、BOM 容忍、私有原子写与删除
 program_resume.rs          OSC 7577 程序恢复报告：接线扫描骨架，MAC/时间/argv/cwd 校验（ADR-069）
 osc.rs                     OSC 增量扫描骨架：按前缀剥序列、跨分片保留半截前缀、超长丢弃（7577 与 7 共用）
 osc7.rs                    OSC 7 cwd 上报：接线扫描骨架，file URI 解析为绝对目录（ADR-070）

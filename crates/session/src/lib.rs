@@ -23,10 +23,13 @@ use zhimaterm_base::input::{KeyInput, MouseGesture};
 use zhimaterm_terminal::{SearchDirection, SearchOutcome, TerminalSnapshot};
 
 pub mod agent;
+pub mod agent_hook;
+pub mod agent_hook_install;
 mod osc;
 mod osc7;
 mod program_resume;
 mod reconnect;
+mod record_file;
 mod scrollback;
 mod transport;
 mod worker;
@@ -36,7 +39,7 @@ pub mod sftp;
 mod tests;
 
 /// Agent 会话恢复记录（ADR-069）：按本地格编号落盘，重启后由用户确认恢复。
-pub use agent::{AGENT_SESSION_VERSION, AgentSessionRecord};
+pub use agent::{AGENT_SESSION_VERSION, AgentRecordIdentity, AgentSessionRecord};
 /// 自动重连的裁决单点（重连计划，GLOSSARY）：视图喂事件与时钟、消费决定。
 pub use reconnect::{ConnectFacts, ReconnectPlanner, ScheduleOutcome, TickOutcome};
 /// 回滚文件的命名契约（构造与解析两侧，`scrollback` 单点）。
@@ -439,8 +442,9 @@ enum SessionCommand {
   /// 用户确认恢复 Agent 会话（ADR-069）：worker 只接受记录折算出的模板
   /// 命令，不直接拼原始字符串。
   ResumeAgent(AgentSessionRecord),
-  /// 丢弃本格的 Agent 恢复记录（用户点「忽略」或设置关闭）。
-  DiscardAgent,
+  /// 丢弃本格的 Agent 恢复记录（用户点「忽略」）。带 expected identity：
+  /// 迟到的报告已经换成新会话时，旧提示不能把新记录删掉。
+  DiscardAgent(AgentRecordIdentity),
   /// 运行中开关 Agent 记录（ADR-069）：None = 停止并删除本格记录。
   SetAgentRecord(Option<std::path::PathBuf>),
   Close,
@@ -749,10 +753,11 @@ impl Session {
     self.send(SessionCommand::ResumeAgent(record))
   }
 
-  /// 丢弃本格的 Agent 恢复记录（用户「忽略」或设置关闭）。用户明确做了
-  /// 决定，队列满时如实报错，避免「点了忽略、下次还问」。
-  pub fn discard_agent_record(&self) -> Result<(), CommandError> {
-    self.send(SessionCommand::DiscardAgent)
+  /// 丢弃本格的 Agent 恢复记录（用户「忽略」）。用户明确做了决定，队列满时
+  /// 如实报错，避免「点了忽略、下次还问」。expected identity 防止迟到的
+  /// 新报告被旧提示顺手删掉。
+  pub fn discard_agent_record(&self, expected: AgentRecordIdentity) -> Result<(), CommandError> {
+    self.send(SessionCommand::DiscardAgent(expected))
   }
 
   /// 运行中开关 Agent 记录：None = 停止写盘并删除本格文件。

@@ -8,13 +8,25 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use serde::{Deserialize, Serialize};
+
+use crate::record_file;
 
 /// 记录格式版本。字段只增不减时保持 1；语义不兼容再升版本并在读取侧拒绝。
 pub const AGENT_SESSION_VERSION: u32 = 1;
 
 /// 一个前台 agent 会话的最小恢复记录。
+/// 恢复记录的身份：用户点“忽略”时只删这一条，迟到的新报告不能被旧提示
+/// 顺手删掉。`captured_at` 与 `pid` 一起区分同一 session id 的重新报告。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentRecordIdentity {
+  pub tool: String,
+  pub session_id: Option<String>,
+  pub pid: u32,
+  pub captured_at: u64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentSessionRecord {
   pub version: u32,
@@ -86,14 +98,19 @@ impl AgentSessionRecord {
     if self.tool.is_empty() { "agent" } else { &self.tool }
   }
 
+  pub fn identity(&self) -> AgentRecordIdentity {
+    AgentRecordIdentity {
+      tool: self.tool.clone(),
+      session_id: self.session_id.clone(),
+      pid: self.pid,
+      captured_at: self.captured_at,
+    }
+  }
+
   pub fn load_from(path: &Path) -> Result<Option<Self>> {
-    let bytes = match std::fs::read(path) {
-      Ok(bytes) => bytes,
-      Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-      Err(error) => return Err(error).with_context(|| format!("读取 Agent 会话记录失败：{}", path.display())),
+    let Some(record) = record_file::load_json::<Self>(path, "Agent 会话记录")? else {
+      return Ok(None);
     };
-    let record: Self = zhimaterm_base::config_paths::parse_json(&bytes)
-      .with_context(|| format!("解析 Agent 会话记录失败：{}", path.display()))?;
     if record.version > AGENT_SESSION_VERSION {
       anyhow::bail!(
         "Agent 会话记录版本 {} 高于当前支持的 {}：{}",
@@ -106,19 +123,13 @@ impl AgentSessionRecord {
   }
 
   pub fn write_to(&self, path: &Path) -> Result<()> {
-    let json = serde_json::to_vec_pretty(self).context("序列化 Agent 会话记录失败")?;
-    zhimaterm_base::config_paths::write_private_atomic(path, &json)
-      .with_context(|| format!("保存 Agent 会话记录失败：{}", path.display()))
+    record_file::write_private_json(path, self, "Agent 会话记录")
   }
 }
 
 /// 删除记录文件；不存在按成功处理（worker 与应用清理可能并发）。
 pub fn remove_at(path: &Path) -> Result<()> {
-  match std::fs::remove_file(path) {
-    Ok(()) => Ok(()),
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-    Err(error) => Err(error).with_context(|| format!("删除 Agent 会话记录失败：{}", path.display())),
-  }
+  record_file::remove_file(path, "Agent 会话记录")
 }
 
 /// 记录文件路径：`<config>/agent-sessions/<number>.json`。
@@ -128,16 +139,12 @@ pub fn record_file(number: usize) -> Result<PathBuf> {
 
 /// 从文件名解析会话编号；不符合 `<number>.json[.tmp]` 的文件不碰。
 pub fn record_number_of(name: &str) -> Option<usize> {
-  let name = name.strip_suffix(".tmp").unwrap_or(name);
-  let number = name.strip_suffix(".json")?;
-  (!number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()))
-    .then(|| number.parse().ok())
-    .flatten()
+  record_file::number_of(name)
 }
 
 /// 只接受短、无空白/控制符、无路径分隔符的会话 id；Pi 的 UUID/短前缀、
 /// Claude 的 UUID、Codex/Grok 的 UUID、OpenCode 的 `ses_...` 都在这个集合里。
-fn valid_session_id(id: &str) -> bool {
+pub(crate) fn valid_session_id(id: &str) -> bool {
   !id.is_empty()
     && id.len() <= 128
     && !id.starts_with('-')

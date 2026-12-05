@@ -149,12 +149,28 @@ SSH 格仍然完全不恢复（不落远端输出、不自动重连）。
   `scrollback_files_attach_only_to_local_sessions`（SSH 永不挂回滚文件）。
 - 手工：见 `docs/context/manual-acceptance.md`「会话记录与连接编辑分区」。
 
-## 修订（2026-12-05）：WSL 会话同样接收 OSC 7
+## 修订（2026-12-05）：WSL 会话同样接收 OSC 7，但 WSL cwd 仍不恢复
 
 ADR-070 的接收端按「本地会话」判定，WSL 会话属于本地会话，同样扫描并
 接收 OSC 7：不注入脚本，仅当 WSL 内的程序自己上报、且解析出的宿主侧
 绝对目录存在时才代替 PEB 采样。下一段修订里「WSL/SSH 仍按本文 §B 的
 PEB/平台边界」只对 SSH 成立，WSL 部分以本段为准。
+
+**明确边界：这只是接收端启用，不等于 WSL cwd 恢复。**
+
+- `SavedNode::Wsl` 只有发行版与会话编号，没有 `cwd`；`leaf_cwd()` 对 WSL
+  返回 None。
+- `wsl::launch_command` 固定 `wsl.exe -d <distro> --cd ~`；`LocalShell::cwd()`
+  对 WSL 恒为 None，`with_cwd()` 对 WSL 原样返回。
+- WSL 里常见的 `file:///home/...`、`file:///mnt/c/...` 在 Windows 上会被
+  `osc7::parse` 当成相对路径丢弃；接收端的宿主 `path.is_dir()` 也看不到
+  Linux 目录。WSL 格的 `shell_pid` 为 None，没有 PEB fallback。
+- 因此当前重启后 WSL 仍固定落在 Linux home，不恢复上次 `cd` 的目录。
+
+要恢复 WSL cwd 需要另立 ADR：持久化 Linux 路径字符串、在 WSL 内做
+shell integration 或等效上报、解析时不要套用宿主 `PathBuf` 绝对路径规则，
+并在启动时把路径传给 `wsl.exe --cd`。在这些条件同时满足前，文档与验收都
+按「WSL cwd 不恢复」表述。
 
 ## 修订（2026-12-04）：PowerShell cwd 边界可选补齐
 

@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use gpui::{App, AppContext, Context, Entity, FocusHandle, Window, px};
 
-use crate::settings::form::{CandidateLists, ModalActions, SettingsForm, SettingsModal};
+use crate::settings::form::{CandidateLists, ModalActions, SettingsForm, SettingsModal, ToolWindowAction};
 use crate::settings::{self, SettingsValues, merge_font_features};
 use crate::views::shell;
 use crate::views::terminal_view::TerminalView;
@@ -18,6 +18,8 @@ use zhimaterm_connections::connect::{self, ConnectForm, ConnectModal, ConnectVie
 use zhimaterm_connections::connections;
 use zhimaterm_connections::connections::{SavedSources, StoreWriteError};
 use zhimaterm_session::SessionTarget;
+use zhimaterm_session::agent_hook::{AgentHookStore, AgentHookTool};
+use zhimaterm_session::agent_hook_install::{self, InstallOutcome};
 use zhimaterm_terminal::DEFAULT_SCROLLING_HISTORY;
 
 use super::{ZhimaTermApp, update_app};
@@ -316,6 +318,91 @@ impl ZhimaTermApp {
     );
   }
 
+  /// 显式安装检测到的 Agent hooks（ADR-069 修订）：只由设置页按钮触发，
+  /// 不在启动/升级时自动写工具配置。单个工具失败不阻断其余工具。
+  fn install_agent_hooks(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    let outcomes = agent_hook_install::install_detected();
+    if let Some(form) = self.settings_form(cx) {
+      form.update(cx, |form, cx| form.refresh_agent_hook_status(cx));
+    }
+    if outcomes.is_empty() {
+      zhimaterm_base::ui::toast::info(cx, "未检测到已安装的 Agent；可用每行的“安装/修复”".to_owned());
+      return;
+    }
+    self.report_install_outcomes(&outcomes, "安装", None, cx);
+  }
+
+  /// 单工具安装：检测只作提示，用户明确点这一行就装，不依赖 PATH。
+  fn install_agent_hook(&mut self, tool: AgentHookTool, _window: &mut Window, cx: &mut Context<Self>) {
+    let outcome = agent_hook_install::install_one(tool);
+    if let Some(form) = self.settings_form(cx) {
+      form.update(cx, |form, cx| form.refresh_agent_hook_status(cx));
+    }
+    self.report_install_outcomes(&[outcome], "安装", None, cx);
+  }
+
+  /// 卸载本应用写入的 Agent hooks；用户自己的 hook 条目保留。
+  fn uninstall_agent_hooks(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    let outcomes = agent_hook_install::uninstall_all();
+    self.finish_uninstall(outcomes, None, cx);
+  }
+
+  fn uninstall_agent_hook(&mut self, tool: AgentHookTool, _window: &mut Window, cx: &mut Context<Self>) {
+    let outcome = agent_hook_install::uninstall_one(tool);
+    self.finish_uninstall(vec![outcome], Some(tool), cx);
+  }
+
+  fn finish_uninstall(&mut self, outcomes: Vec<InstallOutcome>, tool: Option<AgentHookTool>, cx: &mut Context<Self>) {
+    let any_success = outcomes.iter().any(|outcome| !outcome.is_failed());
+    let mut note = None;
+    if any_success {
+      if let Err(error) = self.clear_agent_hook_records(tool) {
+        note = Some(error);
+      }
+      for view in self.views() {
+        view.update(cx, |view, cx| view.clear_hook_offer(tool.map(AgentHookTool::id), cx));
+      }
+    }
+    if let Some(form) = self.settings_form(cx) {
+      form.update(cx, |form, cx| form.refresh_agent_hook_status(cx));
+    }
+    self.report_install_outcomes(&outcomes, "卸载", note.as_deref(), cx);
+  }
+
+  fn report_install_outcomes(
+    &self,
+    outcomes: &[InstallOutcome],
+    verb: &str,
+    note: Option<&str>,
+    cx: &mut Context<Self>,
+  ) {
+    let failed = outcomes.iter().filter(|outcome| outcome.is_failed()).count();
+    let succeeded = outcomes.len().saturating_sub(failed);
+    if failed == 0 {
+      if let Some(note) = note {
+        zhimaterm_base::ui::toast::error(cx, format!("已{verb} {succeeded} 个 Agent hooks，但{note}"));
+        return;
+      }
+      let suffix = if verb == "安装" && outcomes.iter().any(|outcome| outcome.tool() == AgentHookTool::Codex) {
+        "；Codex 需在 /hooks 里信任"
+      } else {
+        ""
+      };
+      zhimaterm_base::ui::toast::info(cx, format!("已{verb} {succeeded} 个 Agent hooks{suffix}"));
+    } else if succeeded == 0 {
+      let detail = outcomes
+        .iter()
+        .find(|outcome| outcome.is_failed())
+        .map(InstallOutcome::message)
+        .unwrap_or_default();
+      let note = note.map(|note| format!("；{note}")).unwrap_or_default();
+      zhimaterm_base::ui::toast::error(cx, format!("{verb}失败：{detail}{note}"));
+    } else {
+      let note = note.map(|note| format!("；{note}")).unwrap_or_default();
+      zhimaterm_base::ui::toast::error(cx, format!("{succeeded} 个已{verb}，{failed} 个失败，详见设置页{note}"));
+    }
+  }
+
   /// 打开设置文件（ADR-055 修订）：用重读后的编辑器档位直开盘上的
   /// settings.json——外部改过档位时立即尊重新值。冻结（读盘失败）时路径
   /// 仍在，打开正是修文件的入口；打开失败沿用该 ADR 的静默口径。
@@ -464,6 +551,14 @@ impl ZhimaTermApp {
       view.update(cx, |view, _| {
         view.set_agent_resume_enabled(edited.restore_agent_sessions)
       });
+      if !edited.restore_agent_sessions {
+        view.update(cx, |view, cx| view.clear_agent_offer(cx));
+      }
+    }
+    // Agent hook 总开关（ADR-069 修订）：与状态清理共用锁；写失败必须让
+    // 用户看见，不能设置显示已关闭而 helper 还能继续写。
+    if let Err(error) = AgentHookStore::set_enabled(edited.restore_agent_sessions) {
+      return self.fail_settings(format!("已应用，但 Agent hooks 门控失败：{error:#}"), cx);
     }
     // 已结束会话留下的记录由目录清理收口；worker 删自己的文件与这里并发
     // 删除同一命名空间是安全的（删不到按成功处理）
@@ -789,6 +884,15 @@ pub(super) fn modal_action(
   Rc::new(move |window, cx| listener(&(), window, cx))
 }
 
+/// 带工具参数的模态动作：逐工具安装/卸载按钮共用同一条回壳路径。
+pub(super) fn tool_modal_action(
+  cx: &Context<ZhimaTermApp>,
+  action: impl Fn(&mut ZhimaTermApp, AgentHookTool, &mut Window, &mut Context<ZhimaTermApp>) + 'static,
+) -> ToolWindowAction {
+  let listener = cx.listener(move |this, tool: &AgentHookTool, window, cx| action(this, *tool, window, cx));
+  Rc::new(move |tool, window, cx| listener(&tool, window, cx))
+}
+
 /// 转发表单落点的外壳实现（ADR-007 修订六）：把会话视图实体适配成 ssh 域
 /// 定义的 [`zhimaterm_connections::forward_form::ForwardTarget`] 能力。视图类型只出现在
 /// 外壳，域不反向依赖 `views`。
@@ -848,6 +952,10 @@ fn settings_modal_actions(cx: &Context<ZhimaTermApp>) -> ModalActions {
     apply: modal_action(cx, |this, window, cx| this.apply_settings(window, cx)),
     open_file: modal_action(cx, |this, window, cx| this.open_settings_file(window, cx)),
     open_scrollback_dir: modal_action(cx, |this, window, cx| this.open_scrollback_dir(window, cx)),
+    install_agent_hooks: modal_action(cx, |this, window, cx| this.install_agent_hooks(window, cx)),
+    uninstall_agent_hooks: modal_action(cx, |this, window, cx| this.uninstall_agent_hooks(window, cx)),
+    install_agent_hook: tool_modal_action(cx, |this, tool, window, cx| this.install_agent_hook(tool, window, cx)),
+    uninstall_agent_hook: tool_modal_action(cx, |this, tool, window, cx| this.uninstall_agent_hook(tool, window, cx)),
     cancel: modal_action(cx, |this, window, cx| this.overlay_close_top(window, cx)),
   }
 }

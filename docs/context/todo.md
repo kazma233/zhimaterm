@@ -75,6 +75,13 @@ perf-acceptance §5、mobaxterm-gap-and-priorities，现以本文件为唯一入
   网格下方出现恢复提示 → 点「恢复」回到原会话；点「忽略」后记录删除；
   带 `-t read` 等自定义限制参数的 Pi 不提供自动恢复；关闭设置后目录清空。
   三平台各过一遍（Windows 还需确认 `OSC7577_TOKEN` 经 ConPTY 继承）。
+  2026-12-05：Claude Code/Codex/Grok/OpenCode 的显式安装 hook 通道已落地
+  （独立 `agent-hooks` 状态、helper、设置页逐工具安装/卸载），恢复用基础
+  resume 模板；7577 与 hook 按 `captured_at` 取新、时间相同 7577 优先，hook
+  SessionEnd 不要求 cwd。人工验收待过：四工具各跑一次安装/重启提示/忽略/
+  卸载，Codex 额外确认 `/hooks` 信任步骤；同格旧 Pi + 新 Claude 的取新规则、
+  卸载后不再提示、Unix 配置 mode 保持。实测载荷见
+  `docs/context/agent-hooks-experiment.md`。
 
 ## 平台验证
 

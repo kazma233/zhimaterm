@@ -32,7 +32,12 @@ use zhimaterm_base::ui::scrollbar::Scrollbar;
 use zhimaterm_base::ui::select;
 use zhimaterm_base::ui::select::{plain_select_popover, plain_select_row, select_backdrop, select_popover, select_row};
 use zhimaterm_base::ui::{DEFAULT_UI_FONT_SIZE, WindowAction, ui_rems};
+use zhimaterm_session::agent_hook::AgentHookTool;
+use zhimaterm_session::agent_hook_install::{self, HookInstallState, HookIntegrationStatus};
 use zhimaterm_terminal::backend::BackendKind;
+
+/// 带工具参数的窗口动作（逐工具安装/卸载）。
+pub type ToolWindowAction = Rc<dyn Fn(AgentHookTool, &mut Window, &mut App)>;
 
 /// 设置模态的交互装配：只有真正回外壳的语义动作。表单内部交互不经这里。
 pub struct ModalActions {
@@ -44,6 +49,13 @@ pub struct ModalActions {
   /// 点目录路径：用系统文件管理器打开回滚记录目录（ADR-039），
   /// 目录不存在时由外壳先建好再开。
   pub open_scrollback_dir: WindowAction,
+  /// 显式安装全部检测到的 Agent hooks（ADR-069 修订）。
+  pub install_agent_hooks: WindowAction,
+  /// 显式卸载全部 Agent hooks。
+  pub uninstall_agent_hooks: WindowAction,
+  /// 单工具安装/卸载：检测只作提示，未检测到也允许用户显式安装。
+  pub install_agent_hook: ToolWindowAction,
+  pub uninstall_agent_hook: ToolWindowAction,
   /// 「取消」：关闭表单。要窗口：关闭时把焦点还给会话
   pub cancel: WindowAction,
 }
@@ -175,6 +187,9 @@ pub struct SettingsForm {
   restore_agent_sessions: bool,
   /// PowerShell cwd 集成（ADR-070）：新开的 PowerShell 会话注入 OSC 7。
   powershell_cwd_integration: bool,
+  /// Agent hooks 的逐工具安装状态（ADR-069 修订）：打开设置时读一次，
+  /// 安装/卸载后由外壳刷新。
+  agent_hooks: Vec<HookIntegrationStatus>,
   /// macOS 上 ⌥ 键当 Alt（ADR-033）。默认关：保持系统原生特殊字符输入。
   option_as_alt: bool,
   /// 可选的等宽字体：打开表单时取一次（系统字体列表不会在运行中变化）
@@ -274,6 +289,7 @@ impl SettingsForm {
       restore_scrollback: current.restore_scrollback,
       restore_agent_sessions: current.restore_agent_sessions,
       powershell_cwd_integration: current.powershell_cwd_integration,
+      agent_hooks: agent_hook_install::status_all(),
       option_as_alt: current.option_as_alt,
       candidates,
       ui_candidates,
@@ -374,6 +390,12 @@ impl SettingsForm {
   /// 切换「重启后恢复 Agent 会话」（ADR-069）；生效仍由「应用」触发。
   pub fn toggle_restore_agent_sessions(&mut self, cx: &mut Context<Self>) {
     self.restore_agent_sessions = !self.restore_agent_sessions;
+    cx.notify();
+  }
+
+  /// 安装/卸载后刷新状态行；不改表单里的设置值。
+  pub fn refresh_agent_hook_status(&mut self, cx: &mut Context<Self>) {
+    self.agent_hooks = zhimaterm_session::agent_hook_install::status_all();
     cx.notify();
   }
 
@@ -650,6 +672,102 @@ fn field_column(tokens: &zhimaterm_base::theme::UiTokens, title: &str, control: 
     .gap(px(3.))
     .child(card::label(tokens, title))
     .child(control)
+}
+
+/// Agent hooks 安装区（ADR-069 修订）：逐工具状态 + 一对显式安装/卸载
+/// 按钮。安装会改工具自己的配置；卸载只删本应用写入的 handler。恢复命令
+/// 仍是基础模板，不能保证带回启动时的限制参数，说明文字必须写清。
+fn agent_hooks_section(
+  tokens: &zhimaterm_base::theme::UiTokens,
+  statuses: &[HookIntegrationStatus],
+  actions: &ModalActions,
+) -> gpui::Div {
+  let mut section = div()
+    .flex()
+    .flex_col()
+    .gap(px(4.))
+    .child(card::label(
+      tokens,
+      "Agent hooks（Claude Code / Codex / Grok / OpenCode）",
+    ))
+    .child(hint_line(
+      tokens,
+      "显式安装：只写入本应用的 hook 条目，不改用户已有 hook；安装 Codex 后还需在 Codex 的 /hooks 里信任。恢复使用基础 resume 命令，自定义启动参数可能不保留；SSH/WSL 不安装",
+    ));
+  for status in statuses {
+    let (state, detail, is_error) = match &status.state {
+      HookInstallState::NotInstalled => ("未安装".to_owned(), None, false),
+      HookInstallState::Installed => ("已安装".to_owned(), None, false),
+      HookInstallState::Partial { missing } => (
+        format!("部分安装（缺 {}）", missing.join(", ")),
+        Some(format!("缺少 hook 事件：{}", missing.join(", "))),
+        false,
+      ),
+      HookInstallState::Conflict(error) => ("配置冲突".to_owned(), Some(error.clone()), true),
+    };
+    let tool = status.tool;
+    let install = actions.install_agent_hook.clone();
+    let uninstall = actions.uninstall_agent_hook.clone();
+    let mut row = div().flex().flex_col().gap(px(2.)).child(hint_line(
+      tokens,
+      &format!("{}：{state} · {}", tool.label(), status.path.display()),
+    ));
+    if let Some(detail) = detail {
+      row = if is_error {
+        row.child(panel::error_line(tokens, &detail))
+      } else {
+        row.child(hint_line(tokens, &detail))
+      };
+    }
+    row = row.child(
+      div()
+        .flex()
+        .gap(px(6.))
+        .child(panel::secondary_button(
+          tokens,
+          format!("agent-hooks-install-{}", tool.id()),
+          "安装/修复",
+          None,
+          move |_, window, cx| install(tool, window, cx),
+        ))
+        .child(panel::secondary_button(
+          tokens,
+          format!("agent-hooks-uninstall-{}", tool.id()),
+          "卸载",
+          None,
+          move |_, window, cx| uninstall(tool, window, cx),
+        )),
+    );
+    section = section.child(row);
+  }
+  let install = actions.install_agent_hooks.clone();
+  let uninstall = actions.uninstall_agent_hooks.clone();
+  section.child(
+    div()
+      .flex()
+      .gap(px(6.))
+      .child(panel::secondary_button(
+        tokens,
+        "agent-hooks-install",
+        "安装/修复全部检测到",
+        None,
+        move |_, window, cx| install(window, cx),
+      ))
+      .child(panel::secondary_button(
+        tokens,
+        "agent-hooks-uninstall",
+        "卸载全部",
+        None,
+        move |_, window, cx| uninstall(window, cx),
+      )),
+  )
+}
+
+fn hint_line(tokens: &zhimaterm_base::theme::UiTokens, text: &str) -> gpui::Div {
+  div()
+    .text_size(ui_rems(11.))
+    .text_color(gpui::rgb(tokens.fg_muted))
+    .child(text.to_owned())
 }
 
 /// 一行放一组字体设置：字体下拉占剩余宽度，字号框定宽在右。定宽按 rem 标定：
@@ -1074,6 +1192,7 @@ impl ModalView for SettingsModal {
           }
         },
       ))
+      .child(agent_hooks_section(tokens, &form.agent_hooks, &self.actions))
       .child(checkbox_row(
         tokens,
         "toggle-restore-scrollback",
@@ -1651,6 +1770,10 @@ mod tests {
             apply: Rc::new(|_, _| {}),
             open_file: Rc::new(|_, _| {}),
             open_scrollback_dir: Rc::new(|_, _| {}),
+            install_agent_hooks: Rc::new(|_, _| {}),
+            uninstall_agent_hooks: Rc::new(|_, _| {}),
+            install_agent_hook: Rc::new(|_, _, _| {}),
+            uninstall_agent_hook: Rc::new(|_, _, _| {}),
             cancel: Rc::new(|_, _| {}),
           },
           error_banner: None,
@@ -1780,6 +1903,10 @@ mod tests {
             apply: Rc::new(|_, _| {}),
             open_file: Rc::new(move |_, _| opened.set(opened.get() + 1)),
             open_scrollback_dir: Rc::new(move |_, _| opened_dir.set(opened_dir.get() + 1)),
+            install_agent_hooks: Rc::new(|_, _| {}),
+            uninstall_agent_hooks: Rc::new(|_, _| {}),
+            install_agent_hook: Rc::new(|_, _, _| {}),
+            uninstall_agent_hook: Rc::new(|_, _, _| {}),
             cancel: Rc::new(|_, _| {}),
           },
           error_banner: None,

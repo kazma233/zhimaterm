@@ -110,6 +110,25 @@ _Avoid_: 目录同步、OSC 7 标题、shell 工作目录钩子（指散在脚�
 用户确认后 worker 才用白名单模板命令续接 Agent 自己的会话。
 _Avoid_: Agent 状态、Agent 快照、会话缓存（指把 transcript 或进程状态混进来的说法）
 
+**Agent hook（hook 过渡通道）**:
+没有原生 7577 的 Agent 通过工具自己的 hook/plugin 把 session id 与 cwd 交给
+`zhimaterm agent-hook` 的显式安装通道（ADR-069 修订）。命令带
+`--owner zhimaterm` 归属标记；只写 hook 状态，不写 7577 的 Agent 会话记录。
+_Avoid_: Agent 插件（OpenCode plugin 是其中一种实现）、hook 记录、静默注入
+
+**Hook 状态（AgentHookState）**:
+一格最近一次 hook 事件留下的 Set 状态，存于
+`<config>/agent-hooks/<会话编号>.json`（Unix 0600）。helper 与应用共用
+`agent-hooks/.lock` 做 set/clear/清理；Clear 只按 tool + session 条件删除，
+不要求 cwd 仍存在。恢复选择按 `captured_at` 与 7577 记录取新。
+_Avoid_: hook 会话记录（与 AgentSessionRecord 混称）、Agent 状态文件
+
+**Hook 总开关（agent-hooks/enabled）**:
+设置「重启后提示恢复 Agent 会话」在运行时的门控文件；关闭时 helper 在锁内
+直接退出，已在途的旧进程也不能在清理之后写回。它与 hook 状态文件同目录，
+不属于编号记录。
+_Avoid_: hook 设置、Agent 开关
+
 **程序恢复报告（OSC 7577）**:
 前台程序通过 `ESC ] 7577 ; ...` 自报「重启后用什么 argv/cwd 恢复我」的终端协议
 （ADR-069）。每个本地 PTY 一条随机 `OSC7577_TOKEN`；报告必须带 SHA-256 MAC、时间窗

@@ -400,6 +400,32 @@ degenerate 配置），跳板密码询问会被目标条目的凭据自动应答
 - SSH、WSL、tmux 内的 Pi 不出现恢复提示（v1 边界）。
 - 多格同 cwd 各自恢复自己的会话；记录文件在 Unix 上权限为 0600。
 
+## Agent hooks（2026-12-05，ADR-069 修订，待人工验收）
+
+- 设置 → 会话记录 → Agent hooks：逐工具状态可见，每行有「安装/修复」与
+  「卸载」；检测只作提示，PATH/配置目录都检测不到时仍能显式安装。安装只改
+  本应用条目，用户已有 hook 保留；卸载无匹配时不重写文件，卸载成功后旧 hook
+  状态与提示清掉，重启不再提示该 hook 会话。
+- Claude Code：安装后新开/reopen 会话，重启应用出现恢复提示；Codex：安装后
+  还要在 Codex `/hooks` 里信任，否则不会产生状态；Grok：独立
+  `~/.grok/hooks/zhimaterm-agent.json` 与用户条目合并；OpenCode：
+  `plugins/zhimaterm-agent.js` 在 server 共享时只按尽力而为验收。
+- 同一格先跑 Pi（留下旧 7577 记录）再跑 Claude：重启应提示较新的 Claude
+  会话；时间相同才提示 Pi。带 `-t read` 等自定义参数的 Pi 仍展示“手动恢复”
+  提示，但不能压掉更新的 hook 会话。反过来，Pi 正常退出后，更早的 Claude
+  hook 不应再次冒出来。
+- hook 的 SessionEnd 在项目目录已删除时仍能清掉状态；SessionStart 的 cwd
+  无效时不建立状态。
+- hook 恢复使用基础 resume 命令，设置页已提示「可能丢失自定义启动参数」；
+  带自定义参数的会话不承诺完整回放。
+- 关闭「重启后提示恢复 Agent 会话」后，hook helper 与 7577 都不再产生新提示，
+  旧状态清空；重新打开后从下一次合法事件开始记录。总开关写盘失败时设置页
+  显示错误，而不是只写日志。
+- OpenCode plugin 的 helper 路径失效时不打断 server；`session.deleted` 不带
+  cwd 也能清状态；高频 `session.updated` 不重复写同一 (session, cwd)。
+- Unix 上安装/卸载 Claude/Codex 配置后，原文件 mode 保持；新文件为 0600；
+  若配置是 dotfiles 符号链接，链接本身保留。
+
 ## PowerShell cwd 同步（2026-12-04，ADR-070，待人工验收）
 
 - Windows 设置 → 新会话 → 「PowerShell 工作目录同步」默认开；关闭时行为
@@ -410,3 +436,13 @@ degenerate 配置），跳板密码询问会被目标条目的凭据自动应答
 - 在 PowerShell 里 `cd Registry::HKEY_CURRENT_USER` 后退出：不应把注册表
   路径写进工作区；恢复仍落在最后一个文件系统目录。
 - 关闭设置后已开会话不受影响，新会话回到 PEB 行为。
+
+## WSL cwd（当前不支持，2026-12-05 明确）
+
+- WSL 格 `cd /tmp` → 退出应用 → 重启：仍落在 Linux home（`--cd ~`），
+  不恢复 `/tmp`。这是当前边界，不是回归。
+- 原因：`SavedNode::Wsl` 不存 cwd，启动命令固定 `--cd ~`；OSC 7 接收端
+  虽对本地会话启用，但 WSL 的 Linux 路径在 Windows 宿主上不是可恢复的
+  绝对目录，且 WSL 没有 PEB fallback。详见 ADR-039 2026-12-05 修订。
+- 验收要求：不要把「WSL 也接收 OSC 7」误判成「WSL cwd 已恢复」；在
+  新增 WSL shell integration 与 Linux 路径持久化之前，本条按不支持验收。

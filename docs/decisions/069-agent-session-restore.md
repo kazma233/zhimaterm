@@ -112,3 +112,48 @@ Claude Code/Codex/Grok/OpenCode 目前可用的 session id 来源不同（hooks
   hook 契约把事件关联回格的预留键；契约落地之前终端自身不读取它。
 - `captured_at` 是终端接受报告的本地时间，不是程序自报的 `time`（后者只
   用于时间窗与单调性校验）。
+
+## 修订（2026-12-05）：hook 过渡通道落地与恢复边界
+
+- **hook 不写 `agent-sessions`**：Claude Code/Codex/Grok/OpenCode 的 hook
+  只写 `<config>/agent-hooks/<number>.json`（`set`/`clear`，私有原子写）。
+  7577 记录由 worker 独占；hook 状态由 helper 与应用共用一把跨进程锁
+  `<config>/agent-hooks/.lock`，运行期的 set/clear、忽略、清空与总开关都在
+  锁内，避免旧 `SessionEnd` 删掉新 `SessionStart`，也避免关闭开关后在清理
+  之后写回；启动孤儿清理发生在任何 Agent 启动之前。
+  `ZHIMATERM_PANE_ID` 之外，本地宿主 PTY 还注入 `ZHIMATERM_AGENT_HOOKS=1`；
+  helper 在锁内检查 `<config>/agent-hooks/enabled`，运行中关掉设置后旧进程
+  也写不进。
+- **hook 配置必须显式安装，检测只作提示**：设置页逐工具提供“安装/修复 /
+  卸载”，CLI 为 `agent-hooks install|uninstall|status [--tool <id>]`。应用
+  启动/升级不自动改写工具配置；配置文件解析失败或形态不属于本应用时拒绝
+  写入/删除。Claude/Codex/Grok 合并 JSON（Grok 的独立文件也合并，不覆盖
+  用户条目），OpenCode 写 `plugins/zhimaterm-agent.js`（server 共享时按格
+  归属只能尽力而为）。
+- **ownership 用显式标记**：helper 命令带 `--owner zhimaterm`；Claude 的
+  exec form 按 `args` 精确匹配，Codex/Grok 按 command 结构匹配，不用
+  `contains("agent-hook")`。早场安装留下的无 `--owner` 精确旧形状会在
+  安装/卸载时迁移，避免双份 handler。卸载无匹配时不重写用户文件；OpenCode
+  plugin 不是本应用生成的形态时拒绝覆盖或删除。
+- **hook 恢复使用基础模板**：hook 输入只有 session id/cwd，没有启动参数；
+  M2 不读取进程树，因此恢复命令仍为 `claude --resume <id>` 等基础形式，
+  设置页明确提示“可能丢失自定义启动参数”。业界（cmux 的基础 resume、tty7
+  的原 flags 回放、herdr-agent-resume/herdr-wake 的 flag 重建）并不统一；
+  本仓选择先保证可恢复和不执行任意命令。后续若改为读取 argv，必须先定义
+  allowlist、安全 quoting 与“读不到就不提供一键恢复”的降级口径。
+- **恢复选择**：7577 与 hook 都按 `captured_at` 取最新，时间相同才让 7577
+  优先（它有 token/MAC/pid 校验）。最新记录即使 `simple_resume_command()`
+  为 `None` 也展示“自定义参数，手动恢复”，不回退到更旧的可恢复会话。
+  当选中的 7577 记录不晚于 hook 时，应用清掉过期 hook 兜底，避免 Pi 正常
+  退出后旧 Claude 提示回魂。hook 的 Clear 不要求 cwd 仍存在；Set 才要求
+  绝对且存在的目录。
+- **卸载/关闭**：卸载 hooks 只清 hook 状态，不删 Pi 的 7577 记录；关闭设置
+  清 hook 状态并撤下 UI 提示；7577 worker 在关闭后不再接受 Set 报告。总开关
+  写入失败必须在设置页报错，不能只写日志。
+- **OpenCode 可靠性**：plugin 的 `spawn` 挂 `error`/stdin error 监听；
+  `session.deleted` 无 cwd 也发 Clear；`session.updated` 按 (session, cwd)
+  去重。共享 server 的格归属仍按尽力而为验收。
+- **外部配置权限**：安装/卸载保留原文件 mode；新文件按 0600 创建；符号
+  链接写穿目标，不把 dotfiles 链接替换成普通文件。
+- 实测记录见 `docs/context/agent-hooks-experiment.md`；WSL/SSH 仍不注入
+  hook 环境，Agent 恢复与 WSL cwd 均不在本修订范围。

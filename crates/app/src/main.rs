@@ -30,6 +30,11 @@ use app::ZhimaTermApp;
 use zhimaterm_base::input::{Quit, app_key_bindings};
 
 fn main() {
+  // hook helper 是 Agent 子进程里的内部 CLI：必须在诊断与 GUI 初始化之前
+  // 分流，不能因为一次 hook 事件拉起窗口或写进程日志。
+  if let Some(code) = zhimaterm_session::agent_hook::maybe_run_cli() {
+    std::process::exit(code);
+  }
   // 必须在平台初始化之前：GPUI 创建渲染设备时已经在用 log 记录诊断信息。
   let diagnostics = zhimaterm_base::diagnostics::init(zhimaterm_base::diagnostics::BuildInfo {
     name: "ZhimaTerm",

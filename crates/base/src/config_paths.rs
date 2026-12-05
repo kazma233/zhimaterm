@@ -45,6 +45,12 @@ pub fn agent_sessions_dir() -> Result<PathBuf> {
   Ok(config_dir()?.join("agent-sessions"))
 }
 
+/// Agent hooks 的会话状态目录（ADR-069 修订）：每格一个 `<会话编号>.json`，
+/// 与 7577 记录分开，避免 hook 成为第二个恢复记录写方。
+pub fn agent_hooks_dir() -> Result<PathBuf> {
+  Ok(config_dir()?.join("agent-hooks"))
+}
+
 /// Shell 集成脚本目录（ADR-070）：PowerShell 等 shell 的只读启动脚本。
 pub fn shell_integration_dir() -> Result<PathBuf> {
   Ok(config_dir()?.join("shell-integration"))
@@ -69,6 +75,48 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
   let temp = PathBuf::from(temp);
   std::fs::write(&temp, bytes)?;
   std::fs::rename(&temp, path)
+}
+
+/// 原子写外部工具配置：保留原文件权限，新文件按 0600 创建。外部工具配置
+/// 可能含 API key，`write_atomic` 用默认 umask 生成临时文件，Unix 上会把
+/// 0600 改成 0644；这里让临时文件从创建起就带目标权限。符号链接写到
+/// 它指向的目标，保留 dotfiles 的链接本身。
+pub fn write_atomic_preserving_mode(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+  let target = match std::fs::symlink_metadata(path) {
+    Ok(metadata) if metadata.file_type().is_symlink() => std::fs::canonicalize(path)?,
+    _ => path.to_path_buf(),
+  };
+  if let Some(parent) = target.parent() {
+    std::fs::create_dir_all(parent)?;
+  }
+  let mut temp = target.as_os_str().to_os_string();
+  temp.push(format!(".{}.tmp", std::process::id()));
+  let temp = PathBuf::from(temp);
+  match std::fs::remove_file(&temp) {
+    Ok(()) => {}
+    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+    Err(error) => return Err(error),
+  }
+  #[cfg(unix)]
+  {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let mode = std::fs::metadata(&target)
+      .map(|metadata| metadata.permissions().mode() & 0o777)
+      .unwrap_or(0o600);
+    let mut file = std::fs::OpenOptions::new()
+      .write(true)
+      .create_new(true)
+      .mode(mode)
+      .open(&temp)?;
+    file.write_all(bytes)?;
+  }
+  #[cfg(not(unix))]
+  {
+    std::fs::write(&temp, bytes)?;
+  }
+  std::fs::rename(&temp, target)
 }
 
 /// 原子写私有文件：与 [`write_atomic`] 同一替换语义，额外保证 Unix 上
@@ -151,6 +199,44 @@ mod tests {
     std::fs::create_dir_all(temp_sibling(&path)).expect("占住临时位");
     assert!(write_atomic(&path, b"new").is_err());
     assert_eq!(std::fs::read(&path).unwrap(), b"old", "失败不得破坏旧文件");
+  }
+
+  /// 外部工具配置的原子写：保留原 mode；新文件按 0600 创建，避免把
+  /// 用户原本 0600 的 API key 配置改成 0644。
+  #[test]
+  #[cfg(unix)]
+  fn preserving_write_keeps_existing_mode_and_defaults_new_files_to_0600() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = temp_dir("preserve-mode");
+    let path = dir.join("settings.json");
+    std::fs::write(&path, b"old").expect("准备旧内容");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).expect("设置旧 mode");
+    super::write_atomic_preserving_mode(&path, b"new").expect("保留 mode 写入");
+    assert_eq!(std::fs::read(&path).unwrap(), b"new");
+    assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+
+    let created = dir.join("new.json");
+    super::write_atomic_preserving_mode(&created, b"{}").expect("新文件写入");
+    assert_eq!(std::fs::metadata(&created).unwrap().permissions().mode() & 0o777, 0o600);
+    let _ = std::fs::remove_dir_all(&dir);
+  }
+
+  /// dotfiles 常用符号链接管理工具配置；写穿目标，不把链接替换成普通文件。
+  #[test]
+  #[cfg(unix)]
+  fn preserving_write_follows_symlink_targets() {
+    use std::os::unix::fs::symlink;
+
+    let dir = temp_dir("preserve-symlink");
+    let target = dir.join("target.json");
+    let link = dir.join("settings.json");
+    std::fs::write(&target, b"old").expect("准备目标");
+    symlink(&target, &link).expect("建符号链接");
+    super::write_atomic_preserving_mode(&link, b"new").expect("写穿符号链接");
+    assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+    assert_eq!(std::fs::read(&target).unwrap(), b"new");
+    let _ = std::fs::remove_dir_all(&dir);
   }
 
   /// 私有写盘（ADR-069）：Unix 上文件从创建起就是 0600，且同样原子替换。

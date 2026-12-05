@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use super::agent::{self, AgentSessionRecord};
+use super::agent::{self, AgentRecordIdentity, AgentSessionRecord};
 use super::osc::OscScanner;
 use super::program_resume::{self, ReportAction};
 use super::scrollback;
@@ -757,6 +757,11 @@ impl AgentResumeState {
         }
       }
       ReportAction::Set { argv, cwd } => {
+        // 设置关闭时 path 为 None：报告不能只留在内存里再弹提示，否则
+        // “关闭后停止记录”对 7577 不成立。
+        let Some(path) = &self.path else {
+          return;
+        };
         let Some((tool, session_id)) = agent::infer_tool_and_session(&argv) else {
           log::debug!(target: "zhimaterm_session", "agent.resume_report_ignored reason=unknown_tool");
           return;
@@ -769,9 +774,7 @@ impl AgentResumeState {
           return;
         };
         let record = AgentSessionRecord::new(tool, Some(session_id), cwd, argv, now, report.pid);
-        if let Some(path) = &self.path
-          && let Err(error) = record.write_to(path)
-        {
+        if let Err(error) = record.write_to(path) {
           log::warn!(target: "zhimaterm_session", "agent.record_write_failed error={error:#}");
           return;
         }
@@ -797,8 +800,20 @@ impl AgentResumeState {
     emit_control(control, ControlEvent::AgentSession(None));
   }
 
-  fn discard(&mut self, control: &Sender<ControlEvent>) {
-    self.clear(control);
+  fn discard(&mut self, expected: AgentRecordIdentity, control: &Sender<ControlEvent>) {
+    let matches_live = self.record.as_ref().is_some_and(|record| record.identity() == expected);
+    // 重启后 offer 来自磁盘，worker 内存里还没有本轮报告；此时仍要按 expected
+    // 身份核对磁盘记录，否则「忽略」删不掉旧记录。
+    let matches_disk = self.record.is_none()
+      && self.path.as_ref().is_some_and(|path| {
+        AgentSessionRecord::load_from(path)
+          .ok()
+          .flatten()
+          .is_some_and(|record| record.identity() == expected)
+      });
+    if matches_live || matches_disk {
+      self.clear(control);
+    }
   }
 
   /// 运行中开关记录：关闭时删除本格文件并撤下 UI 状态；打开只换路径，
@@ -1222,8 +1237,8 @@ fn apply_command(
         dirty: true,
       })
     }
-    SessionCommand::DiscardAgent => {
-      agent_resume.discard(control);
+    SessionCommand::DiscardAgent(expected) => {
+      agent_resume.discard(expected, control);
       Ok(CommandOutcome {
         closing: false,
         dirty: false,
@@ -2184,6 +2199,12 @@ mod tests {
     assert!(!path.exists(), "关掉记录即删本格文件");
     assert!(matches!(rx.try_recv(), Ok(ControlEvent::AgentSession(None))));
 
+    // 关闭后仍在运行的 Pi 继续发 7577：不能只把记录留在内存里再弹提示。
+    let disabled = resume_report(token, pid, super::unix_now(), "disabled", &dir);
+    state.filter(Cow::Borrowed(disabled.as_bytes()), &tx);
+    assert!(!path.exists(), "关闭后不得落盘");
+    assert!(rx.try_recv().is_err(), "关闭后不得再发恢复事件");
+
     state.set_path(Some(path.clone()), &tx);
     assert!(!path.exists(), "关闭时清掉的记录不会凭内存补写");
     let again = resume_report(token, pid, super::unix_now(), "abc", &dir);
@@ -2193,6 +2214,46 @@ mod tests {
 
     state.set_path(Some(other.clone()), &tx);
     assert!(other.exists(), "已有记录应立即补写到新路径");
+    let _ = std::fs::remove_dir_all(&dir);
+  }
+
+  /// 用户点「忽略」带的 expected identity 只清匹配记录；迟到的报告已经换成
+  /// 新会话时，旧提示不能把新记录删掉。
+  #[test]
+  fn agent_discard_only_clears_the_matching_identity() {
+    use super::AgentResumeState;
+
+    let token = "test-token-0123456789";
+    let dir = temp_dir("agent-discard");
+    let path = dir.join("1.json");
+    let pid = std::process::id();
+    let (tx, rx) = bounded(8);
+    let mut state = AgentResumeState::new(Some(token.to_owned()), Some(path.clone()), Some(pid));
+    let report = resume_report(token, pid, super::unix_now(), "abc", &dir);
+    state.filter(Cow::Borrowed(report.as_bytes()), &tx);
+    let record = crate::AgentSessionRecord::load_from(&path).unwrap().unwrap();
+    assert!(rx.try_recv().is_ok());
+
+    let stale = crate::AgentRecordIdentity {
+      captured_at: record.captured_at + 1,
+      ..record.identity()
+    };
+    state.discard(stale, &tx);
+    assert!(path.exists(), "不匹配的 ignore 不能删新记录");
+    assert!(rx.try_recv().is_err());
+
+    state.discard(record.identity(), &tx);
+    assert!(!path.exists());
+    assert!(matches!(rx.try_recv(), Ok(ControlEvent::AgentSession(None))));
+
+    // 重启后 worker 内存里没有本轮报告；忽略仍要能删掉盘上的旧记录。
+    let restart_path = dir.join("2.json");
+    let restart_record = crate::AgentSessionRecord::new("pi", Some("restart".to_owned()), dir.clone(), vec![], 2, pid);
+    restart_record.write_to(&restart_path).unwrap();
+    let mut restarted = AgentResumeState::new(Some(token.to_owned()), Some(restart_path.clone()), Some(pid));
+    restarted.discard(restart_record.identity(), &tx);
+    assert!(!restart_path.exists(), "重启后的旧记录也应被忽略删除");
+    assert!(matches!(rx.try_recv(), Ok(ControlEvent::AgentSession(None))));
     let _ = std::fs::remove_dir_all(&dir);
   }
 

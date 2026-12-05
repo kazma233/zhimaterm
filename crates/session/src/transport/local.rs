@@ -132,6 +132,9 @@ pub(super) fn open(
       let token = crate::program_resume::new_token();
       command.env("OSC7577_TOKEN", &token);
       command.env("ZHIMATERM_PANE_ID", number.to_string());
+      // hook 通道的环境门控：WSL/SSH 不注入，避免跨边界伪造恢复状态。
+      // helper 仍会检查设置生成的总开关文件，运行中关掉设置后旧进程也写不进。
+      command.env("ZHIMATERM_AGENT_HOOKS", "1");
       Some(token)
     }
     #[cfg(windows)]

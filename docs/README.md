@@ -91,13 +91,14 @@
 - [ADR-066：退役 SSH 会话输出日志（「记录」）](decisions/066-retire-session-output-log.md)：整条「记录」链删除（UI、记录模态、recorder 门面、output_log 文件机制、SessionConfig.pane 与 LoggingStopped）；保留 SFTP 操作历史与本地回滚；既有 logs/ 文件不主动清理。
 - [ADR-067：控制台布局收敛——左栏三段、网格下阻塞提示与 toast 回执](decisions/067-sidebar-segments-and-inline-notices.md)：删除底栏与右侧停靠面板；左侧栏改为会话/运行/SFTP 三段 + 新建入口；SSH 监控与本地探针进运行段，SFTP 进侧栏；阻塞态改为网格下方内联提示块，回执走窗口级 toast。
 - [ADR-068：进程诊断日志与 panic 报告](decisions/068-crash-diagnostics.md)：`<config>/diagnostics/` 下每次运行独立 app 日志与 panic 报告；hook 直接落盘、带 location/backtrace/日志尾部；libghostty-vt 核心日志经 `SysOption::LOG` 进入同一日志；与 ADR-066 退役的会话输出日志分离；原生崩溃仍由 OS 工件覆盖。
-- [ADR-069：Agent 会话恢复与 OSC 7577](decisions/069-agent-session-restore.md)：本地宿主格接入程序自报恢复命令；token/MAC/pid 校验、按会话编号私有落盘、重启后提示确认（默认不自动执行）；仅恢复 Agent CLI 自己的 resume 会话，SSH/WSL/tmux 后置。
+- [ADR-069：Agent 会话恢复与 OSC 7577](decisions/069-agent-session-restore.md)：本地宿主格接入程序自报恢复命令；token/MAC/pid 校验、按会话编号私有落盘、重启后提示确认（默认不自动执行）；Claude/Codex/Grok/OpenCode 的 hook 过渡通道独立落盘、逐工具显式安装，7577 与 hook 按 `captured_at` 取新（时间相同 7577 优先），hook 恢复用基础模板；仅恢复 Agent CLI 自己的 resume 会话，SSH/WSL/tmux 后置。
 - [ADR-070：PowerShell 工作目录同步（OSC 7）](decisions/070-powershell-cwd-integration.md)：可选会话级 prompt 包装上报 cwd，不修改 `$PROFILE`；OSC 7 仅在本地会话且设置开启时接收，收到后以它代替 PEB 采样。
 
 ## 背景与调研（`context/`）
 
 - [ssh-agent 图解](context/ssh-agent-explained.md)：面向不熟悉 SSH 内部的读者，讲清 agent 与转发在做什么。
 - [SSH 转发与跳板机入门](context/ssh-forward-vs-jump-host-primer.md)：本地/远程/动态转发的区别与跳板机选型。
+- [Agent hooks 实验记录](context/agent-hooks-experiment.md)：Claude/Codex/Grok/OpenCode 的真实 hook 载荷、安装落点、OpenCode v2 plugin 形状与业界 argv 口径（ADR-069 修订）。
 - [中文拼音输入排障](context/ime-pinyin-troubleshooting.md)：三层叠加假象的排查路径与可复用诊断方法（ADR-033）。
 - [死会话裸键失灵排障](context/dead-session-key-focus-troubleshooting.md)：blur 落点到「无焦点」导致按键派发不经过应用层的根因与 gpui 焦点派发事实。
 - [叠放模态滚动失效排障](context/overlay-stack-scroll-troubleshooting.md)：同名 id 滚动容器共用元素状态槽导致上层滚不动的根因、取证路径与叠层组件树的唯一 id 要求（ADR-044 修订）。

@@ -32,6 +32,7 @@ use zhimaterm_base::ui::input::{ImeComposition, TextInput};
 use zhimaterm_base::ui::menu;
 use zhimaterm_base::ui::ui_rems;
 use zhimaterm_session as session;
+use zhimaterm_session::agent_hook::{AgentHookStore, AgentHookTool};
 use zhimaterm_session::{
   CommandError, ControlEvent, ForwardEvent, LocalShell, MonitorEvent, MonitorSample, PointerShape, RuntimeParams,
   Session, SessionConfig, SessionEvent, SessionTarget, StartupSize,
@@ -130,6 +131,29 @@ struct ConfirmOpen {
   path: std::path::PathBuf,
   line: Option<u32>,
   column: Option<u32>,
+}
+
+/// 恢复提示的来源。忽略/卸载时要按来源决定清哪一侧：hook 状态可删，
+/// Pi 的 7577 记录不能因为一次 hook 卸载被误删。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AgentOfferSource {
+  Native,
+  Hook,
+}
+
+#[derive(Clone, Debug)]
+pub struct AgentOffer {
+  pub record: zhimaterm_session::AgentSessionRecord,
+  pub source: AgentOfferSource,
+}
+
+/// 7577 已经给出新的当前会话时，旧 hook 状态只是过期兜底；按 captured_at
+/// 只删不晚于它的那份，避免 Pi 正常退出后又弹回更旧的 Claude 会话。
+fn prune_hook_older_than(path: Option<&std::path::Path>, captured_at: u64) {
+  let Some(path) = path else {
+    return;
+  };
+  let _ = AgentHookStore::remove_older_than(path, captured_at);
 }
 
 pub struct TerminalView {
@@ -268,8 +292,11 @@ pub struct TerminalView {
   /// Agent 恢复记录文件（ADR-069）：本地宿主格恒有路径，开关态另记；
   /// SSH/WSL 为 None。
   agent_record: Option<std::path::PathBuf>,
+  /// Agent hook 状态文件（ADR-069 修订）：与 7577 记录分开；用户忽略时
+  /// 两处一起删。SSH/WSL 为 None。
+  agent_hook: Option<std::path::PathBuf>,
   /// 重启后待用户确认的恢复记录；确认或忽略后撤下。
-  agent_offer: Option<zhimaterm_session::AgentSessionRecord>,
+  agent_offer: Option<AgentOffer>,
 }
 
 /// 会话固有的、由设置决定的参数：随格构造定型，重连沿用同一份。
@@ -302,7 +329,8 @@ impl TerminalView {
     params: SessionParams,
     scrollback: Option<std::path::PathBuf>,
     agent_record: Option<std::path::PathBuf>,
-    remembered_agent: Option<zhimaterm_session::AgentSessionRecord>,
+    agent_hook: Option<std::path::PathBuf>,
+    remembered_agent: Option<AgentOffer>,
     hooks: SessionHooks,
   ) -> Self {
     // 来源在会话建立前就确定，标题栏据此标明这是本地还是远端会话；
@@ -362,6 +390,11 @@ impl TerminalView {
     let dead_focus = cx.focus_handle();
 
     Self::watch_events(events, 0, cx);
+    if let Some(offer) = remembered_agent.as_ref()
+      && offer.source == AgentOfferSource::Native
+    {
+      prune_hook_older_than(agent_hook.as_deref(), offer.record.captured_at);
+    }
 
     let mut view = Self {
       focus,
@@ -380,6 +413,7 @@ impl TerminalView {
       backend_badge_done: false,
       scrollback,
       agent_record,
+      agent_hook,
       agent_offer: remembered_agent,
       last_size: Rc::new(Cell::new(grid::GridGeometry::default())),
       offsets_cache: Rc::new(RefCell::new(grid::OffsetsCache::default())),
@@ -905,29 +939,62 @@ impl TerminalView {
   /// 用户点「恢复」：只把记录交给 worker，由 worker 折算固定模板命令并写入
   /// 交互式 shell；视图不拼命令、不直接碰 PTY。
   fn resume_agent(&mut self, cx: &mut Context<Self>) {
-    let Some(record) = self.agent_offer.take() else {
+    let Some(offer) = self.agent_offer.take() else {
       return;
     };
-    match self.session.resume_agent(record.clone()) {
+    match self.session.resume_agent(offer.record.clone()) {
       Ok(()) => {
         zhimaterm_base::ui::toast::info(cx, "正在恢复 Agent 会话…".to_owned());
       }
       Err(error) => {
-        self.agent_offer = Some(record);
+        self.agent_offer = Some(offer);
         zhimaterm_base::ui::toast::error(cx, format!("无法恢复 Agent 会话：{error}"));
       }
     }
     cx.notify();
   }
 
-  /// 用户点「忽略」：撤下提示并删除记录，避免下次重启再问。
+  /// 用户点「忽略」：撤下提示并删除仍属于该 session 的记录。hook 文件可能
+  /// 已经被新会话覆盖，按 tool + session id 条件删除，不能无条件删。
   fn dismiss_agent_offer(&mut self, cx: &mut Context<Self>) {
-    if let Err(error) = self.session.discard_agent_record() {
+    let Some(offer) = self.agent_offer.take() else {
+      return;
+    };
+    if let Err(error) = self.session.discard_agent_record(offer.record.identity()) {
+      self.agent_offer = Some(offer);
       zhimaterm_base::ui::toast::error(cx, format!("无法删除 Agent 会话记录：{error}"));
       return;
     }
-    self.agent_offer = None;
+    if let (Some(path), Some(tool), Some(session_id)) = (
+      self.agent_hook.as_ref(),
+      AgentHookTool::parse(&offer.record.tool),
+      offer.record.session_id.as_deref(),
+    ) && let Err(error) = AgentHookStore::remove_if(path, tool, session_id)
+    {
+      self.agent_offer = Some(offer);
+      zhimaterm_base::ui::toast::error(cx, format!("无法删除 Agent hook 状态：{error:#}"));
+      return;
+    }
     cx.notify();
+  }
+
+  /// 设置关闭或卸载 hook 后撤下提示；只动内存，文件由对应清理入口负责。
+  pub fn clear_agent_offer(&mut self, cx: &mut Context<Self>) {
+    if self.agent_offer.take().is_some() {
+      cx.notify();
+    }
+  }
+
+  /// 只撤 hook 来源的提示；`tool` 为 None 表示全部 hook。
+  pub fn clear_hook_offer(&mut self, tool: Option<&str>, cx: &mut Context<Self>) {
+    let should_clear = self
+      .agent_offer
+      .as_ref()
+      .is_some_and(|offer| offer.source == AgentOfferSource::Hook && tool.is_none_or(|tool| offer.record.tool == tool));
+    if should_clear {
+      self.agent_offer = None;
+      cx.notify();
+    }
   }
 
   /// 设置里的编辑器档位（ADR-055）：应用层在会话建立与设置应用时推送，
@@ -1072,6 +1139,9 @@ impl TerminalView {
           // 运行中的新报告会撤下重启时的旧提示；None = 程序 clear/用户丢弃。
           // 两种情况都可能改变提示是否显示：撤下和出现一样要触发重绘，否则
           // 内联提示会留到下一次无关的重画才消失。
+          if let Some(record) = &record {
+            prune_hook_older_than(self.agent_hook.as_deref(), record.captured_at);
+          }
           let was_offered = self.agent_offer.take().is_some();
           if was_offered || record.is_some() {
             cx.notify();
@@ -2310,7 +2380,8 @@ impl TerminalView {
       }
       // 重启恢复提示（ADR-069）：首帧已到（shell 已在提示符附近）才显示；
       // 只给鼠标动作，用户确认前不执行任何恢复命令。
-      if let Some(record) = self.agent_offer.clone() {
+      if let Some(offer) = self.agent_offer.clone() {
+        let record = offer.record;
         let can_resume = record.simple_resume_command().is_some();
         let view = cx.entity();
         let resume_view = view.clone();
@@ -2716,6 +2787,28 @@ mod terminal_view_tests {
   use std::sync::Arc;
   use std::time::Duration;
   use zhimaterm_terminal::TerminalLink;
+
+  /// 7577 报告不晚于已有 hook 状态时，旧 hook 状态应被删掉；反过来保留。
+  #[test]
+  fn superseded_hook_state_is_removed_by_a_newer_native_report() {
+    let dir = std::env::temp_dir().join(format!("zhimaterm-prune-hook-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("7.json");
+    let state = serde_json::json!({
+      "version": 1,
+      "tool": "claude",
+      "session_id": "abc",
+      "cwd": dir,
+      "captured_at": 5
+    });
+    std::fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
+    super::prune_hook_older_than(Some(&path), 4);
+    assert!(path.exists(), "更新的 hook 状态不能被旧 7577 报告删掉");
+    super::prune_hook_older_than(Some(&path), 5);
+    assert!(!path.exists(), "7577 报告不晚于 hook 时删掉过期兜底");
+    let _ = std::fs::remove_dir_all(&dir);
+  }
 
   /// 回看标记整体 1s 内线性淡出：刚滚动时全实，半程 50%，1s 到期不再绘制。
   #[test]

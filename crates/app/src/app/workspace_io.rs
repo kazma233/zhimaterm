@@ -6,7 +6,9 @@ use std::time::Duration;
 use gpui::{App, Context, Window};
 
 use crate::views::panes::PaneTree;
+use crate::views::terminal_view::{AgentOffer, AgentOfferSource};
 use crate::workspace;
+use zhimaterm_session::agent_hook::{AgentHookStore, AgentHookTool};
 use zhimaterm_session::{AgentSessionRecord, LocalShell, SessionTarget, session_number_of};
 
 use super::{MAX_SESSIONS, Tab, ZhimaTermApp};
@@ -177,11 +179,11 @@ impl ZhimaTermApp {
       let _ = self.clear_agent_records();
       return;
     }
-    prune_unreferenced(
-      &dir,
-      &self.referenced_numbers(cx),
-      zhimaterm_session::agent::record_number_of,
-    );
+    let referenced = self.referenced_numbers(cx);
+    prune_unreferenced(&dir, &referenced, zhimaterm_session::agent::record_number_of);
+    if let Ok(hooks) = zhimaterm_base::config_paths::agent_hooks_dir() {
+      prune_unreferenced(&hooks, &referenced, zhimaterm_session::agent_hook::record_number_of);
+    }
   }
 
   /// 清掉 Agent 记录目录里的全部记录（设置关闭「重启后恢复 Agent 会话」时）。
@@ -190,7 +192,17 @@ impl ZhimaTermApp {
       .map_err(|error| format!("无法定位 Agent 会话记录目录：{error:#}"))?;
     remove_numbered_files(&dir, zhimaterm_session::agent::record_number_of)
       .map_err(|error| format!("清理 Agent 会话记录目录失败：{error}"))?;
-    Ok(())
+    self.clear_agent_hook_records(None)
+  }
+
+  /// 卸载 hook 或设置关闭时清 hook 状态；`tool` 为 None 表示全部。
+  pub(super) fn clear_agent_hook_records(&self, tool: Option<AgentHookTool>) -> Result<(), String> {
+    match tool {
+      Some(tool) => AgentHookStore::clear_tool(tool),
+      None => AgentHookStore::clear_all(),
+    }
+    .map(|_| ())
+    .map_err(|error| format!("清理 Agent hook 状态目录失败：{error:#}"))
   }
 
   /// 窗口几何防抖写（500ms）：拖拽/缩放期间只记录代际，停下来后写最后一次。
@@ -291,15 +303,40 @@ fn prune_unreferenced(dir: &std::path::Path, referenced: &HashSet<usize>, number
 
 /// 按 ADR-069 取回某格的 Agent 会话记录：开关关闭或不是本地宿主格时没有
 /// 记录文件可取。
-fn remembered_agent(target: &SessionTarget, number: usize, enabled: bool) -> Option<AgentSessionRecord> {
+fn remembered_agent(target: &SessionTarget, number: usize, enabled: bool) -> Option<AgentOffer> {
   if !enabled {
     return None;
   }
-  let path = super::sessions::agent_record_file_for(target, number)?;
-  AgentSessionRecord::load_from(&path)
-    .ok()
-    .flatten()
+  let native = super::sessions::agent_record_file_for(target, number)
+    .and_then(|path| AgentSessionRecord::load_from(&path).ok().flatten())
     .and_then(restorable_agent)
+    .map(|record| AgentOffer {
+      record,
+      source: AgentOfferSource::Native,
+    });
+  let hook = super::sessions::agent_hook_file_for(target, number)
+    .and_then(|path| {
+      zhimaterm_session::agent_hook::AgentHookState::load_from(&path)
+        .ok()
+        .flatten()
+    })
+    .map(|state| state.record())
+    .and_then(restorable_agent)
+    .map(|record| AgentOffer {
+      record,
+      source: AgentOfferSource::Hook,
+    });
+  newest_offer(native, hook)
+}
+
+/// 7577 与 hook 按 `captured_at` 取新；时间相同才 7577 优先（它有
+/// token/MAC/pid 校验）。最新记录即使不能自动恢复也要展示，不能回退到
+/// 更旧的可恢复会话，否则会恢复错会话。
+fn newest_offer(native: Option<AgentOffer>, hook: Option<AgentOffer>) -> Option<AgentOffer> {
+  match (native, hook) {
+    (Some(native), Some(hook)) if hook.record.captured_at > native.record.captured_at => Some(hook),
+    (native, hook) => native.or(hook),
+  }
 }
 
 /// 记录可恢复的条件：cwd 仍是存在的绝对目录。目录已删除时不恢复，也不
@@ -313,10 +350,10 @@ fn restorable_agent(record: AgentSessionRecord) -> Option<AgentSessionRecord> {
 /// 没有可恢复的 Agent 记录时目标原样不变。
 fn restored_target(
   target: SessionTarget,
-  agent: Option<&AgentSessionRecord>,
+  agent: Option<&AgentOffer>,
   leaf_cwd: Option<&str>,
 ) -> (SessionTarget, Option<std::path::PathBuf>) {
-  let agent_cwd = agent.map(|record| record.cwd.clone());
+  let agent_cwd = agent.map(|offer| offer.record.cwd.clone());
   let target = match (target, agent_cwd.clone()) {
     (SessionTarget::Local { shell }, Some(cwd)) => SessionTarget::Local {
       shell: shell.with_cwd(Some(cwd)),
@@ -562,12 +599,45 @@ mod tests {
     let _ = std::fs::remove_dir_all(&existing);
   }
 
+  /// 两个通道都有记录时按 captured_at 取新；时间相同才让 7577 优先，避免
+  /// 旧 Pi 记录压掉新 Claude hook。
+  #[test]
+  fn newest_agent_offer_wins_and_ties_prefer_native() {
+    let cwd = temp_dir("agent-newest");
+    let offer = |tool: &str, captured_at: u64, source| AgentOffer {
+      record: AgentSessionRecord::new(tool, Some("abc".to_owned()), cwd.clone(), vec![], captured_at, 0),
+      source,
+    };
+    let native = offer("pi", 10, AgentOfferSource::Native);
+    let hook = offer("claude", 11, AgentOfferSource::Hook);
+    assert_eq!(
+      newest_offer(Some(native.clone()), Some(hook.clone()))
+        .unwrap()
+        .record
+        .tool,
+      "claude"
+    );
+    assert_eq!(
+      newest_offer(Some(native.clone()), Some(offer("claude", 10, AgentOfferSource::Hook)))
+        .unwrap()
+        .record
+        .tool,
+      "pi"
+    );
+    assert_eq!(newest_offer(None, Some(hook)).unwrap().record.tool, "claude");
+    assert_eq!(newest_offer(Some(native), None).unwrap().record.tool, "pi");
+    let _ = std::fs::remove_dir_all(&cwd);
+  }
+
   /// 恢复时 Agent 记录的 cwd 优先于布局保存的上次目录（ADR-069）：shell 从
   /// 它启动，worker 上报真实目录之前工作区落盘也先记它；没有记录时一切照旧。
   #[test]
   fn restored_target_prefers_the_agent_record_cwd() {
     let agent_cwd = temp_dir("agent-cwd");
-    let agent = AgentSessionRecord::new("pi", Some("abc".to_owned()), agent_cwd.clone(), vec![], 1, 0);
+    let agent = AgentOffer {
+      record: AgentSessionRecord::new("pi", Some("abc".to_owned()), agent_cwd.clone(), vec![], 1, 0),
+      source: AgentOfferSource::Native,
+    };
     let plain = |cwd: &str| SessionTarget::Local {
       shell: LocalShell::Default {
         cwd: Some(std::path::PathBuf::from(cwd)),

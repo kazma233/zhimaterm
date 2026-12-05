@@ -257,6 +257,11 @@ impl ZhimaTermApp {
       layout_save_scheduled: false,
       workspace_error,
     };
+    // Agent hook 总开关（ADR-069 修订）：设置关闭时 helper 立即停写；启动
+    // 时先落门控文件，再恢复布局，避免恢复过程中旧 hook 状态被重新写回。
+    if let Err(error) = zhimaterm_session::agent_hook::AgentHookStore::set_enabled(app.agent_resume_enabled()) {
+      log::warn!(target: "zhimaterm_app", "agent_hook.gate_failed error={error:#}");
+    }
     // 浮层栈（ADR-044 修订）建在窗口级 Global：任意层经 `ui::overlay` 的
     // 原语呼出，本实体只是栈的消费方（读栈顶、装配渲染）。
     zhimaterm_base::ui::overlay::overlay_init(cx);

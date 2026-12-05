@@ -8,9 +8,9 @@ use gpui::{App, AppContext, Context, Entity, Window};
 
 use crate::views::panes::PaneTree;
 use crate::views::shell::{self, CloseTarget};
-use crate::views::terminal_view::TerminalView;
+use crate::views::terminal_view::{AgentOffer, TerminalView};
 use crate::workspace::{PaneId, SplitAxis};
-use zhimaterm_session::{AgentSessionRecord, LocalShell, SessionTarget, file_for};
+use zhimaterm_session::{LocalShell, SessionTarget, file_for};
 use zhimaterm_terminal::DEFAULT_SCROLLING_HISTORY;
 
 use super::modals::modal_action;
@@ -135,7 +135,7 @@ impl ZhimaTermApp {
     &self,
     number: usize,
     target: SessionTarget,
-    remembered_agent: Option<AgentSessionRecord>,
+    remembered_agent: Option<AgentOffer>,
     cx: &mut Context<Self>,
   ) -> Entity<TerminalView> {
     // 本地格的回滚文件按会话编号命名（ADR-039），SSH 不持久化；命名
@@ -144,6 +144,7 @@ impl ZhimaTermApp {
     let scrollback = scrollback_file_for(&target, number);
     // Agent 记录同构（ADR-069）：只挂本地宿主格；路径恒存，开关态另记。
     let agent_record = agent_record_file_for(&target, number);
+    let agent_hook = agent_hook_file_for(&target, number);
     let metrics = self.metrics;
     let font = self.font.clone();
     // 会话固有参数从设置取一次：后端随格定型（ADR-050），运行中改设置
@@ -234,6 +235,7 @@ impl ZhimaTermApp {
         params,
         scrollback,
         agent_record,
+        agent_hook,
         remembered_agent,
         hooks,
       );
@@ -676,6 +678,15 @@ fn scrollback_file_for(target: &SessionTarget, number: usize) -> Option<std::pat
 pub(super) fn agent_record_file_for(target: &SessionTarget, number: usize) -> Option<std::path::PathBuf> {
   match target {
     SessionTarget::Local { shell } if !shell.is_wsl() => zhimaterm_session::agent::record_file(number).ok(),
+    _ => None,
+  }
+}
+
+/// Agent hook 状态文件（ADR-069 修订）：与 7577 记录同一宿主格边界；WSL 的
+/// 进程与环境在子系统里，拿不到 hook 事件，不建文件。
+pub(super) fn agent_hook_file_for(target: &SessionTarget, number: usize) -> Option<std::path::PathBuf> {
+  match target {
+    SessionTarget::Local { shell } if !shell.is_wsl() => zhimaterm_session::agent_hook::hook_file(number).ok(),
     _ => None,
   }
 }
