@@ -2741,7 +2741,9 @@ fn hover_notify_needed(old_link: &Option<TerminalLink>, new_link: &Option<Termin
 /// （home 本身就是 `~`，其余段用平台分隔符接上——Unix `~/x`、Windows
 /// `~\x`，避免混排）；非 home 路径原样（Windows 自然带 `C:\` 盘符）；
 /// home 拿不到（`HOME`/`USERPROFILE` 都未设）时同样原样。
-fn sidebar_cwd(cwd: &std::path::Path, home: Option<&std::path::Path>) -> String {
+/// 设置模态 Agent hooks 页的配置文件路径用同一显示（ADR-071），全应用只有
+/// 这一种「把 home 缩写成 `~`」的写法。
+pub(crate) fn sidebar_cwd(cwd: &std::path::Path, home: Option<&std::path::Path>) -> String {
   match home.and_then(|home| home_abbrev(cwd, home)) {
     Some(abbrev) => abbrev,
     None => cwd.display().to_string(),

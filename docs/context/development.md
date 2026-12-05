@@ -254,6 +254,7 @@ lib.rs                     crate 根：模块声明与对外 re-export
 
 ```
 settings/                  外观与终端设置：读写、校验、原子落盘；form.rs 是设置表单与设置模态
+                           （左栏分类导航 + 右栏当前分类，ADR-071）
 workspace.rs               工作区持久化：窗口几何与本地布局树（ADR-037/039）
 views/                     跨业务的共享渲染件（消费领域数据画界面，不定义业务规则）
 views/theme_picker.rs      主题选择器（ADR-027）：侧栏入口行与向上弹出的锚定浮层

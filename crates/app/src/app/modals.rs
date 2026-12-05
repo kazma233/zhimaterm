@@ -5,7 +5,9 @@ use std::sync::Arc;
 
 use gpui::{App, AppContext, Context, Entity, FocusHandle, Window, px};
 
-use crate::settings::form::{CandidateLists, ModalActions, SettingsForm, SettingsModal, ToolWindowAction};
+use crate::settings::form::{
+  CandidateLists, ModalActions, SettingsError, SettingsForm, SettingsModal, ToolWindowAction,
+};
 use crate::settings::{self, SettingsValues, merge_font_features};
 use crate::views::shell;
 use crate::views::terminal_view::TerminalView;
@@ -326,7 +328,7 @@ impl ZhimaTermApp {
       form.update(cx, |form, cx| form.refresh_agent_hook_status(cx));
     }
     if outcomes.is_empty() {
-      zhimaterm_base::ui::toast::info(cx, "未检测到已安装的 Agent；可用每行的“安装/修复”".to_owned());
+      zhimaterm_base::ui::toast::info(cx, "未检测到已安装的 Agent；可用各行的“安装”".to_owned());
       return;
     }
     self.report_install_outcomes(&outcomes, "安装", None, cx);
@@ -490,10 +492,25 @@ impl ZhimaTermApp {
     .detach();
   }
 
-  /// 表单错误统一显示在表单底部，不弹窗。
+  /// 与字段无关的失败（打开设置文件、打开目录）统一显示在表单底部，不弹窗；
+  /// 停在当前分类——错误不指向某一页的字段。
   fn fail_settings(&mut self, message: String, cx: &mut Context<Self>) {
     if let Some(form) = self.settings_form(cx) {
-      form.update(cx, |form, cx| form.fail(message, cx));
+      form.update(cx, |form, cx| form.fail_global(message, cx));
+    }
+    cx.notify();
+  }
+
+  /// 校验失败（ADR-071）：表单切到出错字段所在的分类再报错。分类确实变了
+  /// 时，上一页持焦的输入框已不在树上——焦点句柄不在派发路径上，Esc/Tab 都
+  /// 到不了应用根——把焦点还给作用域根（连接弹窗切视图的同一处理）。
+  fn fail_settings_validation(&mut self, error: SettingsError, window: &mut Window, cx: &mut Context<Self>) {
+    let switched = self
+      .settings_form(cx)
+      .map(|form| form.update(cx, |form, cx| form.fail(error, cx)))
+      .unwrap_or_default();
+    if switched && let Some(scope) = overlay_host(cx).read(cx).top_scope().cloned() {
+      window.focus(&scope, cx);
     }
     cx.notify();
   }
@@ -506,7 +523,7 @@ impl ZhimaTermApp {
     };
     let edited = match form.update(cx, |form, cx| form.edited_settings(cx)) {
       Ok(edited) => edited,
-      Err(message) => return self.fail_settings(message, cx),
+      Err(error) => return self.fail_settings_validation(error, window, cx),
     };
 
     let font = FontConfig {

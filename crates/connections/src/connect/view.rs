@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use gpui::prelude::*;
-use gpui::{AnyElement, App, ClickEvent, ElementId, Entity, FocusHandle, Keystroke, Window, div, px, relative};
+use gpui::{AnyElement, App, Entity, FocusHandle, Keystroke, Window, div, px, relative};
 
 use crate::connections::SavedConnection;
 use zhimaterm_base::ui::WindowAction;
@@ -605,11 +605,17 @@ fn saved_row(
         ),
     )
     // 连接是这一行的主要动作，用强调色；编辑次之；删除最低调
-    .child(row_action(tokens, ("connect-saved", index), "连接", tokens.accent, {
-      let connect_saved = actions.connect_saved.clone();
-      move |_, window, cx| connect_saved(index, window, cx)
-    }))
-    .child(row_action(
+    .child(panel::row_action(
+      tokens,
+      ("connect-saved", index),
+      "连接",
+      tokens.accent,
+      {
+        let connect_saved = actions.connect_saved.clone();
+        move |_, window, cx| connect_saved(index, window, cx)
+      },
+    ))
+    .child(panel::row_action(
       tokens,
       ("edit-saved", index),
       "编辑",
@@ -633,22 +639,4 @@ fn saved_row(
       .hover(|style| style.text_color(gpui::rgb(tokens.danger_text)))
       .child("删除"),
     )
-}
-
-/// 列表行上的文字按钮：与行内小动作同一套悬停反馈，颜色由动作的分量决定。
-fn row_action(
-  tokens: &zhimaterm_base::theme::UiTokens,
-  id: impl Into<ElementId>,
-  label: &str,
-  color: u32,
-  on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
-) -> gpui::Stateful<gpui::Div> {
-  panel::clickable(id, on_click)
-    .px(px(6.))
-    .py(px(3.))
-    .rounded(px(4.))
-    .text_size(ui_rems(11.))
-    .text_color(gpui::rgb(color))
-    .hover(|style| style.bg(gpui::rgb(tokens.bg_hover)))
-    .child(label.to_owned())
 }

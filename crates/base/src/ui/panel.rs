@@ -35,6 +35,27 @@ pub fn clickable_named(
   clickable(id, on_click).role(Role::Button).aria_label(label)
 }
 
+/// 列表行上的文字按钮（连接列表的「连接 / 编辑」、设置里 Agent hooks 的
+/// 「安装 / 修复 / 卸载」共用）：无底色无描边，靠文字颜色区分动作的分量，
+/// 悬停时给底色。销毁类动作要悬停转危险色的，调用方在自己的 `clickable`
+/// 上另写。
+pub fn row_action(
+  tokens: &UiTokens,
+  id: impl Into<ElementId>,
+  label: &str,
+  color: u32,
+  on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
+) -> gpui::Stateful<gpui::Div> {
+  clickable(id, on_click)
+    .px(px(6.))
+    .py(px(3.))
+    .rounded(px(4.))
+    .text_size(ui_rems(11.))
+    .text_color(gpui::rgb(color))
+    .hover(|style| style.bg(gpui::rgb(tokens.bg_hover)))
+    .child(label.to_owned())
+}
+
 /// 弹窗底部动作区的统一布局：操作按钮（确定/提交/开关这类）靠左成组，
 /// 取消/关闭靠右。只有一侧时位置不变——按钮落在哪边由语义决定而不是数量：
 /// 只有操作 → 左，只有取消 → 右。

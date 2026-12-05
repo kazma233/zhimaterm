@@ -1,11 +1,14 @@
-//! 设置表单与设置模态：终端字体（等宽候选）、界面字体（全部系统字体）、两个字号、
-//! 滚动历史上限（ADR-035）与本地 Shell / 工作目录（ADR-036）。
+//! 设置表单与设置模态：左栏分类导航，右栏只画当前分类的字段（ADR-071）。
+//! 字体（终端等宽候选、全部系统字体、两个字号、连字与特性）归一类；终端
+//! （滚动历史上限 ADR-035、终端核心、⌥ 键、文本编辑器）、新会话（本地 Shell /
+//! 工作目录 ADR-036、PowerShell 同步）、会话记录与 Agent hooks（恢复开关 +
+//! 各工具的安装状态行，ADR-069）各归一类。
 //!
 //! 字体都只能从下拉里选，不提供自由输入——名字敲错会静默回退，界面错字体、
 //! 终端错网格。表单只采集选择，生效与持久化由应用层的「应用」动作完成。
-//! 交互机制与连接表单同一套（ADR-026）：表单内部交互（下拉、开关、恢复默认）
-//! 由渲染层直调表单实体自改、表单自己 notify；外壳经 observe 感知重画，
-//! 只有语义动作（应用 / 取消）经 [`ModalActions`] 回调改应用状态。
+//! 交互机制与连接表单同一套（ADR-026）：表单内部交互（换分类、下拉、开关、
+//! 恢复默认）由渲染层直调表单实体自改、表单自己 notify；外壳经 observe 感知
+//! 重画，只有语义动作（应用 / 取消）经 [`ModalActions`] 回调改应用状态。
 
 use std::cell::Cell;
 use std::path::PathBuf;
@@ -14,8 +17,8 @@ use std::sync::Arc;
 
 use gpui::prelude::*;
 use gpui::{
-  AnyElement, App, Bounds, Context, Entity, FocusHandle, Keystroke, MouseDownEvent, Pixels, Role, Window, div, px,
-  relative,
+  AnyElement, App, Bounds, Context, Entity, FocusHandle, KeyDownEvent, Keystroke, MouseDownEvent, Pixels, Role, Window,
+  div, px, relative,
 };
 
 use crate::settings::{
@@ -33,7 +36,7 @@ use zhimaterm_base::ui::select;
 use zhimaterm_base::ui::select::{plain_select_popover, plain_select_row, select_backdrop, select_popover, select_row};
 use zhimaterm_base::ui::{DEFAULT_UI_FONT_SIZE, WindowAction, ui_rems};
 use zhimaterm_session::agent_hook::AgentHookTool;
-use zhimaterm_session::agent_hook_install::{self, HookInstallState, HookIntegrationStatus};
+use zhimaterm_session::agent_hook_install::{HookInstallState, HookIntegrationStatus};
 use zhimaterm_terminal::backend::BackendKind;
 
 /// 带工具参数的窗口动作（逐工具安装/卸载）。
@@ -156,6 +159,88 @@ const CUSTOM_EDITOR_PLACEHOLDER: &str = "/usr/local/bin/nvim";
 /// 手输字体特性的占位串（ADR-059）：一组常见的非连字特性作格式提示。
 const FONT_FEATURES_PLACEHOLDER: &str = "ss01 1, zero 1";
 
+/// 设置模态的分类（ADR-071）：左栏一行一项，右栏只画当前分类。按「用户要改
+/// 什么」划，生效时机交给页面副标题与条目说明。声明顺序即左栏行序，也是
+/// 校验顺序——多个字段出错时按它取「第一处」。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingsSection {
+  Font,
+  Terminal,
+  NewSession,
+  Recording,
+  AgentHooks,
+}
+
+impl SettingsSection {
+  /// 左栏行序；各元素在 [`Self::ALL`] 里的位置必须与 [`Self::index`] 一致。
+  pub const ALL: [Self; 5] = [
+    Self::Font,
+    Self::Terminal,
+    Self::NewSession,
+    Self::Recording,
+    Self::AgentHooks,
+  ];
+
+  /// 左栏与页面标题共用的名字。
+  fn title(self) -> &'static str {
+    match self {
+      Self::Font => "字体",
+      Self::Terminal => "终端",
+      Self::NewSession => "新会话",
+      Self::Recording => "会话记录",
+      Self::AgentHooks => "Agent hooks",
+    }
+  }
+
+  /// 页面副标题：这一类的生效时机。与多数条目不同的例外写在这里，不靠读者猜。
+  fn note(self) -> &'static str {
+    match self {
+      Self::Font => "应用后立即生效",
+      Self::Terminal => "已开会话立即生效，终端核心除外",
+      Self::NewSession => "已开会话保持不变",
+      Self::Recording => "关掉即停止记录并清空目录",
+      Self::AgentHooks => "安装与卸载立即生效；开关需「应用」",
+    }
+  }
+
+  /// 在 [`Self::ALL`] 里的下标：元素 id 按它区分（滚动位置、测试锚点）。
+  fn index(self) -> usize {
+    self as usize
+  }
+}
+
+/// 校验失败的结论（ADR-071）：出错字段所在的分类与可直接展示的文案。左右
+/// 分栏下出错的字段可能不在当前页，分类让表单先切过去再报错。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SettingsError {
+  pub section: SettingsSection,
+  pub message: String,
+}
+
+impl SettingsError {
+  // 三个具名构造器：函数项是 Copy，同一页的多个字段可以反复传给 map_err。
+  fn font(message: String) -> Self {
+    Self {
+      section: SettingsSection::Font,
+      message,
+    }
+  }
+
+  fn terminal(message: String) -> Self {
+    Self {
+      section: SettingsSection::Terminal,
+      message,
+    }
+  }
+
+  fn new_session(message: String) -> Self {
+    Self {
+      section: SettingsSection::NewSession,
+      message,
+    }
+  }
+}
+
 pub struct SettingsForm {
   /// 终端字号
   size: Entity<TextInput>,
@@ -187,9 +272,9 @@ pub struct SettingsForm {
   restore_agent_sessions: bool,
   /// PowerShell cwd 集成（ADR-070）：新开的 PowerShell 会话注入 OSC 7。
   powershell_cwd_integration: bool,
-  /// Agent hooks 的逐工具安装状态（ADR-069 修订）：打开设置时读一次，
-  /// 安装/卸载后由外壳刷新。
-  agent_hooks: Vec<HookIntegrationStatus>,
+  /// Agent hooks 页的四个工具行（ADR-071）：打开设置时扫一次，安装/卸载后由
+  /// 外壳重扫。存的是折算好的行——探测文件系统不进渲染帧。
+  agent_hooks: Vec<HookRow>,
   /// macOS 上 ⌥ 键当 Alt（ADR-033）。默认关：保持系统原生特殊字符输入。
   option_as_alt: bool,
   /// 可选的等宽字体：打开表单时取一次（系统字体列表不会在运行中变化）
@@ -222,6 +307,10 @@ pub struct SettingsForm {
   dropdown_dragging: bool,
   /// 拖选期间最近一次指针位置（窗口坐标）：自动滚动泵在指针静止时也要继续
   drag_pos: gpui::Point<gpui::Pixels>,
+  /// 当前分类（ADR-071）：左栏的选中项，决定右栏画哪一页、焦点环含哪些输入框
+  section: SettingsSection,
+  /// 左栏导航的焦点（ADR-071）：导航自己持焦，持焦时 ↑/↓ 换分类；在焦点环首位
+  nav_focus: FocusHandle,
 }
 
 impl SettingsForm {
@@ -289,7 +378,7 @@ impl SettingsForm {
       restore_scrollback: current.restore_scrollback,
       restore_agent_sessions: current.restore_agent_sessions,
       powershell_cwd_integration: current.powershell_cwd_integration,
-      agent_hooks: agent_hook_install::status_all(),
+      agent_hooks: scan_agent_hooks(),
       option_as_alt: current.option_as_alt,
       candidates,
       ui_candidates,
@@ -306,35 +395,31 @@ impl SettingsForm {
       scroll_centered: false,
       dropdown_dragging: false,
       drag_pos: Default::default(),
+      section: SettingsSection::Font,
+      nav_focus: cx.focus_handle(),
     }
   }
 
-  /// 校验并取走表单的全部编辑值；失败返回可直接展示的错误文案
-  /// （展示由 [`SettingsForm::fail`] 写到表单底部，不弹窗）。
-  pub fn edited_settings(&self, cx: &App) -> Result<SettingsValues, String> {
+  /// 校验并取走表单的全部编辑值；失败返回带分类的错误（展示由
+  /// [`SettingsForm::fail`] 写到表单底部并切到出错的那一页，不弹窗）。校验
+  /// 按左栏顺序停在第一处：字体 → 终端 → 新会话；会话记录只有开关，无需校验。
+  pub fn edited_settings(&self, cx: &App) -> Result<SettingsValues, SettingsError> {
     // 家族只能从候选列表里选，列表取自已安装字体，无需再校验
     let Some(font_family) = self.candidates.get(self.terminal.selected).cloned() else {
-      return Err("没有可选的等宽字体".into());
+      return Err(SettingsError::font("没有可选的等宽字体".into()));
     };
     let Some(ui_font_family) = self.ui_candidates.get(self.interface.selected).cloned() else {
-      return Err("没有可选的系统字体".into());
+      return Err(SettingsError::font("没有可选的系统字体".into()));
     };
     // 候选表第一项是系统默认哨兵：值里落成 None，哨兵不参与值传递
     let ui_font_family = (self.interface.selected != 0).then_some(ui_font_family);
-    let font_size = validate_font_size(self.size.read(cx).text())?;
-    let ui_font_size = validate_ui_font_size(self.ui_size.read(cx).text())?;
-    let scrolling_history = validate_scrolling_history(self.history.read(cx).text())?;
+    let font_size = validate_font_size(self.size.read(cx).text()).map_err(SettingsError::font)?;
+    let ui_font_size = validate_ui_font_size(self.ui_size.read(cx).text()).map_err(SettingsError::font)?;
     // 手输字体特性（ADR-059）：严格校验，calt 由连字开关独占
     let font_features = self.features.read(cx).text().to_owned();
-    validate_font_features(&font_features)?;
-    // 「系统默认」= 空路径；自定义走输入框。两条路都经同一校验，
-    // 候选路径在枚举时已过滤，这里再验一次防表单打开期间被删改。
-    let shell_text = if self.shell_custom() {
-      self.custom_shell.read(cx).text().to_owned()
-    } else {
-      self.shell_value().unwrap_or_default()
-    };
-    let local_shell = validate_local_shell(&shell_text)?;
+    validate_font_features(&font_features).map_err(SettingsError::font)?;
+    let scrolling_history =
+      validate_scrolling_history(self.history.read(cx).text()).map_err(SettingsError::terminal)?;
     // 编辑器同构：系统默认/自定义 = 空串（自定义走输入框），档位 = id；
     // 校验里档位 id 直接过、自定义路径按 local_shell 同规则把关
     let editor_text = if self.editor_custom() {
@@ -342,8 +427,16 @@ impl SettingsForm {
     } else {
       self.editor_value().unwrap_or_default()
     };
-    let text_editor = validate_text_editor(&editor_text)?;
-    let local_workdir = validate_local_workdir(self.workdir.read(cx).text())?;
+    let text_editor = validate_text_editor(&editor_text).map_err(SettingsError::terminal)?;
+    // 「系统默认」= 空路径；自定义走输入框。两条路都经同一校验，
+    // 候选路径在枚举时已过滤，这里再验一次防表单打开期间被删改。
+    let shell_text = if self.shell_custom() {
+      self.custom_shell.read(cx).text().to_owned()
+    } else {
+      self.shell_value().unwrap_or_default()
+    };
+    let local_shell = validate_local_shell(&shell_text).map_err(SettingsError::new_session)?;
+    let local_workdir = validate_local_workdir(self.workdir.read(cx).text()).map_err(SettingsError::new_session)?;
     Ok(SettingsValues {
       font_family,
       font_size,
@@ -363,8 +456,21 @@ impl SettingsForm {
     })
   }
 
-  /// 校验或保存失败的原因写到表单底部，不弹窗。
-  pub fn fail(&mut self, message: String, cx: &mut Context<Self>) {
+  /// 校验失败（带分类，ADR-071）：切到出错字段所在的分类，原因写到表单底部，
+  /// 不弹窗。返回分类是否变了——变了就意味着上一页持焦的输入框已不在树上，
+  /// 调用方要把焦点挪回作用域根。
+  pub fn fail(&mut self, error: SettingsError, cx: &mut Context<Self>) -> bool {
+    let switched = self.section != error.section;
+    self.section = error.section;
+    self.collapse_dropdown();
+    self.error = Some(error.message);
+    cx.notify();
+    switched
+  }
+
+  /// 与字段无关的失败（落盘、打开目录、hooks 门控）：原因写到表单底部，不弹窗。
+  /// 停在当前分类——错误不指向某一页的字段，没有该跳去的页。
+  pub fn fail_global(&mut self, message: String, cx: &mut Context<Self>) {
     self.error = Some(message);
     cx.notify();
   }
@@ -393,9 +499,9 @@ impl SettingsForm {
     cx.notify();
   }
 
-  /// 安装/卸载后刷新状态行；不改表单里的设置值。
+  /// 安装/卸载后刷新工具行；不改表单里的设置值。
   pub fn refresh_agent_hook_status(&mut self, cx: &mut Context<Self>) {
-    self.agent_hooks = zhimaterm_session::agent_hook_install::status_all();
+    self.agent_hooks = scan_agent_hooks();
     cx.notify();
   }
 
@@ -415,24 +521,60 @@ impl SettingsForm {
     cx.notify();
   }
 
-  /// 表单里输入框的焦点环：按视觉顺序排（ADR-043）。模态内的 Tab 沿它移动，
-  /// 走完一圈回到作用域根。自定义 Shell/编辑器路径只在选中「自定义…」时在场。
+  /// 当前分类：左栏的选中项，右栏画它那一页。
+  pub fn section(&self) -> SettingsSection {
+    self.section
+  }
+
+  /// 左栏导航的焦点句柄：渲染层挂在导航上，[`Self::focus_ring`] 把它放进环。
+  pub fn nav_focus(&self) -> FocusHandle {
+    self.nav_focus.clone()
+  }
+
+  /// 切到某一分类（ADR-071）。展开的下拉属于切走的那一页——浮层锚在它的
+  /// 选择框上，不收就会画在陈旧位置，方向键与回车也还被下拉分支接走。
+  pub fn select_section(&mut self, section: SettingsSection, cx: &mut Context<Self>) {
+    self.section = section;
+    self.collapse_dropdown();
+    cx.notify();
+  }
+
+  /// 左栏持焦时的 ↑/↓：沿行序循环换分类。
+  pub fn move_section(&mut self, step: isize, cx: &mut Context<Self>) {
+    let count = SettingsSection::ALL.len() as isize;
+    let next = (self.section.index() as isize + step).rem_euclid(count) as usize;
+    self.select_section(SettingsSection::ALL[next], cx);
+  }
+
+  /// 表单的焦点环（ADR-043/071）：左栏导航在环首，其后是当前分类的输入框，
+  /// 按视觉顺序排。模态内的 Tab 沿它移动，走完一圈回到作用域根。其他分类的
+  /// 输入框不在树上，不进环；自定义 Shell/编辑器路径只在选中「自定义…」时在场。
   pub fn focus_ring(&self, cx: &App) -> Vec<FocusHandle> {
-    // 与视觉顺序一致（ADR-043）：编辑器行在「终端」节（特性输入之后），
-    // 自定义 Shell 路径行画在 Shell 行与工作目录之间
-    let mut ring = vec![
-      self.ui_size.read(cx).focus_handle(),
-      self.size.read(cx).focus_handle(),
-      self.history.read(cx).focus_handle(),
-      self.features.read(cx).focus_handle(),
-    ];
-    if self.editor_custom() {
-      ring.push(self.custom_editor.read(cx).focus_handle());
+    let mut ring = vec![self.nav_focus.clone()];
+    match self.section {
+      // 字体页：界面字号、终端字号、字体特性
+      SettingsSection::Font => {
+        ring.push(self.ui_size.read(cx).focus_handle());
+        ring.push(self.size.read(cx).focus_handle());
+        ring.push(self.features.read(cx).focus_handle());
+      }
+      // 终端页：滚动历史，编辑器行在终端核心与 ⌥ 键之后，自定义路径紧跟它
+      SettingsSection::Terminal => {
+        ring.push(self.history.read(cx).focus_handle());
+        if self.editor_custom() {
+          ring.push(self.custom_editor.read(cx).focus_handle());
+        }
+      }
+      // 新会话页：自定义 Shell 路径行画在 Shell 行与工作目录之间
+      SettingsSection::NewSession => {
+        if self.shell_custom() {
+          ring.push(self.custom_shell.read(cx).focus_handle());
+        }
+        ring.push(self.workdir.read(cx).focus_handle());
+      }
+      // 会话记录与 Agent hooks 两页只有开关与按钮，没有输入框
+      SettingsSection::Recording | SettingsSection::AgentHooks => {}
     }
-    if self.shell_custom() {
-      ring.push(self.custom_shell.read(cx).focus_handle());
-    }
-    ring.push(self.workdir.read(cx).focus_handle());
     ring
   }
 
@@ -516,10 +658,16 @@ impl SettingsForm {
 
   /// 收起所有下拉。
   pub fn close_dropdowns(&mut self, cx: &mut Context<Self>) {
+    self.collapse_dropdown();
+    cx.notify();
+  }
+
+  /// 收起下拉的状态复位（不带通知）：收起与切分类共用，展开的下拉永远属于
+  /// 当前分类。
+  fn collapse_dropdown(&mut self) {
     self.open = None;
     self.dropdown_dragging = false;
     self.dropdown_scrollbar.cancel_drag();
-    cx.notify();
   }
 
   /// 是否有下拉展开着：Esc 要先收下拉再关表单。
@@ -599,34 +747,48 @@ impl SettingsForm {
     }
   }
 
-  /// 把表单恢复成默认值（自动挑选的终端字体、系统默认界面字体、两个默认字号）。
-  /// 只改选择不应用：应用永远走「应用」这个明确动作，避免误点直接改掉全部界面。
-  pub fn reset_to_defaults(&mut self, cx: &mut Context<Self>) {
-    // 自动挑选就是候选列表的第一项（见 font::resolve_font_family）；
-    // 界面字体列表第一项固定是系统默认
-    self.terminal.selected = 0;
-    self.interface.selected = 0;
-    self.shell.selected = 0;
-    self.shell_choice = RegistryChoice::Default;
-    self.editor.selected = 0;
-    self.editor_choice = RegistryChoice::Default;
-    self.terminal_backend = BackendKind::default();
-    self.open = None;
-    self.custom_shell.update(cx, |input, cx| input.set_text("", cx));
-    self.custom_editor.update(cx, |input, cx| input.set_text("", cx));
-    self.workdir.update(cx, |input, cx| input.set_text("", cx));
-    self.restore_scrollback = false;
-    self.restore_agent_sessions = true;
-    self.powershell_cwd_integration = true;
-    self.option_as_alt = false;
-    self.ligatures = true;
-    self.features.update(cx, |input, cx| input.set_text("", cx));
-    let size = font::DEFAULT_FONT_SIZE.to_string();
-    self.size.update(cx, |input, cx| input.set_text(&size, cx));
-    let ui_size = DEFAULT_UI_FONT_SIZE.to_string();
-    self.ui_size.update(cx, |input, cx| input.set_text(&ui_size, cx));
-    let history = DEFAULT_SCROLLING_HISTORY.to_string();
-    self.history.update(cx, |input, cx| input.set_text(&history, cx));
+  /// 把当前分类恢复成默认值（ADR-071）。只改选择不应用：应用永远走「应用」
+  /// 这个明确动作，避免误点直接改掉全部界面。只动本页字段——分栏后其他页的
+  /// 设置当场看不见，一次点击不该悄悄改到它们。
+  pub fn reset_section(&mut self, cx: &mut Context<Self>) {
+    // 重置可能让「自定义…」的路径行消失，展开的下拉随之收起
+    self.collapse_dropdown();
+    let set_text = |input: &Entity<TextInput>, text: &str, cx: &mut Context<Self>| {
+      input.update(cx, |input, cx| input.set_text(text, cx));
+    };
+    match self.section {
+      SettingsSection::Font => {
+        // 自动挑选就是候选列表的第一项（见 font::resolve_font_family）；
+        // 界面字体列表第一项固定是系统默认
+        self.terminal.selected = 0;
+        self.interface.selected = 0;
+        self.ligatures = true;
+        set_text(&self.features, "", cx);
+        set_text(&self.size, &font::DEFAULT_FONT_SIZE.to_string(), cx);
+        set_text(&self.ui_size, &DEFAULT_UI_FONT_SIZE.to_string(), cx);
+      }
+      SettingsSection::Terminal => {
+        self.terminal_backend = BackendKind::default();
+        self.option_as_alt = false;
+        set_text(&self.history, &DEFAULT_SCROLLING_HISTORY.to_string(), cx);
+        self.editor.selected = 0;
+        self.editor_choice = RegistryChoice::Default;
+        set_text(&self.custom_editor, "", cx);
+      }
+      SettingsSection::NewSession => {
+        self.shell.selected = 0;
+        self.shell_choice = RegistryChoice::Default;
+        set_text(&self.custom_shell, "", cx);
+        set_text(&self.workdir, "", cx);
+        self.powershell_cwd_integration = true;
+      }
+      SettingsSection::Recording => {
+        self.restore_scrollback = false;
+      }
+      SettingsSection::AgentHooks => {
+        self.restore_agent_sessions = true;
+      }
+    }
     self.error = None;
     cx.notify();
   }
@@ -657,11 +819,20 @@ fn resolve_editor_choice(editors: &[String], configured: Option<&str>) -> (Regis
   }
 }
 
-/// 设置面板里的小节标题：与连接表单共用 [`panel::section_header`]，按生效
-/// 范围把字段分成「界面 / 终端 / 新会话」三段；本表单比共享版多 2px 顶部
-/// 呼吸空间。
-fn section_header(tokens: &zhimaterm_base::theme::UiTokens, title: &str, note: Option<&str>) -> gpui::Div {
-  panel::section_header(tokens, title, note).pt(px(2.))
+/// 页面标题：分类名 + 同行的生效时机（ADR-071）。比左栏的行大一号——它是
+/// 右栏这一页的题名。
+fn page_header(tokens: &zhimaterm_base::theme::UiTokens, section: SettingsSection) -> gpui::Div {
+  div()
+    .flex()
+    .items_center()
+    .gap(px(8.))
+    .child(card::title(tokens, section.title()))
+    .child(
+      div()
+        .text_size(ui_rems(10.))
+        .text_color(gpui::rgb(tokens.fg_faint))
+        .child(section.note()),
+    )
 }
 
 /// 一列「标签 + 控件」，用于等宽两列行。标签在控件上方，两列顶对齐。
@@ -674,93 +845,189 @@ fn field_column(tokens: &zhimaterm_base::theme::UiTokens, title: &str, control: 
     .child(control)
 }
 
-/// Agent hooks 安装区（ADR-069 修订）：逐工具状态 + 一对显式安装/卸载
-/// 按钮。安装会改工具自己的配置；卸载只删本应用写入的 handler。恢复命令
-/// 仍是基础模板，不能保证带回启动时的限制参数，说明文字必须写清。
-fn agent_hooks_section(
-  tokens: &zhimaterm_base::theme::UiTokens,
+/// Agent hooks 页上一个工具的行（ADR-071）：安装状态到标签、色调与动作的
+/// 折算只在 [`hook_rows`] 一处，渲染照着画。
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct HookRow {
+  tool: AgentHookTool,
+  /// 状态标签的文字
+  state: &'static str,
+  /// 状态色调：标签的底色与状态说明的轻重都跟它走
+  tone: HookTone,
+  /// 配置文件路径（home 前缀缩写成 `~`）；定位失败时为空，不显示
+  path: String,
+  /// 状态说明：部分安装缺哪些事件、配置冲突的原因
+  detail: Option<String>,
+  /// 装之前要知道的事（Codex 装完还要信任一次）；装好之后不再显示
+  caveat: Option<&'static str>,
+  /// 本机没检测到这个工具（配置目录与命令都没找到）：只作提示，仍可显式安装
+  detected: bool,
+  /// 这一状态下有意义的动作
+  actions: &'static [HookAction],
+}
+
+/// 安装状态的四种色调。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HookTone {
+  Neutral,
+  Success,
+  Warn,
+  Danger,
+}
+
+/// 工具行上的动作。安装与修复是同一个外壳动作，只在没装与装坏两种状态下
+/// 换个说法。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HookAction {
+  Install,
+  Repair,
+  Uninstall,
+}
+
+/// 打开设置与安装/卸载之后各扫一次：状态与检测都要探文件系统，不放进渲染帧。
+fn scan_agent_hooks() -> Vec<HookRow> {
+  hook_rows(
+    &zhimaterm_session::agent_hook_install::status_all(),
+    &zhimaterm_session::agent_hook_install::detected_tools(),
+    zhimaterm_base::config_paths::home_dir().as_deref(),
+  )
+}
+
+/// 安装状态与检测结果折算成页面上的行。`home` 用来把路径前缀缩写成 `~`。
+fn hook_rows(
   statuses: &[HookIntegrationStatus],
+  detected: &[AgentHookTool],
+  home: Option<&std::path::Path>,
+) -> Vec<HookRow> {
+  statuses
+    .iter()
+    .map(|status| {
+      let (state, tone, detail, actions): (&str, HookTone, Option<String>, &'static [HookAction]) = match &status.state
+      {
+        HookInstallState::NotInstalled => ("未安装", HookTone::Neutral, None, &[HookAction::Install]),
+        HookInstallState::Installed => ("已安装", HookTone::Success, None, &[HookAction::Uninstall]),
+        HookInstallState::Partial { missing } => (
+          "部分安装",
+          HookTone::Warn,
+          Some(format!("缺少 hook 事件：{}", missing.join(", "))),
+          &[HookAction::Repair, HookAction::Uninstall],
+        ),
+        HookInstallState::Conflict(error) => (
+          "配置冲突",
+          HookTone::Danger,
+          Some(error.clone()),
+          &[HookAction::Repair, HookAction::Uninstall],
+        ),
+      };
+      HookRow {
+        tool: status.tool,
+        state,
+        tone,
+        path: crate::views::terminal_view::sidebar_cwd(&status.path, home),
+        detail,
+        // 信任是一次性的装后动作：装好之前一直提醒，装好之后交给安装回执
+        caveat: (status.tool == AgentHookTool::Codex && tone != HookTone::Success)
+          .then_some("安装后还需在 Codex 的 /hooks 里信任"),
+        detected: detected.contains(&status.tool),
+        actions,
+      }
+    })
+    .collect()
+}
+
+/// 状态标签：圆角小底色块（WSL 管理页的运行状态 chip 同款），四种状态四种色。
+/// 未安装落在行卡片的底色上，用输入框底色才看得出一块标签。
+fn hook_state_chip(tokens: &zhimaterm_base::theme::UiTokens, state: &str, tone: HookTone) -> gpui::Div {
+  let (background, foreground) = match tone {
+    HookTone::Neutral => (tokens.bg_input, tokens.fg_secondary),
+    HookTone::Success => (tokens.bg_success, zhimaterm_base::theme::readable_on(tokens.bg_success)),
+    HookTone::Warn => (tokens.bg_warn, zhimaterm_base::theme::readable_on(tokens.bg_warn)),
+    HookTone::Danger => (tokens.bg_danger, zhimaterm_base::theme::readable_on(tokens.bg_danger)),
+  };
+  div()
+    .flex_none()
+    .px(px(5.))
+    .py(px(1.))
+    .rounded(px(3.))
+    .bg(gpui::rgb(background))
+    .text_color(gpui::rgb(foreground))
+    .text_size(ui_rems(10.))
+    .child(state.to_owned())
+}
+
+/// 一个工具的行卡片：名称 + 状态标签（+ 未检测到）与行尾动作同一行，其下是
+/// 配置文件路径与状态说明。安装会改工具自己的配置；卸载只删本应用写入的
+/// handler。
+fn hook_row(
+  tokens: &zhimaterm_base::theme::UiTokens,
+  index: usize,
+  row: &HookRow,
   actions: &ModalActions,
-) -> gpui::Div {
-  let mut section = div()
+) -> gpui::Stateful<gpui::Div> {
+  let head = div()
+    .flex()
+    .items_center()
+    .gap(px(8.))
+    .child(
+      div()
+        .text_size(ui_rems(12.))
+        .text_color(gpui::rgb(tokens.fg_value))
+        .child(row.tool.label()),
+    )
+    .child(hook_state_chip(tokens, row.state, row.tone))
+    .children((!row.detected).then(|| {
+      div()
+        .text_size(ui_rems(10.))
+        .text_color(gpui::rgb(tokens.fg_faint))
+        .child("未检测到")
+    }))
+    .child(div().flex_1())
+    .children(row.actions.iter().map(|action| {
+      let (id, label, color) = match action {
+        HookAction::Install => ("agent-hook-install", "安装", tokens.accent),
+        HookAction::Repair => ("agent-hook-repair", "修复", tokens.accent),
+        HookAction::Uninstall => ("agent-hook-uninstall", "卸载", tokens.fg_muted),
+      };
+      let run = match action {
+        HookAction::Install | HookAction::Repair => actions.install_agent_hook.clone(),
+        HookAction::Uninstall => actions.uninstall_agent_hook.clone(),
+      };
+      let tool = row.tool;
+      panel::row_action(tokens, (id, index), label, color, move |_, window, cx| {
+        run(tool, window, cx)
+      })
+      .debug_selector(move || format!("{id}-{index}"))
+    }));
+  let tool = row.tool;
+  div()
+    .id(("agent-hook-row", index))
+    .role(Role::ListItem)
+    .debug_selector(move || format!("agent-hook-row-{}", tool.id()))
+    .w_full()
+    .px(px(10.))
+    .py(px(8.))
+    .rounded(px(6.))
+    .border_1()
+    .border_color(gpui::rgb(tokens.border_subtle))
+    .bg(gpui::rgb(tokens.bg_row))
     .flex()
     .flex_col()
-    .gap(px(4.))
-    .child(card::label(
-      tokens,
-      "Agent hooks（Claude Code / Codex / Grok / OpenCode）",
-    ))
-    .child(hint_line(
-      tokens,
-      "显式安装：只写入本应用的 hook 条目，不改用户已有 hook；安装 Codex 后还需在 Codex 的 /hooks 里信任。恢复使用基础 resume 命令，自定义启动参数可能不保留；SSH/WSL 不安装",
-    ));
-  for status in statuses {
-    let (state, detail, is_error) = match &status.state {
-      HookInstallState::NotInstalled => ("未安装".to_owned(), None, false),
-      HookInstallState::Installed => ("已安装".to_owned(), None, false),
-      HookInstallState::Partial { missing } => (
-        format!("部分安装（缺 {}）", missing.join(", ")),
-        Some(format!("缺少 hook 事件：{}", missing.join(", "))),
-        false,
-      ),
-      HookInstallState::Conflict(error) => ("配置冲突".to_owned(), Some(error.clone()), true),
-    };
-    let tool = status.tool;
-    let install = actions.install_agent_hook.clone();
-    let uninstall = actions.uninstall_agent_hook.clone();
-    let mut row = div().flex().flex_col().gap(px(2.)).child(hint_line(
-      tokens,
-      &format!("{}：{state} · {}", tool.label(), status.path.display()),
-    ));
-    if let Some(detail) = detail {
-      row = if is_error {
-        row.child(panel::error_line(tokens, &detail))
-      } else {
-        row.child(hint_line(tokens, &detail))
-      };
-    }
-    row = row.child(
+    .gap(px(6.))
+    .child(head)
+    .children((!row.path.is_empty()).then(|| {
       div()
-        .flex()
-        .gap(px(6.))
-        .child(panel::secondary_button(
-          tokens,
-          format!("agent-hooks-install-{}", tool.id()),
-          "安装/修复",
-          None,
-          move |_, window, cx| install(tool, window, cx),
-        ))
-        .child(panel::secondary_button(
-          tokens,
-          format!("agent-hooks-uninstall-{}", tool.id()),
-          "卸载",
-          None,
-          move |_, window, cx| uninstall(tool, window, cx),
-        )),
-    );
-    section = section.child(row);
-  }
-  let install = actions.install_agent_hooks.clone();
-  let uninstall = actions.uninstall_agent_hooks.clone();
-  section.child(
-    div()
-      .flex()
-      .gap(px(6.))
-      .child(panel::secondary_button(
-        tokens,
-        "agent-hooks-install",
-        "安装/修复全部检测到",
-        None,
-        move |_, window, cx| install(window, cx),
-      ))
-      .child(panel::secondary_button(
-        tokens,
-        "agent-hooks-uninstall",
-        "卸载全部",
-        None,
-        move |_, window, cx| uninstall(window, cx),
-      )),
-  )
+        .text_size(ui_rems(10.))
+        .text_color(gpui::rgb(tokens.fg_muted))
+        .child(row.path.clone())
+    }))
+    .children(row.detail.as_ref().map(|detail| {
+      if row.tone == HookTone::Danger {
+        panel::error_line(tokens, detail)
+      } else {
+        hint_line(tokens, detail)
+      }
+    }))
+    .children(row.caveat.map(|caveat| hint_line(tokens, caveat)))
 }
 
 fn hint_line(tokens: &zhimaterm_base::theme::UiTokens, text: &str) -> gpui::Div {
@@ -905,15 +1172,19 @@ fn backend_picker(
     ))
 }
 
-/// 设置模态（ADR-044 接入统一浮层栈）：表单实体与预填由表单自持（ADR-026），
-/// 生效设置读盘失败的横幅经外壳读取（归属源在外壳）。字体下拉展开时的浮层
-/// 经 [`ModalView::floaters`] 挂在卡片上层：不受卡片 overflow_hidden 裁剪。
-/// 表单内容：两个字体都是收起的 select（点击展开选项浮层，选项用该字体
-/// 渲染名字作预览），终端字体限于等宽候选、界面字体放开到全部系统字体，
-/// 两个字号各自限定在允许范围内；本地 Shell 用无预览的普通 select（候选来自
-/// 系统注册表，末位「自定义…」切路径输入），工作目录是文本输入（ADR-036）；
-/// 会话记录分区是「关闭后恢复会话内容」开关 + 回滚记录目录只读展示与
-/// 路径可点击打开（ADR-039）。
+/// 设置模态（ADR-044 接入统一浮层栈，ADR-071 左右分栏）：表单实体与预填由
+/// 表单自持（ADR-026），生效设置读盘失败的横幅经外壳读取（归属源在外壳）。
+/// 字体下拉展开时的浮层经 [`ModalView::floaters`] 挂在卡片上层：不受卡片
+/// overflow_hidden 裁剪。左栏是分类导航，右栏只画当前分类：
+/// - 字体：两个字体都是收起的 select（点击展开选项浮层，选项用该字体渲染名字
+///   作预览），终端字体限于等宽候选、界面字体放开到全部系统字体，两个字号
+///   各自限定在允许范围内；
+/// - 终端：滚动历史行数、终端核心、⌥ 键（仅 macOS）与文本编辑器；
+/// - 新会话：本地 Shell 用无预览的普通 select（候选来自系统注册表，末位
+///   「自定义…」切路径输入），工作目录是文本输入（ADR-036）；
+/// - 会话记录：「关闭后恢复会话内容」开关，以及回滚记录目录的只读展示与
+///   路径可点击打开（ADR-039）；
+/// - Agent hooks：Agent 会话恢复的总开关，与四个工具的安装状态行（ADR-069）。
 pub struct SettingsModal {
   pub form: Entity<SettingsForm>,
   pub actions: ModalActions,
@@ -924,40 +1195,144 @@ pub struct SettingsModal {
   pub scrollback_dir: Option<PathBuf>,
 }
 
-impl ModalView for SettingsModal {
-  fn species(&self) -> Species {
-    Species::Modal
-  }
+/// 设置模态宽（设计单位，随界面字号缩放）：WSL 管理模态同档，左栏之外约 480
+/// 留给字段——字体行（下拉 + 定宽字号框）与 Agent hooks 的状态行都放得下。
+const MODAL_WIDTH: f32 = 620.0;
+/// 左栏分类导航的宽（设计单位）：放得下最长的「会话记录」与行内边距。
+const NAV_WIDTH: f32 = 136.0;
 
-  fn title(&self) -> Option<String> {
-    Some("设置".into())
-  }
-
-  fn content(&self, _window: &Window, cx: &App) -> AnyElement {
-    let tokens = &zhimaterm_base::theme::tokens(cx);
-    let form = self.form.read(cx);
-    let mut content = div().flex().flex_col().gap(px(8.));
-    if let Some(message) = self.error_banner.as_deref() {
-      content = content.child(
+impl SettingsModal {
+  /// 读盘失败的横幅：设置文件的状态是全局的，不属于某一类，贯穿两栏之上。
+  fn error_banner(&self, tokens: &zhimaterm_base::theme::UiTokens) -> Option<gpui::Div> {
+    let message = self.error_banner.as_deref()?;
+    Some(
+      div()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .px(px(card::PADDING_X))
+        .pt(px(card::PADDING_Y))
+        .pb(px(8.))
         // 横幅与「打开设置文件」同行：冻结的唯一恢复路径是修好文件，
         // 按钮就放在用户读到这句话的地方（动作区的同名按钮语义相同）
-        div()
-          .flex()
-          .items_center()
-          .gap(px(8.))
-          .child(panel::error_line(tokens, &format!("保存的设置不可用：{message}")))
-          .child(div().flex_1())
-          .child({
-            let open_file = self.actions.open_file.clone();
-            panel::clickable("open-settings-file-banner", move |_, window, cx| open_file(window, cx))
-              .text_size(ui_rems(11.))
-              .text_color(gpui::rgb(tokens.accent))
-              .hover(|style| style.text_color(gpui::rgb(tokens.fg)))
-              .child("打开设置文件")
-          }),
-      );
-    }
+        .child(panel::error_line(tokens, &format!("保存的设置不可用：{message}")))
+        .child(div().flex_1())
+        .child({
+          let open_file = self.actions.open_file.clone();
+          panel::clickable("open-settings-file-banner", move |_, window, cx| open_file(window, cx))
+            .text_size(ui_rems(11.))
+            .text_color(gpui::rgb(tokens.accent))
+            .hover(|style| style.text_color(gpui::rgb(tokens.fg)))
+            .child("打开设置文件")
+        }),
+    )
+  }
 
+  /// 左栏分类导航（ADR-071）：标签页语义的单选列表，点行换页；导航自己持焦，
+  /// 持焦时 ↑/↓ 循环换页（侧栏会话列表同款）。点行时焦点落到导航上——切走
+  /// 那一页的输入框已不在树上，焦点留在那里会让后续按键全部落空。
+  fn nav_column(&self, tokens: &zhimaterm_base::theme::UiTokens, cx: &App) -> gpui::Div {
+    let current = self.form.read(cx).section();
+    let rows = SettingsSection::ALL.iter().copied().map(|section| {
+      let selected = section == current;
+      let form = self.form.clone();
+      panel::clickable(("settings-nav-row", section.index()), move |_, _, cx| {
+        form.update(cx, |form, cx| form.select_section(section, cx));
+      })
+      .role(Role::Tab)
+      .aria_label(section.title())
+      .aria_selected(selected)
+      .debug_selector(move || format!("settings-nav-{}", section.index()))
+      .px(px(8.))
+      .py(px(5.))
+      .rounded(px(5.))
+      .text_size(ui_rems(12.))
+      .text_color(gpui::rgb(if selected { tokens.fg } else { tokens.fg_secondary }))
+      .when(selected, |row| row.bg(gpui::rgb(tokens.bg_accent)))
+      .when(!selected, |row| {
+        row.hover(|style| style.bg(gpui::rgb(tokens.bg_row_hover)))
+      })
+      .child(section.title())
+    });
+    let move_form = self.form.clone();
+    let nav = div()
+      .id("settings-nav")
+      .role(Role::TabList)
+      .aria_label("设置分类")
+      .track_focus(&self.form.read(cx).nav_focus())
+      .on_key_down(move |event: &KeyDownEvent, _, cx| {
+        // 其余键留给冒泡路径：Tab 走焦点环，Enter/Esc 归模态的键裁决
+        let step = match event.keystroke.key.as_str() {
+          "up" => -1,
+          "down" => 1,
+          _ => return,
+        };
+        // 与浮层键裁决同一口径：不与 platform/control/alt 修饰组合
+        if !zhimaterm_base::ui::overlay::bare_key(&event.keystroke) {
+          return;
+        }
+        move_form.update(cx, |form, cx| form.move_section(step, cx));
+        cx.stop_propagation();
+      })
+      // 常驻 1px 透明边框，持焦时染成焦点色：键盘换页有明确的焦点落点，
+      // 且不因边框出现/消失抖动布局
+      .flex_1()
+      .min_h(px(0.))
+      .overflow_y_scroll()
+      .p(px(4.))
+      .flex()
+      .flex_col()
+      .gap(px(2.))
+      .border_1()
+      .border_color(gpui::rgba(0x00000000))
+      .focus(|style| style.border_color(gpui::rgb(tokens.border_focus)))
+      .children(rows);
+    div()
+      .flex_none()
+      .w(ui_rems(NAV_WIDTH))
+      .min_h(px(0.))
+      .flex()
+      .flex_col()
+      .border_r_1()
+      .border_color(gpui::rgb(tokens.border_subtle))
+      .child(nav)
+  }
+
+  /// 右栏：当前分类那一页（ADR-071）。内容区自滚（卡片走 full_content，不套
+  /// 内边距）：padding 与字段间距由滚动容器自带（与卡片默认内边距同源），
+  /// 字段超过内容区高度时在栏内滚动。滚动容器的 id 带分类——gpui 按元素 id
+  /// 存滚动偏移，各页共用一个 id 会让长页滚到底后切到另一长页时停在中段。
+  fn pane(&self, tokens: &zhimaterm_base::theme::UiTokens, cx: &App) -> AnyElement {
+    let section = self.form.read(cx).section();
+    let fields = match section {
+      SettingsSection::Font => self.font_fields(tokens, cx),
+      SettingsSection::Terminal => self.terminal_fields(tokens, cx),
+      SettingsSection::NewSession => self.new_session_fields(tokens, cx),
+      SettingsSection::Recording => self.recording_fields(tokens, cx),
+      SettingsSection::AgentHooks => self.agent_hooks_fields(tokens, cx),
+    };
+    div()
+      .id(("settings-pane", section.index()))
+      .role(Role::TabPanel)
+      .aria_label(section.title())
+      .flex_1()
+      .min_w(px(0.))
+      .min_h(px(0.))
+      .px(px(card::PADDING_X))
+      .py(px(card::PADDING_Y))
+      .flex()
+      .flex_col()
+      .gap(px(8.))
+      .overflow_y_scroll()
+      .child(page_header(tokens, section))
+      .child(fields)
+      .into_any_element()
+  }
+
+  /// 「字体」页：界面与终端两组字体各占一行（下拉占剩余宽度，字号框定宽在
+  /// 右），其下是只作用终端网格的连字开关与手输特性（ADR-059）。
+  fn font_fields(&self, tokens: &zhimaterm_base::theme::UiTokens, cx: &App) -> gpui::Div {
+    let form = self.form.read(cx);
     let terminal_font_section = if form.candidates.is_empty() {
       panel::error_line(tokens, "未找到已安装的等宽字体")
     } else {
@@ -1016,34 +1391,23 @@ impl ModalView for SettingsModal {
           },
         ))
     };
-
-    // 分组按生效范围划（外壳 apply_settings 的实际行为）：界面 = 整个窗口；
-    // 终端 = 「应用」时立即推给所有已开会话；新会话 = 只落盘、被新建会话
-    // 读取，已开会话不变。终端核心属于新会话组——它与 Shell/工作目录同一
-    // 生效时机，与「外观」无关。
-    content = content.child(section_header(tokens, "界面", None)).child(font_row(
-      tokens,
-      cx,
-      ui_font_section,
-      &format!("界面字号（{}–{}）", MIN_UI_FONT_SIZE as i32, MAX_UI_FONT_SIZE as i32),
-      &form.ui_size,
-    ));
-    content = content
-      .child(zhimaterm_base::ui::horizontal_divider(tokens))
-      .child(section_header(tokens, "终端", Some("已开会话立即生效")))
+    div()
+      .flex()
+      .flex_col()
+      .gap(px(8.))
+      .child(font_row(
+        tokens,
+        cx,
+        ui_font_section,
+        &format!("界面字号（{}–{}）", MIN_UI_FONT_SIZE as i32, MAX_UI_FONT_SIZE as i32),
+        &form.ui_size,
+      ))
       .child(font_row(
         tokens,
         cx,
         terminal_font_section,
         "终端字号（6–72）",
         &form.size,
-      ))
-      // 一行一条：label 把说明写完，行数输入框占满行宽
-      .child(input::field(
-        tokens,
-        cx,
-        &format!("滚动历史行数：超过上限的行被丢弃；0 = 不保留，最大 {MAX_SCROLLING_HISTORY}"),
-        &form.history,
       ))
       // 连字开关与手输字体特性（ADR-059）：只作用终端网格，应用即推给
       // 全部已开会话
@@ -1065,12 +1429,39 @@ impl ModalView for SettingsModal {
         cx,
         "字体特性（OpenType，逗号分隔 tag value 对；连字 calt 由上面的开关控制）",
         &form.features,
+      ))
+  }
+
+  /// 「终端」页。生效时机由页面副标题交代；终端核心是例外（只影响新会话），
+  /// 写在它自己的标签里。
+  fn terminal_fields(&self, tokens: &zhimaterm_base::theme::UiTokens, cx: &App) -> gpui::Div {
+    let form = self.form.read(cx);
+    let mut fields = div()
+      .flex()
+      .flex_col()
+      .gap(px(8.))
+      // 一行一条：label 把说明写完，行数输入框占满行宽
+      .child(input::field(
+        tokens,
+        cx,
+        &format!("滚动历史行数：超过上限的行被丢弃；0 = 不保留，最大 {MAX_SCROLLING_HISTORY}"),
+        &form.history,
+      ))
+      .child(field_column(
+        tokens,
+        "终端核心（只影响新会话）",
+        backend_picker(tokens, form.terminal_backend, {
+          let form = self.form.clone();
+          move |backend, cx| {
+            form.update(cx, |form, cx| form.pick_backend(backend, cx));
+          }
+        }),
       ));
     // ⌥ 键当 Alt 只在 macOS 有语义：其余平台的 Alt 键本就是 Alt，开关渲染
     // 出来是死设置（ADR-033）。配置字段不因平台分叉，照常持久化
     #[cfg(target_os = "macos")]
     {
-      content = content.child(checkbox_row(
+      fields = fields.child(checkbox_row(
         tokens,
         "toggle-option-as-alt",
         "⌥ 键当 Alt",
@@ -1085,8 +1476,8 @@ impl ModalView for SettingsModal {
       ));
     }
     // 文本编辑器（ADR-055）：⌘/Ctrl+点击终端输出里的文件路径经确认后用它
-    // 打开；归「终端」节——设置应用即推给全部已开会话，立即生效
-    content = content.child(field_column(
+    // 打开；设置应用即推给全部已开会话，立即生效
+    fields = fields.child(field_column(
       tokens,
       "文本编辑器",
       plain_select_row(
@@ -1104,62 +1495,54 @@ impl ModalView for SettingsModal {
       ),
     ));
     if form.editor_custom() {
-      content = content.child(input::field(
+      fields = fields.child(input::field(
         tokens,
         cx,
         "自定义编辑器路径（绝对路径）",
         &form.custom_editor,
       ));
     }
-    content = content
-      .child(zhimaterm_base::ui::horizontal_divider(tokens))
-      .child(section_header(tokens, "新会话", Some("已开会话保持不变")))
-      // 一行一条：生效时机由小节说明统一交代，字段标签只写名字
-      .child(field_column(
+    fields
+  }
+
+  /// 「新会话」页：生效时机由页面副标题交代，字段标签只写名字。
+  fn new_session_fields(&self, tokens: &zhimaterm_base::theme::UiTokens, cx: &App) -> gpui::Div {
+    let form = self.form.read(cx);
+    let mut fields = div().flex().flex_col().gap(px(8.)).child(field_column(
+      tokens,
+      "本地 Shell",
+      plain_select_row(
         tokens,
-        "终端核心",
-        backend_picker(tokens, form.terminal_backend, {
+        "select-local-shell",
+        &form.shell_label(),
+        form.is_open(DropdownField::Shell),
+        &form.shell.bounds,
+        {
           let form = self.form.clone();
-          move |backend, cx| {
-            form.update(cx, |form, cx| form.pick_backend(backend, cx));
+          move |_, _, cx| {
+            form.update(cx, |form, cx| form.toggle_dropdown(DropdownField::Shell, cx));
           }
-        }),
-      ))
-      .child(field_column(
-        tokens,
-        "本地 Shell",
-        plain_select_row(
-          tokens,
-          "select-local-shell",
-          &form.shell_label(),
-          form.is_open(DropdownField::Shell),
-          &form.shell.bounds,
-          {
-            let form = self.form.clone();
-            move |_, _, cx| {
-              form.update(cx, |form, cx| form.toggle_dropdown(DropdownField::Shell, cx));
-            }
-          },
-        ),
-      ));
+        },
+      ),
+    ));
     // 自定义路径是「自定义…」项的补全输入，紧跟 Shell 行（与自定义编辑器
     // 路径跟其下拉的位置同构）；焦点环顺序（focus_ring）按同一次序维护
     if form.shell_custom() {
-      content = content.child(input::field(
+      fields = fields.child(input::field(
         tokens,
         cx,
         "自定义 Shell 路径（绝对路径，以登录 Shell 启动）",
         &form.custom_shell,
       ));
     }
-    content = content.child(field_column(
+    fields = fields.child(field_column(
       tokens,
       "默认工作目录（留空 = home；新会话优先沿用当前会话目录）",
       form.workdir.clone(),
     ));
     #[cfg(windows)]
     {
-      content = content.child(checkbox_row(
+      fields = fields.child(checkbox_row(
         tokens,
         "toggle-powershell-cwd-integration",
         "PowerShell 工作目录同步",
@@ -1173,26 +1556,18 @@ impl ModalView for SettingsModal {
         },
       ));
     }
-    // 会话记录（ADR-039）：关掉即停记录并清空目录——运行中的本地会话立即
-    // 停写，新会话也不恢复。目录行常显，用来查看与清理记录；目录不存在时
-    // 由点击路径的动作建好再开。
-    content = content
-      .child(zhimaterm_base::ui::horizontal_divider(tokens))
-      .child(section_header(tokens, "会话记录", Some("关掉即停止记录并清空目录")))
-      .child(checkbox_row(
-        tokens,
-        "toggle-restore-agent-sessions",
-        "重启后提示恢复 Agent 会话",
-        "开：记录本地格前台 Agent 的会话 id 与恢复命令，重启后在网格下方提示恢复；不会自动执行。关：停止记录并清空目录。SSH/WSL 不记录",
-        form.restore_agent_sessions,
-        {
-          let form = self.form.clone();
-          move |_, _, cx| {
-            form.update(cx, |form, cx| form.toggle_restore_agent_sessions(cx));
-          }
-        },
-      ))
-      .child(agent_hooks_section(tokens, &form.agent_hooks, &self.actions))
+    fields
+  }
+
+  /// 「会话记录」页（ADR-039）：关掉即停记录并清空目录——运行中的本地会话
+  /// 立即停写，新会话也不恢复。目录行常显，用来查看与清理记录；目录不存在时
+  /// 由点击路径的动作建好再开。Agent 会话恢复不在这里，在「Agent hooks」页。
+  fn recording_fields(&self, tokens: &zhimaterm_base::theme::UiTokens, cx: &App) -> gpui::Div {
+    let form = self.form.read(cx);
+    div()
+      .flex()
+      .flex_col()
+      .gap(px(8.))
       .child(checkbox_row(
         tokens,
         "toggle-restore-scrollback",
@@ -1208,7 +1583,7 @@ impl ModalView for SettingsModal {
       ))
       .child(field_column(
         tokens,
-        "回滚记录目录（保留行数跟随「滚动历史行数」）",
+        "回滚记录目录（保留行数跟随「终端」页的滚动历史行数）",
         match &self.scrollback_dir {
           // 路径本身就是入口：点击用系统文件管理器打开。完整换行显示——目录
           // 名可能很长，省略号会把最有辨识度的末段截掉。
@@ -1227,26 +1602,114 @@ impl ModalView for SettingsModal {
           }
           None => panel::error_line(tokens, "配置目录不可用，回滚记录没有落点"),
         },
-      ));
-    // 内容区自滚（卡片走 full_content，不套内边距）：padding 与字段间距由
-    // 滚动容器自带（与卡片默认内边距同源），字段整体超过内容区高度时在区
-    // 内滚动，弹窗 header 与动作区保持可见
+      ))
+  }
+
+  /// 「Agent hooks」页（ADR-069 修订，ADR-071 §8）：总开关之下是四个工具的
+  /// 状态行。安装、卸载、修复点一下就生效——它们改的是工具自己的配置，不是
+  /// 本应用的设置——状态由外壳重扫；开关走「应用」。
+  fn agent_hooks_fields(&self, tokens: &zhimaterm_base::theme::UiTokens, cx: &App) -> gpui::Div {
+    let form = self.form.read(cx);
+    let install_all = self.actions.install_agent_hooks.clone();
+    let uninstall_all = self.actions.uninstall_agent_hooks.clone();
     div()
-      .id("settings-content")
-      .flex_1()
-      .min_h(px(0.))
-      .px(px(card::PADDING_X))
-      .py(px(card::PADDING_Y))
       .flex()
       .flex_col()
       .gap(px(8.))
-      .overflow_y_scroll()
-      .child(content)
+      .child(hint_line(
+        tokens,
+        "在下面的工具里安装 hook，ZhimaTerm 才能感知 Agent 会话的开始与结束，重启后提示恢复。只添加本应用的条目，不改你已有的 hook；SSH 与 WSL 会话不安装。",
+      ))
+      .child(checkbox_row(
+        tokens,
+        "toggle-restore-agent-sessions",
+        "重启后提示恢复 Agent 会话",
+        "开：记录本地格前台 Agent 的会话 id 与恢复命令，重启后在网格下方提示恢复；不会自动执行。关：停止记录并清空目录。SSH/WSL 不记录",
+        form.restore_agent_sessions,
+        {
+          let form = self.form.clone();
+          move |_, _, cx| {
+            form.update(cx, |form, cx| form.toggle_restore_agent_sessions(cx));
+          }
+        },
+      ))
+      .child(
+        div()
+          .flex()
+          .items_center()
+          .gap(px(8.))
+          .child(card::label(tokens, "工具"))
+          .child(div().flex_1())
+          .child(panel::secondary_button(
+            tokens,
+            "agent-hooks-install",
+            "安装/修复全部检测到",
+            None,
+            move |_, window, cx| install_all(window, cx),
+          ))
+          .child(panel::secondary_button(
+            tokens,
+            "agent-hooks-uninstall",
+            "卸载全部",
+            None,
+            move |_, window, cx| uninstall_all(window, cx),
+          )),
+      )
+      .child(
+        div()
+          .id("agent-hook-list")
+          .role(Role::List)
+          .aria_label("Agent 工具")
+          .flex()
+          .flex_col()
+          .gap(px(6.))
+          .children(
+            form
+              .agent_hooks
+              .iter()
+              .enumerate()
+              .map(|(index, row)| hook_row(tokens, index, row, &self.actions)),
+          ),
+      )
+      .child(hint_line(
+        tokens,
+        "「未检测到」表示本机没找到该工具的配置目录或命令，仍可显式安装。hook 恢复用的是不带启动参数的基础命令，自定义启动参数可能不保留。",
+      ))
+  }
+}
+
+impl ModalView for SettingsModal {
+  fn species(&self) -> Species {
+    Species::Modal
+  }
+
+  fn title(&self) -> Option<String> {
+    Some("设置".into())
+  }
+
+  /// 两栏之上是贯穿全宽的读盘失败横幅（全局状态，不属于某一类）；两栏各自
+  /// 可滚——最小窗口（640×320）下内容区只有约 165px 高。
+  fn content(&self, _window: &Window, cx: &App) -> AnyElement {
+    let tokens = &zhimaterm_base::theme::tokens(cx);
+    let mut content = div().flex_1().min_h(px(0.)).flex().flex_col();
+    if let Some(banner) = self.error_banner(tokens) {
+      content = content.child(banner);
+    }
+    content
+      .child(
+        div()
+          .flex_1()
+          .min_h(px(0.))
+          .flex()
+          .child(self.nav_column(tokens, cx))
+          .child(self.pane(tokens, cx)),
+      )
       .into_any_element()
   }
 
-  /// 卡片高度封顶（八成窗高，与连接表单同档）：设置项一行一行落下来，窗口
-  /// 矮时不能把动作按钮顶出视口外——弹窗不比视口高，富余给内容区滚动。
+  /// 大分区卡片（ADR-071）：宽随界面字号缩放（WSL 管理模态同档）并封顶九成
+  /// 窗宽，小窗口下不溢出；定高八成窗高，换分类时卡片不跳，放不下的页在
+  /// 栏内滚动。不设最小高度——最小窗口只有 320 高，八成窗高已是装得下的上限。
   fn card(&self, window: &Window, cx: &App) -> gpui::Div {
     let tokens = zhimaterm_base::theme::tokens(cx);
     let mut card = card::Card::new(&tokens)
@@ -1259,7 +1722,11 @@ impl ModalView for SettingsModal {
     if let Some(footer) = self.footer(cx) {
       card = card.footer(footer);
     }
-    card.build().max_h(relative(0.8))
+    card
+      .build()
+      .w(ui_rems(MODAL_WIDTH))
+      .max_w(relative(0.9))
+      .h(relative(0.8))
   }
 
   fn footer(&self, cx: &App) -> Option<AnyElement> {
@@ -1283,10 +1750,11 @@ impl ModalView for SettingsModal {
           move |_, window, cx| apply(window, cx)
         })
         .into_any_element(),
-        panel::secondary_button(tokens, "settings-reset", "恢复默认", None, {
+        // 只重置当前分类（ADR-071）：文案把作用域写在按钮上
+        panel::secondary_button(tokens, "settings-reset", "恢复本页默认", None, {
           let form = self.form.clone();
           move |_, _, cx| {
-            form.update(cx, |form, cx| form.reset_to_defaults(cx));
+            form.update(cx, |form, cx| form.reset_section(cx));
           }
         })
         .into_any_element(),
@@ -1545,6 +2013,8 @@ fn font_display_name(name: &str) -> &str {
 mod tests {
   use super::*;
   use crate::settings::test_paths;
+  use std::cell::RefCell;
+  use std::path::Path;
 
   /// 合成候选：字体不依赖系统环境；Shell 走 validate 查真实文件系统，
   /// 取本平台必然存在的路径（见 settings::test_paths）。
@@ -1629,27 +2099,43 @@ mod tests {
     });
   }
 
-  /// 校验错误停在第一处，文案可直接展示。
+  /// 带分类的校验错误（断言用）。
+  fn error_at(section: SettingsSection, message: &str) -> SettingsError {
+    SettingsError {
+      section,
+      message: message.to_owned(),
+    }
+  }
+
+  /// 校验错误按左栏顺序停在第一处（字体 → 终端 → 新会话），文案可直接展示，
+  /// 并带上出错字段所在的分类（ADR-071）。
   #[gpui::test]
-  fn edited_settings_reports_the_first_validation_failure(cx: &mut gpui::TestAppContext) {
+  fn edited_settings_stops_at_the_first_failure_and_names_its_section(cx: &mut gpui::TestAppContext) {
     cx.update(|cx| {
       let form = cx.new(|cx| SettingsForm::new(lists(), effective(), cx));
       form.update(cx, |form, cx| {
         form.size.update(cx, |input, cx| input.set_text("abc", cx));
       });
-      assert_eq!(form.read(cx).edited_settings(cx).unwrap_err(), "字号需为数字");
+      assert_eq!(
+        form.read(cx).edited_settings(cx).unwrap_err(),
+        error_at(SettingsSection::Font, "字号需为数字")
+      );
+      // 终端页与新会话页同时出错：终端在前，先报它
       form.update(cx, |form, cx| {
         form.size.update(cx, |input, cx| input.set_text("13", cx));
         form.history.update(cx, |input, cx| input.set_text("-1", cx));
-      });
-      assert_eq!(form.read(cx).edited_settings(cx).unwrap_err(), "滚动历史需为整数行数");
-      form.update(cx, |form, cx| {
-        form.history.update(cx, |input, cx| input.set_text("5000", cx));
         form.workdir.update(cx, |input, cx| input.set_text("tmp", cx));
       });
       assert_eq!(
         form.read(cx).edited_settings(cx).unwrap_err(),
-        "工作目录必须是绝对路径：tmp"
+        error_at(SettingsSection::Terminal, "滚动历史需为整数行数")
+      );
+      form.update(cx, |form, cx| {
+        form.history.update(cx, |input, cx| input.set_text("5000", cx));
+      });
+      assert_eq!(
+        form.read(cx).edited_settings(cx).unwrap_err(),
+        error_at(SettingsSection::NewSession, "工作目录必须是绝对路径：tmp")
       );
       form.update(cx, |form, cx| {
         form.workdir.update(cx, |input, cx| input.set_text("", cx));
@@ -1657,7 +2143,7 @@ mod tests {
       });
       assert_eq!(
         form.read(cx).edited_settings(cx).unwrap_err(),
-        "连字由「连字」开关控制，字体特性里不要再写 calt",
+        error_at(SettingsSection::Font, "连字由「连字」开关控制，字体特性里不要再写 calt"),
         "calt 由连字开关独占（ADR-059）"
       );
       form.update(cx, |form, cx| {
@@ -1665,33 +2151,326 @@ mod tests {
       });
       assert_eq!(
         form.read(cx).edited_settings(cx).unwrap_err(),
-        "字体特性 tag 必须是 4 位字母数字：bad"
+        error_at(SettingsSection::Font, "字体特性 tag 必须是 4 位字母数字：bad")
       );
     });
   }
 
-  /// 恢复默认只改表单不应用：出口等于全部默认值（家族回落候选第一项）。
+  /// 合成用的 home：路径形态随平台（用户名统一 tester）。
+  fn tester_home() -> &'static Path {
+    if cfg!(windows) {
+      Path::new(r"C:\Users\tester")
+    } else {
+      Path::new("/Users/tester")
+    }
+  }
+
+  /// home 之外的配置文件路径：不缩写、原样显示。
+  fn foreign_hook_config() -> &'static Path {
+    if cfg!(windows) {
+      Path::new(r"D:\agent\config.json")
+    } else {
+      Path::new("/srv/agent/config.json")
+    }
+  }
+
+  /// 四个工具各一种安装状态的合成扫描结果：路径两个在 home 下、一个在 home
+  /// 之外、一个定位失败（空路径）。
+  fn hook_statuses(home: &Path) -> Vec<HookIntegrationStatus> {
+    vec![
+      HookIntegrationStatus {
+        tool: AgentHookTool::Claude,
+        state: HookInstallState::NotInstalled,
+        path: home.join(".claude").join("settings.json"),
+      },
+      HookIntegrationStatus {
+        tool: AgentHookTool::Codex,
+        state: HookInstallState::Installed,
+        path: home.join(".codex").join("hooks.json"),
+      },
+      HookIntegrationStatus {
+        tool: AgentHookTool::Grok,
+        state: HookInstallState::Partial {
+          missing: vec!["SessionEnd"],
+        },
+        path: foreign_hook_config().to_path_buf(),
+      },
+      HookIntegrationStatus {
+        tool: AgentHookTool::Opencode,
+        state: HookInstallState::Conflict("不是 JSON 对象".to_owned()),
+        path: PathBuf::new(),
+      },
+    ]
+  }
+
+  /// 四种安装状态各折算成一组「标签 + 色调 + 动作」（ADR-071）：没装给「安装」，
+  /// 装好给「卸载」，装坏给「修复」与「卸载」并带上原因；没检测到只标注不隐藏；
+  /// 路径把 home 前缀缩写成 `~`。
+  #[test]
+  fn install_states_map_to_labels_tones_and_actions() {
+    let home = tester_home();
+    let sep = std::path::MAIN_SEPARATOR;
+    let rows = hook_rows(
+      &hook_statuses(home),
+      &[AgentHookTool::Claude, AgentHookTool::Grok],
+      Some(home),
+    );
+    let [claude, codex, grok, opencode] = rows.as_slice() else {
+      panic!("一个工具一行，共四行");
+    };
+
+    assert_eq!(claude.state, "未安装");
+    assert_eq!(claude.tone, HookTone::Neutral);
+    assert_eq!(claude.actions, &[HookAction::Install][..]);
+    assert_eq!(
+      claude.path,
+      format!("~{sep}.claude{sep}settings.json"),
+      "home 下的路径把前缀缩写成 ~"
+    );
+    assert!(claude.detected);
+
+    assert_eq!(codex.state, "已安装");
+    assert_eq!(codex.tone, HookTone::Success);
+    assert_eq!(codex.actions, &[HookAction::Uninstall][..]);
+    assert_eq!(codex.caveat, None, "装好之后不再提醒信任");
+    assert!(!codex.detected);
+
+    assert_eq!(grok.state, "部分安装");
+    assert_eq!(grok.tone, HookTone::Warn);
+    assert_eq!(grok.actions, &[HookAction::Repair, HookAction::Uninstall][..]);
+    assert_eq!(grok.detail.as_deref(), Some("缺少 hook 事件：SessionEnd"));
+    assert_eq!(
+      grok.path,
+      foreign_hook_config().display().to_string(),
+      "home 之外的路径原样显示"
+    );
+
+    assert_eq!(opencode.state, "配置冲突");
+    assert_eq!(opencode.tone, HookTone::Danger);
+    assert_eq!(opencode.actions, &[HookAction::Repair, HookAction::Uninstall][..]);
+    assert_eq!(opencode.detail.as_deref(), Some("不是 JSON 对象"));
+    assert_eq!(opencode.path, String::new(), "定位不到配置文件时不给路径");
+
+    // Codex 装完还要在它自己的 /hooks 里信任一次：装好之前（没装、部分安装、
+    // 配置冲突）一直提醒；别的工具没有这一步
+    for state in [
+      HookInstallState::NotInstalled,
+      HookInstallState::Partial {
+        missing: vec!["SessionStart"],
+      },
+      HookInstallState::Conflict("冲突".to_owned()),
+    ] {
+      let statuses = [HookIntegrationStatus {
+        tool: AgentHookTool::Codex,
+        state,
+        path: PathBuf::new(),
+      }];
+      assert_eq!(
+        hook_rows(&statuses, &[], None)[0].caveat,
+        Some("安装后还需在 Codex 的 /hooks 里信任")
+      );
+    }
+    assert_eq!(claude.caveat, None);
+
+    // home 拿不到时路径原样显示
+    let verbatim = hook_rows(&hook_statuses(home), &[], None);
+    assert_eq!(
+      verbatim[0].path,
+      home.join(".claude").join("settings.json").display().to_string()
+    );
+  }
+
+  /// 真实扫描在任何机器上都是四个工具各一行、顺序固定（ADR-071）：装没装、
+  /// 检测没检测到只改行上的标签与动作，行不增减——页面的骨架不随环境变。
+  #[test]
+  fn scanning_the_machine_lists_every_tool_in_order() {
+    let tools: Vec<AgentHookTool> = scan_agent_hooks().into_iter().map(|row| row.tool).collect();
+    assert_eq!(tools, AgentHookTool::ALL.to_vec());
+  }
+
+  /// 按分类恢复默认只动本页字段（ADR-071）：分栏后其他页的设置当场看不见，
+  /// 不该被这一页上的一次点击改掉。五页各验一遍：本页回到默认，其余页原样。
   #[gpui::test]
-  fn reset_to_defaults_yields_the_default_edit_result(cx: &mut gpui::TestAppContext) {
+  fn resetting_a_section_only_restores_that_sections_fields(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+      // 两个恢复开关分属「会话记录」与「Agent hooks」：都拨到与默认相反，
+      // 才看得出重置有没有越界到另一页
+      let restore_off_defaults = SettingsValues {
+        restore_agent_sessions: false,
+        restore_scrollback: true,
+        ..effective()
+      };
+      let cases = [
+        (
+          SettingsSection::Font,
+          effective(),
+          SettingsValues {
+            // 字体回落候选第一项；界面字体落回系统默认（哨兵位）
+            font_family: "Mono A".to_owned(),
+            font_size: font::DEFAULT_FONT_SIZE,
+            font_ligatures: true,
+            font_features: String::new(),
+            ui_font_family: None,
+            ui_font_size: DEFAULT_UI_FONT_SIZE,
+            ..effective()
+          },
+        ),
+        (
+          SettingsSection::Terminal,
+          effective(),
+          SettingsValues {
+            scrolling_history: DEFAULT_SCROLLING_HISTORY,
+            terminal_backend: BackendKind::default(),
+            option_as_alt: false,
+            text_editor: None,
+            ..effective()
+          },
+        ),
+        (
+          SettingsSection::NewSession,
+          effective(),
+          SettingsValues {
+            local_shell: None,
+            local_workdir: None,
+            powershell_cwd_integration: true,
+            ..effective()
+          },
+        ),
+        (
+          SettingsSection::Recording,
+          restore_off_defaults.clone(),
+          SettingsValues {
+            restore_scrollback: false,
+            ..restore_off_defaults.clone()
+          },
+        ),
+        (
+          SettingsSection::AgentHooks,
+          restore_off_defaults.clone(),
+          SettingsValues {
+            restore_agent_sessions: true,
+            ..restore_off_defaults
+          },
+        ),
+      ];
+      for (section, current, expected) in cases {
+        let form = cx.new(|cx| SettingsForm::new(lists(), current, cx));
+        form.update(cx, |form, cx| {
+          form.select_section(section, cx);
+          form.reset_section(cx);
+        });
+        let edited = form.read(cx).edited_settings(cx).expect("默认值应通过校验");
+        assert_eq!(edited, expected, "{section:?} 页恢复默认不得波及其他页");
+      }
+    });
+  }
+
+  /// 左栏行序与下标一致（ADR-071）：元素 id 按下标区分，行序一换下标必须跟着换。
+  #[test]
+  fn nav_rows_and_their_indices_agree() {
+    for (index, section) in SettingsSection::ALL.iter().enumerate() {
+      assert_eq!(section.index(), index);
+    }
+  }
+
+  /// 切分类（ADR-071）：展开的下拉随切走的那一页收起；焦点环只剩左栏导航
+  /// 与本页输入框——其他页的输入框已不在树上，句柄失效。
+  #[gpui::test]
+  fn selecting_a_section_collapses_the_dropdown_and_narrows_the_focus_ring(cx: &mut gpui::TestAppContext) {
     cx.update(|cx| {
       let form = cx.new(|cx| SettingsForm::new(lists(), effective(), cx));
-      form.update(cx, |form, cx| form.reset_to_defaults(cx));
-      let edited = form.read(cx).edited_settings(cx).expect("默认值应通过校验");
-      assert_eq!(edited.font_size, font::DEFAULT_FONT_SIZE);
-      assert_eq!(edited.ui_font_size, DEFAULT_UI_FONT_SIZE);
-      assert_eq!(edited.scrolling_history, DEFAULT_SCROLLING_HISTORY);
-      assert_eq!(edited.local_shell, None);
-      assert_eq!(edited.local_workdir, None);
-      assert!(!edited.option_as_alt);
-      assert!(!edited.restore_scrollback, "恢复默认 = 关闭会话内容恢复");
+      // 打开即落第一类：字体页
+      assert_eq!(form.read(cx).section(), SettingsSection::Font);
+      let ring = form.read(cx).focus_ring(cx);
+      assert_eq!(ring.len(), 4, "左栏导航 + 界面字号、终端字号、字体特性");
+      assert_eq!(ring[0], form.read(cx).nav_focus(), "左栏导航在环首");
+
+      form.update(cx, |form, cx| {
+        form.toggle_dropdown(DropdownField::Terminal, cx);
+        assert!(form.dropdown_open());
+        form.select_section(SettingsSection::Terminal, cx);
+        assert!(!form.dropdown_open(), "下拉属于切走的那一页");
+      });
+      let ring = form.read(cx).focus_ring(cx);
+      assert_eq!(ring.len(), 2, "终端页只有滚动历史一个输入框");
+      assert_eq!(ring[1], form.read(cx).history.read(cx).focus_handle());
       assert!(
-        edited.powershell_cwd_integration,
-        "恢复默认 = 开启 PowerShell cwd 集成（ADR-070）"
+        !ring.contains(&form.read(cx).size.read(cx).focus_handle()),
+        "字体页的输入框不在终端页的环里"
       );
-      // 连字回到默认开、特性清空（ADR-059）
-      assert!(edited.font_ligatures);
-      assert_eq!(edited.font_features, "");
-      assert_eq!(edited.font_feature_pairs(), vec![]);
+      // 编辑器选「自定义…」后路径输入框才进环
+      form.update(cx, |form, cx| form.pick(DropdownField::Editor, 2, cx));
+      assert_eq!(form.read(cx).focus_ring(cx).len(), 3);
+
+      form.update(cx, |form, cx| form.select_section(SettingsSection::NewSession, cx));
+      let ring = form.read(cx).focus_ring(cx);
+      assert_eq!(ring.len(), 2, "新会话页只有工作目录一个输入框");
+      assert_eq!(ring[1], form.read(cx).workdir.read(cx).focus_handle());
+      // Shell 选「自定义…」：路径框排在 Shell 行与工作目录之间
+      form.update(cx, |form, cx| form.pick(DropdownField::Shell, 3, cx));
+      let ring = form.read(cx).focus_ring(cx);
+      assert_eq!(ring.len(), 3);
+      assert_eq!(ring[1], form.read(cx).custom_shell.read(cx).focus_handle());
+
+      form.update(cx, |form, cx| form.select_section(SettingsSection::Recording, cx));
+      assert_eq!(
+        form.read(cx).focus_ring(cx).len(),
+        1,
+        "会话记录页没有输入框，环里只有左栏"
+      );
+      form.update(cx, |form, cx| form.select_section(SettingsSection::AgentHooks, cx));
+      assert_eq!(form.read(cx).focus_ring(cx).len(), 1, "Agent hooks 页同样没有输入框");
+    });
+  }
+
+  /// 左栏持焦时 ↑/↓ 沿行序循环换分类（ADR-071）。
+  #[gpui::test]
+  fn moving_the_section_cycles_through_the_nav(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+      let form = cx.new(|cx| SettingsForm::new(lists(), effective(), cx));
+      form.update(cx, |form, cx| {
+        form.move_section(1, cx);
+        form.move_section(1, cx);
+        assert_eq!(form.section(), SettingsSection::NewSession);
+        form.move_section(1, cx);
+        form.move_section(1, cx);
+        assert_eq!(form.section(), SettingsSection::AgentHooks);
+        form.move_section(1, cx);
+        assert_eq!(form.section(), SettingsSection::Font, "末尾往下绕回第一类");
+        form.move_section(-1, cx);
+        assert_eq!(form.section(), SettingsSection::AgentHooks, "第一类往上绕到末尾");
+      });
+    });
+  }
+
+  /// 校验失败跳到出错字段所在的分类，与字段无关的失败留在当前页（ADR-071）；
+  /// 跳页时一并收起下拉。
+  #[gpui::test]
+  fn failing_switches_section_only_for_field_errors(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+      let form = cx.new(|cx| SettingsForm::new(lists(), effective(), cx));
+      form.update(cx, |form, cx| {
+        form.select_section(SettingsSection::Font, cx);
+        form.toggle_dropdown(DropdownField::Interface, cx);
+        assert!(
+          form.fail(error_at(SettingsSection::NewSession, "工作目录必须是绝对路径：tmp"), cx),
+          "分类变了要告知调用方把焦点挪回作用域根"
+        );
+        assert_eq!(form.section(), SettingsSection::NewSession);
+        assert!(!form.dropdown_open(), "下拉属于切走的那一页");
+        assert_eq!(form.error.as_deref(), Some("工作目录必须是绝对路径：tmp"));
+        assert!(
+          !form.fail(error_at(SettingsSection::NewSession, "Shell 不存在或不是文件：x"), cx),
+          "同一页再失败不换页"
+        );
+        form.select_section(SettingsSection::Font, cx);
+        form.fail_global("已应用，但保存失败".to_owned(), cx);
+        assert_eq!(form.section(), SettingsSection::Font, "与字段无关的错误不换页");
+        assert_eq!(form.error.as_deref(), Some("已应用，但保存失败"));
+        // 重置本页清掉上一轮的错误结论
+        form.reset_section(cx);
+        assert_eq!(form.error, None);
+      });
     });
   }
 
@@ -1878,9 +2657,9 @@ mod tests {
     assert!(!cx.update(|_, cx| form.read(cx).dropdown_open()), "拾取后下拉收起");
   }
 
-  /// 设置模态的渲染级验收（ADR-039/055/059）：连字开关、字体特性输入框、
-  /// 会话记录开关与目录行在场，「打开设置文件」按钮与目录路径点击后真的
-  /// 回外壳动作（不是死按钮）。
+  /// 设置模态的渲染级验收（ADR-039/055/059/069/071）：左栏五行在场、一次只画
+  /// 一个分类、各页的开关与目录行在自己的页上在场，「打开设置文件」按钮与
+  /// 目录路径点击后真的回外壳动作（不是死按钮）。
   #[gpui::test]
   fn the_settings_modal_renders_the_new_controls_and_the_open_buttons(cx: &mut gpui::TestAppContext) {
     use std::cell::Cell;
@@ -1930,22 +2709,58 @@ mod tests {
       opened_dir: opened_dir.clone(),
     });
     let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
-    // 窗口拉高到能装下整张表单：会话记录分区在内容末尾，默认窗口高下
-    // 会被内容区滚动裁掉，画不进 rendered frame（debug_bounds 拿不到）
-    cx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(2200.)));
+    // 窗口拉高到能装下最高的一页（Agent hooks：开关 + 四行工具 + 页脚说明）：
+    // 被内容区滚动裁掉的控件画不进 rendered frame（debug_bounds 拿不到）
+    cx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(1400.)));
     cx.update(|window, cx| window.draw(cx).clear(cx));
 
-    // 连字开关与特性输入框在场（ADR-059）；会话记录开关与目录按钮在场（ADR-039）
-    assert!(cx.debug_bounds("toggle-ligatures").is_some(), "连字开关要渲染出来");
+    // 打开即落字体页（ADR-071）：左栏五行在场，本页的连字开关在场，其他页的
+    // 控件不在场——一次只画一个分类
+    const NAV_ROWS: [&str; 5] = [
+      "settings-nav-0",
+      "settings-nav-1",
+      "settings-nav-2",
+      "settings-nav-3",
+      "settings-nav-4",
+    ];
+    for id in NAV_ROWS {
+      assert!(cx.debug_bounds(id).is_some(), "左栏 {id} 行要渲染出来");
+    }
     assert!(
-      cx.debug_bounds("toggle-restore-agent-sessions").is_some(),
-      "重启后恢复 Agent 会话的开关要渲染出来"
+      cx.debug_bounds("toggle-ligatures").is_some(),
+      "连字开关要渲染在字体页（ADR-059）"
+    );
+    assert!(
+      cx.debug_bounds("toggle-restore-agent-sessions").is_none(),
+      "Agent hooks 页的控件不该画在字体页"
+    );
+
+    let show = |cx: &mut gpui::VisualTestContext, section: SettingsSection| {
+      cx.update(|_, cx| form.update(cx, |form, cx| form.select_section(section, cx)));
+      cx.update(|window, cx| window.draw(cx).clear(cx));
+    };
+    // 新会话页（Windows 上有 PowerShell 同步开关，ADR-070）
+    show(&mut cx, SettingsSection::NewSession);
+    assert!(
+      cx.debug_bounds("toggle-ligatures").is_none(),
+      "离开字体页后连字开关不再渲染"
     );
     #[cfg(windows)]
     assert!(
       cx.debug_bounds("toggle-powershell-cwd-integration").is_some(),
-      "PowerShell cwd 集成开关要渲染出来"
+      "PowerShell cwd 集成开关要渲染在新会话页"
     );
+
+    // 点左栏的一行切到那一页：会话记录页只剩会话内容恢复开关与目录行
+    // （ADR-039），Agent 会话恢复开关随 hooks 搬去了自己的分类
+    let row = cx.debug_bounds("settings-nav-3").expect("左栏会话记录行已渲染");
+    cx.simulate_click(row.center(), gpui::Modifiers::default());
+    assert_eq!(
+      cx.update(|_, cx| form.read(cx).section()),
+      SettingsSection::Recording,
+      "点左栏的一行要切到那一页"
+    );
+    cx.update(|window, cx| window.draw(cx).clear(cx));
     assert!(
       cx.debug_bounds("toggle-restore-scrollback").is_some(),
       "关闭后恢复会话内容的开关要渲染出来"
@@ -1955,16 +2770,280 @@ mod tests {
       "回滚记录目录路径要渲染出来（可点击打开）"
     );
     assert!(
+      cx.debug_bounds("toggle-restore-agent-sessions").is_none(),
+      "Agent 会话恢复开关不该再画在会话记录页"
+    );
+    assert!(
       cx.debug_bounds("settings-open-file").is_some(),
       "「打开设置文件」按钮要渲染在动作区"
     );
-
-    // 两个按钮都真的回外壳动作（不是死按钮）
-    let button = cx.debug_bounds("settings-open-file").expect("按钮已渲染");
-    cx.simulate_click(button.center(), gpui::Modifiers::default());
-    assert_eq!(opened.get(), 1, "点「打开设置文件」应回外壳动作");
+    // 目录行只在这一页，趁它在场点它：真的回外壳动作，不是死链接
     let dir_path = cx.debug_bounds("open-scrollback-dir").expect("目录路径已渲染");
     cx.simulate_click(dir_path.center(), gpui::Modifiers::default());
     assert_eq!(opened_dir.get(), 1, "点目录路径应回外壳动作");
+
+    // Agent hooks 页：恢复开关与四个工具行在场。行不随本机装没装而增减
+    // （没检测到的工具也列出来，只是标注），所以这四行在任何机器上都在
+    let row = cx.debug_bounds("settings-nav-4").expect("左栏 Agent hooks 行已渲染");
+    cx.simulate_click(row.center(), gpui::Modifiers::default());
+    assert_eq!(
+      cx.update(|_, cx| form.read(cx).section()),
+      SettingsSection::AgentHooks,
+      "点左栏的一行要切到那一页"
+    );
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+      cx.debug_bounds("toggle-restore-agent-sessions").is_some(),
+      "重启后恢复 Agent 会话的开关要渲染出来"
+    );
+    for id in [
+      "agent-hook-row-claude",
+      "agent-hook-row-codex",
+      "agent-hook-row-grok",
+      "agent-hook-row-opencode",
+    ] {
+      assert!(cx.debug_bounds(id).is_some(), "工具行 {id} 要渲染出来");
+    }
+    assert!(
+      cx.debug_bounds("open-scrollback-dir").is_none(),
+      "离开会话记录页后目录行不再渲染"
+    );
+
+    // 动作区在每一页都在场：换了页，「打开设置文件」照样回外壳动作
+    let button = cx.debug_bounds("settings-open-file").expect("按钮已渲染");
+    cx.simulate_click(button.center(), gpui::Modifiers::default());
+    assert_eq!(opened.get(), 1, "点「打开设置文件」应回外壳动作");
+  }
+
+  /// 渲染级测试用的全空操作外壳动作：只关心「画没画出来」的测试用。
+  fn quiet_actions() -> ModalActions {
+    ModalActions {
+      apply: Rc::new(|_, _| {}),
+      open_file: Rc::new(|_, _| {}),
+      open_scrollback_dir: Rc::new(|_, _| {}),
+      install_agent_hooks: Rc::new(|_, _| {}),
+      uninstall_agent_hooks: Rc::new(|_, _| {}),
+      install_agent_hook: Rc::new(|_, _, _| {}),
+      uninstall_agent_hook: Rc::new(|_, _, _| {}),
+      cancel: Rc::new(|_, _| {}),
+    }
+  }
+
+  /// 渲染级测试用的模态：动作全是空操作。
+  fn quiet_modal(form: &Entity<SettingsForm>) -> SettingsModal {
+    SettingsModal {
+      form: form.clone(),
+      actions: quiet_actions(),
+      error_banner: None,
+      scrollback_dir: None,
+    }
+  }
+
+  /// Agent hooks 页按状态出动作（ADR-071）：没装只有「安装」，装好只有「卸载」，
+  /// 装坏（部分安装、配置冲突）是「修复」与「卸载」；点下去回到对应工具的外壳
+  /// 动作。行内容换成合成的四种状态——真实扫描结果随机器而变，断言不了。
+  #[gpui::test]
+  fn the_agent_hooks_page_offers_the_actions_that_fit_each_state(cx: &mut gpui::TestAppContext) {
+    struct Harness {
+      form: Entity<SettingsForm>,
+      installed: Rc<RefCell<Vec<AgentHookTool>>>,
+      uninstalled: Rc<RefCell<Vec<AgentHookTool>>>,
+    }
+
+    impl gpui::Render for Harness {
+      fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let installed = self.installed.clone();
+        let uninstalled = self.uninstalled.clone();
+        let modal = SettingsModal {
+          form: self.form.clone(),
+          actions: ModalActions {
+            install_agent_hook: Rc::new(move |tool, _, _| installed.borrow_mut().push(tool)),
+            uninstall_agent_hook: Rc::new(move |tool, _, _| uninstalled.borrow_mut().push(tool)),
+            ..quiet_actions()
+          },
+          error_banner: None,
+          scrollback_dir: None,
+        };
+        div()
+          .id("settings-harness")
+          .size_full()
+          .relative()
+          .child(modal.card(window, cx))
+      }
+    }
+
+    cx.update(|cx| zhimaterm_base::theme::init(None, cx));
+    let form = cx.new(|cx| SettingsForm::new(lists(), effective(), cx));
+    let home = tester_home();
+    cx.update(|cx| {
+      form.update(cx, |form, cx| {
+        form.agent_hooks = hook_rows(&hook_statuses(home), &[AgentHookTool::Claude], Some(home));
+        form.select_section(SettingsSection::AgentHooks, cx);
+      });
+    });
+    let installed = Rc::new(RefCell::new(Vec::new()));
+    let uninstalled = Rc::new(RefCell::new(Vec::new()));
+    let window = cx.add_window(|_, _| Harness {
+      form: form.clone(),
+      installed: installed.clone(),
+      uninstalled: uninstalled.clone(),
+    });
+    let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+    // 窗口拉高到整页都在视口内：被内容区滚动裁掉的控件画不进 rendered frame
+    cx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(1400.)));
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    // debug_bounds 只收 'static 的选择器名
+    let shown = |cx: &mut gpui::VisualTestContext, id: &'static str| cx.debug_bounds(id).is_some();
+    for id in [
+      "agent-hook-install-0",
+      "agent-hook-uninstall-1",
+      "agent-hook-repair-2",
+      "agent-hook-uninstall-2",
+      "agent-hook-repair-3",
+      "agent-hook-uninstall-3",
+    ] {
+      assert!(shown(&mut cx, id), "{id} 是这个状态下该有的动作");
+    }
+    for id in [
+      "agent-hook-uninstall-0",
+      "agent-hook-repair-0",
+      "agent-hook-install-1",
+      "agent-hook-install-2",
+      "agent-hook-install-3",
+    ] {
+      assert!(!shown(&mut cx, id), "{id} 不是这个状态下该有的动作");
+    }
+
+    let click = |cx: &mut gpui::VisualTestContext, id: &'static str| {
+      let button = cx.debug_bounds(id).unwrap_or_else(|| panic!("{id} 已渲染"));
+      cx.simulate_click(button.center(), gpui::Modifiers::default());
+    };
+    click(&mut cx, "agent-hook-install-0");
+    click(&mut cx, "agent-hook-repair-3");
+    click(&mut cx, "agent-hook-uninstall-2");
+    assert_eq!(
+      *installed.borrow(),
+      vec![AgentHookTool::Claude, AgentHookTool::Opencode],
+      "安装与修复回同一个外壳动作，各带自己的工具"
+    );
+    assert_eq!(*uninstalled.borrow(), vec![AgentHookTool::Grok]);
+  }
+
+  /// 左栏持焦时的键（ADR-071）：↑/↓ 换分类且被导航接走，其余键照旧冒泡
+  /// （Enter/Esc 归模态的键裁决，Tab 归焦点环）。这里只锁接线——焦点落点
+  /// 与按键到达要真人过（manual-acceptance）。
+  #[gpui::test]
+  fn arrow_keys_on_the_nav_move_the_section_and_other_keys_bubble(cx: &mut gpui::TestAppContext) {
+    struct Harness {
+      form: Entity<SettingsForm>,
+      /// 冒泡到卡片之外的键：导航只该接走上下键
+      bubbled: Rc<RefCell<Vec<String>>>,
+    }
+
+    impl gpui::Render for Harness {
+      fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let bubbled = self.bubbled.clone();
+        let modal = quiet_modal(&self.form);
+        let mut root = div()
+          .id("settings-harness")
+          .size_full()
+          .relative()
+          .on_key_down(move |event: &KeyDownEvent, _, cx| {
+            bubbled.borrow_mut().push(event.keystroke.key.clone());
+            cx.stop_propagation();
+          })
+          .child(modal.card(window, cx));
+        for floater in modal.floaters(window, cx) {
+          root = root.child(floater);
+        }
+        root
+      }
+    }
+
+    cx.update(|cx| zhimaterm_base::theme::init(None, cx));
+    let form = cx.new(|cx| SettingsForm::new(lists(), effective(), cx));
+    let bubbled = Rc::new(RefCell::new(Vec::new()));
+    let window = cx.add_window(|_, _| Harness {
+      form: form.clone(),
+      bubbled: bubbled.clone(),
+    });
+    // 焦点交给左栏导航（真实使用里由 Tab 环或点击落焦）
+    cx.update_window(window.into(), |_, window, cx| {
+      form.read(cx).nav_focus().focus(window, cx);
+      window.draw(cx).clear(cx);
+    })
+    .unwrap();
+
+    let section = |cx: &mut gpui::TestAppContext| cx.update(|cx| form.read(cx).section());
+    cx.simulate_keystrokes(window.into(), "down down");
+    assert_eq!(section(cx), SettingsSection::NewSession, "↓ 沿行序往下换页");
+    cx.simulate_keystrokes(window.into(), "up up");
+    assert_eq!(section(cx), SettingsSection::Font, "↑ 沿行序往上换页");
+    cx.simulate_keystrokes(window.into(), "up");
+    assert_eq!(section(cx), SettingsSection::AgentHooks, "首行再往上绕到末尾");
+    assert_eq!(*bubbled.borrow(), Vec::<String>::new(), "上下键被导航接走，不冒泡");
+
+    cx.simulate_keystrokes(window.into(), "enter escape");
+    assert_eq!(
+      *bubbled.borrow(),
+      vec!["enter".to_owned(), "escape".to_owned()],
+      "导航不认的键必须留给冒泡路径"
+    );
+  }
+
+  /// 卡片的尺寸契约（ADR-071）：最小窗口（main.rs 的 window_min_size）下卡片
+  /// 八成窗高，内容区只剩约 165px——左栏五行与动作区仍要全在视口内；常规
+  /// 窗口下左栏在右栏左侧，互不重叠。
+  #[gpui::test]
+  fn the_modal_keeps_the_nav_and_the_actions_on_screen(cx: &mut gpui::TestAppContext) {
+    struct Harness {
+      form: Entity<SettingsForm>,
+    }
+
+    impl gpui::Render for Harness {
+      fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+          .id("settings-harness")
+          .size_full()
+          .relative()
+          .child(quiet_modal(&self.form).card(window, cx))
+      }
+    }
+
+    cx.update(|cx| zhimaterm_base::theme::init(None, cx));
+    let form = cx.new(|cx| SettingsForm::new(lists(), effective(), cx));
+    let window = cx.add_window(|_, _| Harness { form: form.clone() });
+    let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+
+    cx.simulate_resize(gpui::size(gpui::px(640.), gpui::px(320.)));
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    for id in [
+      "settings-nav-0",
+      "settings-nav-1",
+      "settings-nav-2",
+      "settings-nav-3",
+      "settings-nav-4",
+    ] {
+      let row = cx.debug_bounds(id).unwrap_or_else(|| panic!("最小窗口下 {id} 要可见"));
+      assert!(
+        row.right() <= px(640.) && row.bottom() <= px(320.),
+        "{id} 超出最小窗口：{:?}",
+        row
+      );
+    }
+    let actions = cx.debug_bounds("settings-open-file").expect("最小窗口下动作区要可见");
+    assert!(actions.bottom() <= px(320.), "动作区被挤出最小窗口：{:?}", actions);
+
+    cx.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(800.)));
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let nav = cx.debug_bounds("settings-nav-3").expect("左栏行已渲染");
+    let pane = cx.debug_bounds("toggle-ligatures").expect("右栏字段已渲染");
+    assert!(
+      nav.right() <= pane.left(),
+      "左栏（右缘 {:?}）不得压住右栏（左缘 {:?}）",
+      nav.right(),
+      pane.left()
+    );
   }
 }
