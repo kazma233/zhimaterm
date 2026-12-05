@@ -67,9 +67,9 @@ fn shell_command(shell: &LocalShell, cwd_integration: bool) -> Command {
     LocalShell::Wsl { distro } => zhimaterm_local::wsl::launch_command(distro),
   };
 
-  // PowerShell 的 cwd 不在 PEB 里更新；只有用户显式开启集成时，才用
-  // -NoExit 加载 prompt 包装脚本（ADR-070）。脚本不写 $PROFILE，路径或
-  // 写入失败时退回原有 PEB 采样，不影响 shell 启动。
+  // PowerShell 的 cwd 不在 PEB 里更新；集成未被用户关闭（默认开启，ADR-070）
+  // 时用 -NoExit 加载 prompt 包装脚本。脚本不写 $PROFILE，路径或写入失败时
+  // 退回原有 PEB 采样，不影响 shell 启动。
   #[cfg(windows)]
   if cwd_integration && is_powershell(std::path::Path::new(command.argv()[0].as_os_str())) {
     match zhimaterm_local::cwd_integration::ensure_powershell_script() {
@@ -115,7 +115,7 @@ pub(super) fn open(
   columns: usize,
   lines: usize,
   shell: &LocalShell,
-  pane: usize,
+  number: usize,
   cwd_integration: bool,
 ) -> Result<Transport> {
   let mut command = shell_command(shell, cwd_integration);
@@ -123,13 +123,15 @@ pub(super) fn open(
   // 真彩声明（ADR-032）：核心支持 SGR 38;2，不声明则按 COLORTERM 探测的程序会降到 256 色
   command.env("COLORTERM", "truecolor");
   // OSC 7577（ADR-069）：token 只进宿主 PTY 的首个进程，程序据此自报恢复
-  // 命令。WSL 的 Linux 进程看不到宿主环境，SSH 更不应该拿到 token；两处
-  // 都不设置，避免跨边界伪造恢复命令。
+  // 命令。`ZHIMATERM_PANE_ID` 是该格的会话编号（与记录文件名同一个数），
+  // 留给后续的 hook 契约把事件关联回格，终端自身不读取。WSL 的 Linux
+  // 进程看不到宿主环境，SSH 更不应该拿到 token；两处都不设置，避免跨边界
+  // 伪造恢复命令。
   let osc7577_token = match shell {
     LocalShell::Default { .. } | LocalShell::Program { .. } => {
       let token = crate::program_resume::new_token();
       command.env("OSC7577_TOKEN", &token);
-      command.env("ZHIMATERM_PANE_ID", pane.to_string());
+      command.env("ZHIMATERM_PANE_ID", number.to_string());
       Some(token)
     }
     #[cfg(windows)]

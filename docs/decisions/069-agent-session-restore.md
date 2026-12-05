@@ -53,9 +53,9 @@ hooks 作为过渡通道（hooks 的显式安装与卸载见后续 ADR 修订/�
 - 恢复布局时若记录存在且 cwd 仍存在：shell 从记录 cwd 启动，网格下方
   内联提示「恢复上次的 Agent 会话 · 工具 · cwd · id」。
 - 用户点「恢复」后，视图只把记录交给 worker；worker 用白名单折算固定模板
-  （M1：Pi `pi --session <id>`），写成 PTY 输入。M1 不执行带额外限制参数的
-  原始 argv——那会丢失工具限制、放大权限；带自定义参数的记录只展示原因，
-  不提供自动恢复。
+  （M1 的模板范围见 2026-12-05 修订），写成 PTY 输入。M1 不执行带额外限制
+  参数的原始 argv——那会丢失工具限制、放大权限；带自定义参数的记录只展示
+  原因，不提供自动恢复。
 - 用户点「忽略」删除记录；不恢复时不自动换目录、不静默启动别的会话。
 - 设置「重启后提示恢复 Agent 会话」默认开：只记录元数据，恢复仍要确认；
   关掉时停止记录并清空目录。
@@ -91,9 +91,24 @@ Claude Code/Codex/Grok/OpenCode 目前可用的 session id 来源不同（hooks
   lazygit）、错误 MAC、过期时间、非法 cwd/argv、分片、BEL/ST、超长丢弃。
 - `cargo test -p zhimaterm-session agent`：记录命名、模板白名单、私有文件
   读写与旧字段兼容。
+- `cargo test -p zhimaterm-session agent_resume`：非本会话进程树的 pid 被
+  拒绝、同一 pid 时间单调、`captured_at` 取接受时间、运行中开关记录。
 - `cargo test -p zhimaterm-app workspace`：按编号取记录、孤儿清理、设置关闭
   清空；恢复时优先记录 cwd。
 - 手工：Pi 1.7 问答后退出应用 → 重启 → 提示 → 恢复 → 原会话继续；Pi
   正常退出后记录消失；带 `-t` 限制的 Pi 不提供自动恢复。
 - 三平台收尾：`cargo fmt` + `cargo clippy --workspace --all-targets` +
   `cargo test --workspace`。
+
+## 修订（2026-12-05）：白名单范围、子进程环境变量与记录时间
+
+- **白名单覆盖五种基础恢复形式**，不止 Pi：`pi --session <id>`、
+  `claude --resume <id>`、`codex resume <id>`、`grok --resume <id>`、
+  `opencode --session <id>`。记录只由工具自报的 argv 生成，模板必须与自报
+  argv 完全一致才会执行，终端不凭猜测拼命令。除 Pi 外的四种目前不发
+  7577，模板处于休眠，待其原生接入后自动生效。
+- 本地宿主 PTY 的首个进程环境除 `OSC7577_TOKEN` 外还带 `ZHIMATERM_PANE_ID`：
+  该格的会话编号，与记录文件名 `<number>.json` 是同一个数。它是 §4 所述
+  hook 契约把事件关联回格的预留键；契约落地之前终端自身不读取它。
+- `captured_at` 是终端接受报告的本地时间，不是程序自报的 `time`（后者只
+  用于时间窗与单调性校验）。

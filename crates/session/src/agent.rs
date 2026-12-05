@@ -43,6 +43,7 @@ impl AgentSessionRecord {
     cwd: PathBuf,
     resume_argv: Vec<String>,
     captured_at: u64,
+    pid: u32,
   ) -> Self {
     Self {
       version: AGENT_SESSION_VERSION,
@@ -51,7 +52,7 @@ impl AgentSessionRecord {
       cwd,
       resume_argv,
       captured_at,
-      pid: 0,
+      pid,
     }
   }
 
@@ -201,6 +202,7 @@ mod tests {
       PathBuf::from("/tmp/project"),
       argv.into_iter().map(str::to_owned).collect(),
       1,
+      0,
     )
   }
 
@@ -237,11 +239,36 @@ mod tests {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("7.json");
-    let record = record("pi", "abc", vec!["pi", "--session", "abc"]);
+    let mut record = record("pi", "abc", vec!["pi", "--session", "abc"]);
+    record.pid = 4242;
     record.write_to(&path).expect("写记录应成功");
     assert_eq!(AgentSessionRecord::load_from(&path).unwrap(), Some(record));
     remove_at(&path).expect("删记录应成功");
     assert_eq!(AgentSessionRecord::load_from(&path).unwrap(), None);
+    let _ = std::fs::remove_dir_all(&dir);
+  }
+
+  /// 记录格式只增不减（ADR-069「旧字段兼容」）：缺 `pid`、`session_id`、
+  /// `resume_argv` 的旧文件按默认值读回，不判成损坏。
+  #[test]
+  fn records_missing_optional_fields_still_load() {
+    let dir = std::env::temp_dir().join(format!("zhimaterm-agent-record-legacy-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("7.json");
+    std::fs::write(
+      &path,
+      r#"{"version":1,"tool":"pi","cwd":"/tmp/project","captured_at":1}"#,
+    )
+    .unwrap();
+
+    let record = AgentSessionRecord::load_from(&path)
+      .expect("缺可选字段的记录应可读")
+      .expect("记录应存在");
+    assert_eq!(record.tool, "pi");
+    assert_eq!(record.pid, 0, "旧文件没有 pid，按 0 读回");
+    assert_eq!(record.session_id, None);
+    assert!(record.resume_argv.is_empty());
     let _ = std::fs::remove_dir_all(&dir);
   }
 

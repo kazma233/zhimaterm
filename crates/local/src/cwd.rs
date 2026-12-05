@@ -5,7 +5,7 @@
 //! Linux 读 `/proc/<pid>/cwd`；macOS 没有公开的 libproc 简单接口（结构体布局
 //! 是运行期契约，ADR-028 踩过），用系统自带的 `lsof -F`；Windows 读目标进程
 //! PEB 参数块的 CurrentDirectory（跨进程无文档化 API，见 `peb` 模块）。
-//! PowerShell 的 runspace location 不落 PEB，默认关闭的可选集成见 ADR-070。
+//! PowerShell 的 runspace location 不落 PEB，由 OSC 7 集成补齐（ADR-070，默认开启）。
 
 use std::path::PathBuf;
 

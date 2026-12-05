@@ -31,7 +31,7 @@ pub fn spawn(columns: usize, lines: usize) -> (Session, SessionEvents) {
     backend: zhimaterm_terminal::backend::BackendKind::Alacritty,
     history: 10_000,
     scrollback: None,
-    pane: 0,
+    number: 0,
     agent_record: None,
     cwd_integration: false,
   })
@@ -102,7 +102,7 @@ pub fn ssh_session_with(setup: &SshSetup, auth: SshAuth, columns: usize, lines: 
     backend: zhimaterm_terminal::backend::BackendKind::Alacritty,
     history: 10_000,
     scrollback: None,
-    pane: 0,
+    number: 0,
     agent_record: None,
     cwd_integration: false,
   })

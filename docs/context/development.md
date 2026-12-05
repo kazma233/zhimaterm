@@ -207,8 +207,9 @@ history.rs                 任务/操作的数据模型与全屏模态（ADR-044
 lib.rs                     会话协议：命令/事件、目标（本地/SSH）、句柄
 worker.rs                  会话 worker：与后端无关的循环、终端模型与回收
 agent.rs                   Agent 会话恢复记录（ADR-069）：私有文件、命名契约、恢复模板白名单
-program_resume.rs          OSC 7577 扫描与校验：分片扫描、MAC/时间/pid/argv/cwd 校验（ADR-069）
-osc7.rs                    OSC 7 cwd 上报扫描与 file URI 解析（ADR-070）
+program_resume.rs          OSC 7577 程序恢复报告：接线扫描骨架，MAC/时间/argv/cwd 校验（ADR-069）
+osc.rs                     OSC 增量扫描骨架：按前缀剥序列、跨分片保留半截前缀、超长丢弃（7577 与 7 共用）
+osc7.rs                    OSC 7 cwd 上报：接线扫描骨架，file URI 解析为绝对目录（ADR-070）
 reconnect.rs               重连计划（ADR-013 修订）的纯状态机
 scrollback.rs              本地格回滚持久化：版本化 JSONL 与旧格式回退、文件命名契约（ADR-039/040）
 sftp.rs                    SFTP 契约：SftpHandle 命令句柄、任务事件流、远端条目模型

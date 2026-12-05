@@ -127,7 +127,7 @@ fn configured_shell_and_workdir_take_effect() {
     backend: zhimaterm_terminal::backend::BackendKind::Alacritty,
     history: 10_000,
     scrollback: None,
-    pane: 0,
+    number: 0,
     agent_record: None,
     cwd_integration: false,
   });
@@ -161,7 +161,7 @@ fn local_scrollback_is_restored_by_the_next_session() {
       backend: zhimaterm_terminal::backend::BackendKind::Alacritty,
       history: 10_000,
       scrollback: Some(path),
-      pane: 0,
+      number: 0,
       agent_record: None,
       cwd_integration: false,
     })
@@ -292,7 +292,7 @@ fn restored_scrollback_opens_at_the_delivered_size() {
     backend: zhimaterm_terminal::backend::BackendKind::Alacritty,
     history: 10_000,
     scrollback: Some(path.clone()),
-    pane: 0,
+    number: 0,
     agent_record: None,
     cwd_integration: false,
   });
@@ -329,7 +329,7 @@ fn restored_scrollback_opens_at_the_delivered_size() {
     backend: zhimaterm_terminal::backend::BackendKind::Alacritty,
     history: 10_000,
     scrollback: Some(path),
-    pane: 0,
+    number: 0,
     agent_record: None,
     cwd_integration: false,
   });
@@ -375,7 +375,7 @@ fn restored_scrollback_waits_for_a_late_resize() {
     backend: zhimaterm_terminal::backend::BackendKind::Alacritty,
     history: 10_000,
     scrollback: Some(path.clone()),
-    pane: 0,
+    number: 0,
     agent_record: None,
     cwd_integration: false,
   });
@@ -412,7 +412,7 @@ fn restored_scrollback_waits_for_a_late_resize() {
     backend: zhimaterm_terminal::backend::BackendKind::Alacritty,
     history: 10_000,
     scrollback: Some(path.clone()),
-    pane: 0,
+    number: 0,
     agent_record: None,
     cwd_integration: false,
   });
@@ -470,7 +470,7 @@ fn local_cwd_changes_are_reported_for_workspace_persistence() {
     history: 10_000,
     // 记录关掉（不挂回滚文件）也必须照常上报 cwd
     scrollback: None,
-    pane: 0,
+    number: 0,
     agent_record: None,
     cwd_integration: false,
   });
@@ -765,7 +765,7 @@ fn failed_connection_reports_the_reason_instead_of_hanging() {
     backend: zhimaterm_terminal::backend::BackendKind::Alacritty,
     history: 10_000,
     scrollback: None,
-    pane: 0,
+    number: 0,
     agent_record: None,
     cwd_integration: false,
   });
@@ -1466,7 +1466,7 @@ mod ssh {
       backend: zhimaterm_terminal::backend::BackendKind::Alacritty,
       history: 10_000,
       scrollback: None,
-      pane: 0,
+      number: 0,
       agent_record: None,
       cwd_integration: false,
     });
@@ -1533,7 +1533,7 @@ mod ssh {
       backend: zhimaterm_terminal::backend::BackendKind::Alacritty,
       history: 10_000,
       scrollback: None,
-      pane: 0,
+      number: 0,
       agent_record: None,
       cwd_integration: false,
     });
@@ -2029,7 +2029,7 @@ mod ssh {
       backend: zhimaterm_terminal::backend::BackendKind::Alacritty,
       history: 10_000,
       scrollback: None,
-      pane: 0,
+      number: 0,
       agent_record: None,
       cwd_integration: false,
     });
@@ -2118,7 +2118,7 @@ mod ssh {
       backend: zhimaterm_terminal::backend::BackendKind::Alacritty,
       history: 10_000,
       scrollback: None,
-      pane: 0,
+      number: 0,
       agent_record: None,
       cwd_integration: false,
     })
@@ -2681,7 +2681,7 @@ mod wsl {
       backend: zhimaterm_terminal::backend::BackendKind::Alacritty,
       history: 10_000,
       scrollback: None,
-      pane: 0,
+      number: 0,
       agent_record: None,
       cwd_integration: false,
     })

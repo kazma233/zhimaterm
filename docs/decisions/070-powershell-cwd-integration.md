@@ -30,8 +30,10 @@ CurrentDirectory；之后启动外部程序也不回写。因此 PEB 对 PowerSh
 3. **只上报 FileSystem provider**：脚本在非文件系统 location（Registry 等）
    不发 OSC 7；URI 由 .NET `Uri.AbsoluteUri` 生成，空格/非 ASCII 自动百分号
    编码。
-4. **终端侧接收**：worker 只在本轮设置开启且为本地会话时启用 OSC 7 扫描；
-   在 VT 核心前剥掉序列，解析 `file://` URL（兼容空 host/localhost/UNC），
+4. **终端侧接收**：worker 只在本轮设置开启且为本地会话时启用 OSC 7 扫描
+   （WSL 会话属于本地会话：不注入脚本，但程序自己上报、且解析出的宿主侧
+   绝对目录存在时同样生效）；在 VT 核心前剥掉序列，解析 `file://` URL
+   （兼容空 host/localhost/UNC），
    只接受存在的绝对目录。收到任一合法 OSC 7 后该会话的 cwd 以 OSC 7 为准，
    停止 PEB 采样，避免 PowerShell 启动目录把真实目录覆盖回去。
 5. **信任边界**：OSC 7 未鉴权，任何前台程序都能伪造；因此只用于本地会话，

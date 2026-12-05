@@ -342,7 +342,7 @@ impl TerminalView {
       // 真实行列首帧 layout 才知道：worker 等首个 Resize 再开工（ADR-046）
       size: StartupSize::AwaitLayout { fallback: (96, 30) },
       target,
-      pane: number,
+      number,
       backend: params.backend,
       history: params.runtime.scrolling_history,
       // 关掉「关闭后恢复会话内容」时路径照存（view 的 scrollback 字段留着
@@ -822,7 +822,7 @@ impl TerminalView {
       // 真实行列首帧 layout 才知道：worker 等首个 Resize 再开工（ADR-046）
       size: StartupSize::AwaitLayout { fallback: (96, 30) },
       target: SessionTarget::Ssh(target),
-      pane: self.number,
+      number: self.number,
       // 重连沿用本格原后端，不读当前设置：同一格换终端内核不可行
       backend: self.backend,
       history: self.runtime.scrolling_history,
@@ -1070,8 +1070,10 @@ impl TerminalView {
         }
         ControlEvent::AgentSession(record) => {
           // 运行中的新报告会撤下重启时的旧提示；None = 程序 clear/用户丢弃。
-          self.agent_offer = None;
-          if record.is_some() {
+          // 两种情况都可能改变提示是否显示：撤下和出现一样要触发重绘，否则
+          // 内联提示会留到下一次无关的重画才消失。
+          let was_offered = self.agent_offer.take().is_some();
+          if was_offered || record.is_some() {
             cx.notify();
           }
         }

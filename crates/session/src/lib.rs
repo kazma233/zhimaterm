@@ -23,6 +23,7 @@ use zhimaterm_base::input::{KeyInput, MouseGesture};
 use zhimaterm_terminal::{SearchDirection, SearchOutcome, TerminalSnapshot};
 
 pub mod agent;
+mod osc;
 mod osc7;
 mod program_resume;
 mod reconnect;
@@ -330,9 +331,10 @@ pub struct SessionConfig {
   /// 初始行列的来源与兜底值。
   pub size: StartupSize,
   pub target: SessionTarget,
-  /// 本地格的会话编号：OSC 7577 报告需要按 pane 归属，hook 事件也用同一
-  /// 编号关联（ADR-069）。SSH 格没有持久化编号，调用方给 0。
-  pub pane: usize,
+  /// 本地格的会话编号（ADR-069）：Agent 恢复记录按它命名，并经环境变量
+  /// `ZHIMATERM_PANE_ID` 暴露给本 PTY 的子进程。SSH 格没有持久化编号，
+  /// 调用方给 0。
+  pub number: usize,
   /// 终端核心后端（ADR-050）：构造终端模型时选定，会话存活期内不变，
   /// 重连沿用同一后端。
   pub backend: zhimaterm_terminal::backend::BackendKind,

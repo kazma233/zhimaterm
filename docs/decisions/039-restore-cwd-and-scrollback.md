@@ -149,6 +149,13 @@ SSH 格仍然完全不恢复（不落远端输出、不自动重连）。
   `scrollback_files_attach_only_to_local_sessions`（SSH 永不挂回滚文件）。
 - 手工：见 `docs/context/manual-acceptance.md`「会话记录与连接编辑分区」。
 
+## 修订（2026-12-05）：WSL 会话同样接收 OSC 7
+
+ADR-070 的接收端按「本地会话」判定，WSL 会话属于本地会话，同样扫描并
+接收 OSC 7：不注入脚本，仅当 WSL 内的程序自己上报、且解析出的宿主侧
+绝对目录存在时才代替 PEB 采样。下一段修订里「WSL/SSH 仍按本文 §B 的
+PEB/平台边界」只对 SSH 成立，WSL 部分以本段为准。
+
 ## 修订（2026-12-04）：PowerShell cwd 边界可选补齐
 
 ADR-070 为 Windows PowerShell 增加**默认开启**的会话级集成：启动时包装
