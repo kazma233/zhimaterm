@@ -372,6 +372,24 @@ impl ZhimaTermApp {
     }
   }
 
+  /// 首帧后的默认焦点：当前终端（可输入），不是侧栏列表。构造期视图还没
+  /// 挂进派发树，那时调 `window.focus` 可能落空、焦点落到侧栏——首帧渲染
+  /// 完成后再补一次。
+  pub(super) fn focus_initial_terminal(&self, window: &mut Window, cx: &App) {
+    let focus = self
+      .tabs
+      .get(self.active)
+      .and_then(Tab::focused_view)
+      .map(|view| view.read(cx).focus_handle());
+    let Some(focus) = focus else {
+      return;
+    };
+    if window.focused(cx).as_ref() == Some(&focus) {
+      return;
+    }
+    window.on_next_frame(move |window, cx| window.focus(&focus, cx));
+  }
+
   /// 只有「运行」段且聚焦格的探针需要采样：切段、切会话、切分屏焦点后
   /// 统一同步。SSH 监控常驻，不在这里处理。
   fn sync_run_activation(&mut self, cx: &mut Context<Self>) {

@@ -231,6 +231,15 @@ impl Render for ZhimaTermApp {
       self.applied_title = title;
     }
 
+    // 启动默认焦点在终端，不是侧栏列表：建造期视图还没挂进派发树，那次
+    // window.focus 可能落空。首帧后再补一次；浮层开着时焦点归浮层。
+    if self.initial_focus_pending {
+      self.initial_focus_pending = false;
+      if overlay_host(cx).read(cx).is_empty() {
+        self.focus_initial_terminal(window, cx);
+      }
+    }
+
     // 会话搜索框的过滤文本（唯一住在输入框实体里，ADR-057 修订）：
     // 侧栏行按它现算，编辑经实体观察者唤醒重画
     let filter = self.session_search.read(cx).text().trim().to_lowercase();

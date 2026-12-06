@@ -157,7 +157,8 @@ ui/                        自己写的 UI 组件（与终端无关，可被别�
 ui/input/                  文本输入组件：调色板、表单行助手（field）与模块组装；core.rs 编辑核心，ime.rs IME 状态机
 ui/overlay.rs              统一浮层栈：全窗口模态唯一归属，栈序即 z 序（ADR-043/044）
 ui/dialog.rs               通用确认/输入/密码对话框（ADR-044/048）
-ui/card.rs / panel.rs / menu.rs / select.rs   卡片四区、模态遮罩与按钮、右键菜单、收起式下拉
+ui/card.rs / panel.rs / menu.rs / select.rs   卡片四区、模态遮罩与按钮、右键菜单、收起式下拉；panel 另有说明按钮（标签/标题后的 ⓘ）
+ui/tooltip.rs               统一外观的 tooltip：短文案 tip 与限宽换行的长说明 note（悬停逻辑用 gpui 内置，自身拦截点击不穿透）
 ui/toast.rs                窗口级回执 toast：队列、去重、到期与根层渲染
 ui/canvas.rs               组件底座：鼠标监听、输入法处理器、bounds 记录
 ```

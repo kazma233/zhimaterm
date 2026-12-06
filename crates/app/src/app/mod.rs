@@ -109,6 +109,9 @@ pub struct ZhimaTermApp {
   applied_title: Option<String>,
   /// 累计创建过的会话数：回滚文件键与工作区叶标识，只增不复用
   created: usize,
+  /// 首帧后把焦点补到终端（启动默认焦点在终端，不是侧栏列表）：建造期
+  /// 视图还没挂进派发树，那时调 `window.focus` 可能落空
+  initial_focus_pending: bool,
   /// 会话栏当前宽度（拖右缘手柄调整，范围见 shell::SIDEBAR_*）
   sidebar_width: f32,
   /// 左侧栏当前段（会话 / 运行 / SFTP）
@@ -241,6 +244,7 @@ impl ZhimaTermApp {
       text_editor,
       applied_title: None,
       created: 0,
+      initial_focus_pending: true,
       sidebar_width: shell::SIDEBAR_DEFAULT_WIDTH,
       sidebar_segment: SidebarSegment::Sessions,
       sidebar_resizing: None,

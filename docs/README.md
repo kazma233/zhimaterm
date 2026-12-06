@@ -83,7 +83,7 @@
 - [ADR-058：格右上角动作图标组](decisions/058-pane-action-row.md)：拆分/搜索/关闭的常驻图标行归 panes、点击先切树焦点再走既有动作、满格禁用；搜索条与转发卡片统一下移避让；右键菜单删搜索项（修订 ADR-015/023）。（已由 ADR-063 取代）
 - [ADR-059：连字开关与手输字体特性](decisions/059-font-ligatures-and-features.md)：两个设置项只作用终端网格字体，calt 唯一所有者是连字开关，表单严格校验、手改文件跳坏项留好项，测量与渲染同源。
 - [ADR-060：VT 后端原样接入与双后端收敛](decisions/060-as-is-vt-backend-convergence.md)：适配层只做「字节→网格」契约桥接，上游差异原样暴露、分歧表记账不修齐；终态 alacritty + ghostty 双后端。进度：步骤 1（砍兼容层）与步骤 3 删除部分（termwiz 退役、枚举收窄）已执行（2026-11-21）；剩余步骤 2（ghostty Linux 真实使用验证）与切默认。
-- [ADR-061：侧栏与 SFTP 文件列表的键盘导航](decisions/061-list-keyboard-navigation.md)：`⌘⇧E` 聚焦会话列表、↑↓/Home/End 切会话、Enter/Esc 回终端；`⌘⇧S` 打开/聚焦 SFTP，列表 ↑↓ 选择、Enter/→ 进目录、Backspace/← 上级、Delete 删除；焦点边框与返回路径明确。
+- [ADR-061：侧栏与 SFTP 文件列表的键盘导航](decisions/061-list-keyboard-navigation.md)：`⌘⇧E` 聚焦会话列表、↑↓/Home/End 切会话、Enter/Esc 回终端；`⌘⇧S` 打开/聚焦 SFTP，列表 ↑↓ 选择、Enter/→ 进目录、Backspace/← 上级、Delete 删除；列表聚焦不画边框（2026-12-06 修订），键盘落点与返回路径明确。
 - [ADR-062：锚定浮层的常驻滚动条](decisions/062-anchored-popover-scrollbar.md)：滚动条状态归浮层所有者，track/thumb 画在滚动容器外；`max_offset` 是正的可滚距离，拖动/轨道跳转/滚轮同一 offset 口径；字体/主题/Shell/镜像下拉统一获得位置感。
 - [ADR-063：终端右键菜单与格动作行退役](decisions/063-retire-terminal-context-menu-and-pane-actions.md)：终端右键回归鼠标上报管线、格右上角动作行删除，拆分/搜索/关闭只保留键位；搜索条与转发卡片回到右上角 8px（取代 ADR-058，修订 ADR-015/023）。
 - [ADR-064：终端网格留白与分屏焦点标识](decisions/064-terminal-grid-padding-and-pane-focus.md)：网格四周 6px 内边距（绘制/命中/PTY/IME 同源）、多格时焦点格 2px 强调色描边（纯渲染覆盖，不触发 resize）。
@@ -93,7 +93,7 @@
 - [ADR-068：进程诊断日志与 panic 报告](decisions/068-crash-diagnostics.md)：`<config>/diagnostics/` 下每次运行独立 app 日志与 panic 报告；hook 直接落盘、带 location/backtrace/日志尾部；libghostty-vt 核心日志经 `SysOption::LOG` 进入同一日志；与 ADR-066 退役的会话输出日志分离；原生崩溃仍由 OS 工件覆盖。
 - [ADR-069：Agent 会话恢复与 OSC 7577](decisions/069-agent-session-restore.md)：本地宿主格接入程序自报恢复命令；token/MAC/pid 校验、按会话编号私有落盘、重启后提示确认（默认不自动执行）；Claude/Codex/Grok/OpenCode 的 hook 过渡通道独立落盘、逐工具显式安装，7577 与 hook 按 `captured_at` 取新（时间相同 7577 优先），hook 恢复用基础模板；仅恢复 Agent CLI 自己的 resume 会话，SSH/WSL/tmux 后置（2026-12-05 修订：hooks 安装区独立成「Agent hooks」页并按状态先行，见 ADR-071）。
 - [ADR-070：PowerShell 工作目录同步（OSC 7）](decisions/070-powershell-cwd-integration.md)：可选会话级 prompt 包装上报 cwd，不修改 `$PROFILE`；OSC 7 仅在本地会话且设置开启时接收，收到后以它代替 PEB 采样。
-- [ADR-071：设置模态的分类导航与左右分栏](decisions/071-settings-section-navigation.md)：左栏五类（字体 / 终端 / 新会话 / 会话记录 / Agent hooks）、右栏只画当前分类；单表单单「应用」；切分类收下拉、焦点环只含本页、各页滚动位置独立；左栏按标签页语义持焦、↑/↓ 换分类；校验失败切到出错页；「恢复本页默认」只重置当前分类；Agent hooks 页按状态先行（彩色状态标签、按状态出现的动作、未检测到提示）；修订 ADR-043 §3。
+- [ADR-071：设置模态的分类导航与左右分栏](decisions/071-settings-section-navigation.md)：左栏五类（字体 / 终端 / 新会话 / 会话记录 / Agent hooks）、右栏只画当前分类；单表单单「应用」（有改动才高亮，应用后不关模态）；切分类收下拉、焦点环只含本页、各页滚动位置独立；左栏按标签页语义持焦、↑/↓ 换分类；校验失败切到出错页；「恢复本页默认」在页尾、只重置当前分类；Agent hooks 页按状态先行（彩色状态标签、按状态出现的动作、未检测到提示）；修订 ADR-043 §3。2026-12-06 修订：静态说明收进标签/标题后的说明按钮，悬停展示；左栏导航持焦不画焦点边框。
 
 ## 背景与调研（`context/`）
 

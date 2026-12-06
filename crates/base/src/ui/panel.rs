@@ -9,11 +9,13 @@
 //! 归它管，不落到具体某个输入框上。
 
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui::prelude::*;
 use gpui::{ClickEvent, ElementId, FocusHandle, MouseButton, Role, SharedString, Window, div, px};
 
 use crate::theme::{UiTokens, readable_on};
+use crate::ui::tooltip;
 use crate::ui::{CLICKABLE, ui_rems};
 
 /// 按钮基座：点击语义与小手光标在这里统一（按下后拖出去松开不触发，按下在
@@ -54,6 +56,53 @@ pub fn row_action(
     .text_color(gpui::rgb(color))
     .hover(|style| style.bg(gpui::rgb(tokens.bg_hover)))
     .child(label.to_owned())
+}
+
+/// 「ⓘ」图标（16×16 viewBox，只用填充路径）：svg 元素按 text_color 整图染色。
+const INFO_ICON: &str = r#"<svg width="16" height="16" viewBox="0 0 16 16" xmlns="http://www.w3.org/2000/svg"><path fill-rule="evenodd" d="M8 1a7 7 0 1 0 0 14A7 7 0 0 0 8 1Zm0 1.4a5.6 5.6 0 1 1 0 11.2A5.6 5.6 0 0 1 8 2.4Z"/><path d="M8 4a1.2 1.2 0 1 1 0 2.4A1.2 1.2 0 0 1 8 4ZM6.9 7.1h2.2V12H6.9Z"/></svg>"#;
+
+/// 说明按钮（见 GLOSSARY）：挂在标签或标题之后，承载该项的静态说明，移上去
+/// 立即以限宽 tooltip 展示。`owner` 是它说明的那一项（勾选行的 id、字段的
+/// 键），按钮的元素 id 是它的带名子节点（`owner-info`）；`name` 是读屏念出的
+/// 名字，`text` 同时进 tooltip 与无障碍描述——读屏用户不靠悬停也能拿到说明；
+/// 文案里的换行照原样分行。
+///
+/// 不是动作：它常落在可点的行里（勾选行），按下自己接住，点击不触发那一行。
+pub fn info_hint(
+  tokens: &UiTokens,
+  owner: impl Into<ElementId>,
+  name: impl Into<SharedString>,
+  text: impl Into<SharedString>,
+) -> gpui::Stateful<gpui::Div> {
+  let id: ElementId = (owner.into(), "info").into();
+  let selector = id.to_string();
+  let text = text.into();
+  div()
+    .id(id)
+    .flex_none()
+    .flex()
+    .items_center()
+    .justify_center()
+    .w(ui_rems(16.))
+    .h(ui_rems(16.))
+    .role(Role::Button)
+    .aria_label(name)
+    .aria_description(text.clone())
+    .debug_selector(move || selector.clone())
+    // 父行的点击靠「按下落在行内」起算，在冒泡阶段记下；这里先一步截住冒泡，
+    // 行就当没按过
+    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+    // 它是特意去悬停的目标，不是路过时顺带触发：不等 gpui 默认的 500ms
+    .tooltip_show_delay(Duration::ZERO)
+    // 长说明读到一半鼠标挪进 tooltip 不会消失
+    .hoverable_tooltip(tooltip::note(text))
+    .child(
+      gpui::svg()
+        .data(INFO_ICON.as_bytes())
+        .size(ui_rems(12.))
+        .text_color(gpui::rgb(tokens.fg_muted))
+        .hover(|style| style.text_color(gpui::rgb(tokens.fg))),
+    )
 }
 
 /// 弹窗底部动作区的统一布局：操作按钮（确定/提交/开关这类）靠左成组，

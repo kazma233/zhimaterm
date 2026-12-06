@@ -163,11 +163,8 @@ pub fn render_session_list(
         .id("session-list")
         .role(gpui::Role::List)
         .track_focus(focus)
-        // 常驻 1px 透明边框，聚焦时染成强调色：键盘浏览会话时有明确的
-        // 焦点落点，且不因边框出现/消失抖动布局
-        .border_1()
-        .border_color(gpui::rgba(0x00000000))
-        .focus(|style| style.border_color(gpui::rgb(tokens.border_focus)))
+        // 列表持焦只用于键盘浏览，不画焦点边框：整列外缘一圈强调色太重，
+        // 选中行本来的高亮已经给出落点
         .flex_1()
         .min_h(px(0.))
         .overflow_y_scroll()

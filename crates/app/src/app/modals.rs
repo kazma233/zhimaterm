@@ -590,7 +590,9 @@ impl ZhimaTermApp {
       return self.fail_settings(format!("已应用，但{message}"), cx);
     }
 
-    self.overlay_close_top(window, cx);
+    // 应用后保持模态打开：用户可以继续改；基线推进到刚应用的这一份，
+    // 「应用」随之失去高亮。关闭仍走「取消」/Esc。
+    form.update(cx, |form, cx| form.mark_applied(edited, cx));
   }
 
   /// 把主题应用到全局状态与所有活动会话。点击下拉项切换走这一条路。
