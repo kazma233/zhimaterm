@@ -100,7 +100,7 @@ pub fn write_atomic_preserving_mode(path: &Path, bytes: &[u8]) -> std::io::Resul
   #[cfg(unix)]
   {
     use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
     let mode = std::fs::metadata(&target)
       .map(|metadata| metadata.permissions().mode() & 0o777)
