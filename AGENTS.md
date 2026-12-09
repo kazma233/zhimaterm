@@ -4,34 +4,36 @@ ZhimaTerm 是面向开发者的 Rust 桌面终端（macOS/Linux/Windows）：本
 
 ## 仓库布局
 
-根 Cargo.toml 是纯 workspace（无根级 src/）。强制的分层边界落在 workspace 的 crate 上，app crate 是外壳与视图。依赖只允许
-`app → connections → session → terminal → base` 与 `session → local`
-自上而下，反向引用由 Cargo 依赖图直接拒绝（[ADR-007](docs/decisions/007-module-boundaries.md)，
-2026-12-03 修订十三）：
+根 Cargo.toml 是纯 workspace（无根级 src/）。强制的分层边界落在 workspace 的 crate 上，
+UI 框架（nsh）只出现在 `app` 与 `ui` 两个 crate（[ADR-072](docs/decisions/072-nsh-ui-and-crate-layers.md)，
+2026-12-08 修订十四）：
 
 ```
-crates/base         zhimaterm-base         叶子与基础层：config_paths / font / input / theme / ui / wake
-crates/terminal     zhimaterm-terminal     终端模型（VT 模型与颜色）；代码本身零 gpui 引用
+app -> ui -> nsh + base
+app -> base / terminal / local / recording / session / connections
+connections -> base / session
+session -> base / terminal / local
+terminal / local / recording -> base
+base: 叶子，零 UI 框架依赖
+```
+
+```
+crates/base         zhimaterm-base         纯基础层：config_paths / diagnostics / font / input / theme / wake
+crates/terminal     zhimaterm-terminal     终端模型（VT 模型与颜色）；零 UI 框架依赖
 crates/local        zhimaterm-local        本地终端域：pty / shells / cwd / wsl / peb / probe
-                                           + probe_panel 视图 + pty 探针二进制
-crates/recording    zhimaterm-recording    会话留痕域：任务/操作历史（history 模型与模态）
+crates/recording    zhimaterm-recording    会话留痕域：任务/操作历史模型（零 UI 框架依赖）
 crates/session      zhimaterm-session      会话域：协议与内核（worker、reconnect、scrollback）、传输
-                                           （SSH 协议本体、本地传输、SFTP 任务、转发/监控）、sftp 契约、
-                                           重量级测试（tests/）、ssh-sftp 探针（bin/）
-crates/connections  zhimaterm-connections  SSH 连接管理域：connect / connections / keychain / forward_form
-                                           （不实现 SSH 协议；协议在 zhimaterm-session::transport）
-crates/app          zhimaterm-app          外壳与视图（workspace 唯一 bin，bin 名 zhimaterm）：
-                    app/                    mod / sessions / workspace_io / modals / keys / render
-                    views/                  跨业务共享渲染件（grid、terminal_view、sftp_panel、panes、
-                                            session_state、terminal_keys、shell、theme_picker）
-                                            与业务专属视图（wsl_page，ADR-056，仅 Windows）
-                    settings/、workspace.rs  余留域（依赖图顶端或只被外壳消费）
-                    main.rs                 入口
+                                           （SSH 协议本体、本地传输、SFTP 任务、转发/监控）、sftp 契约
+crates/connections  zhimaterm-connections  SSH 连接管理域：保存连接、凭据、目标解析、连接计划
+crates/ui           zhimaterm-ui           界面层：nsh 设计 token 与通用组件（不认识业务类型）
+crates/app          zhimaterm-app          外壳与全部业务视图（workspace 唯一 bin，bin 名 zhimaterm）：
+                    lib.rs / main.rs        nsh 应用根与平台入口
+                    state / shell / terminal / sidebar / title_bar / modals
+                    settings / workspace    设置与工作区持久化
 ```
 
-`local`/`recording` 是独立的叶域 crate：`local` 的机制保持叶子地位（可被会话
-内核依赖），其视图（probe_panel）随域走；`recording` 只被 app 消费（操作记录
-模型与模态 history）；单一业务专属视图同理。
+领域 crate 不依赖任何 UI 框架；新增领域视图时放 `crates/app`，通用控件放
+`crates/ui`，不要重新把 UI 框架类型带进领域 crate。
 
 完整模块清单与逐文件职责见 [开发指南](docs/context/development.md)。
 
@@ -51,6 +53,9 @@ task install                       # 构建release + 按平台做桌面集成（
 `ffi/ghostty-vt-sys`（workspace 成员，FFI 绑定预生成提交）用 Zig 编译 vendored 的 libghostty-vt，
 构建机需要 Zig 0.17.x（自行安装，在 PATH 或设 `ZIG` 环境变量）；
 首次构建联网下载固定源码包（sha256 校验），离线构建设 `GHOSTTY_SOURCE_DIR` 指向本地 Ghostty 源码树。
+
+**nsh 基线**：UI 依赖固定 `0.8.1`（`nsh-core` / `nsh-base` / 各平台后端）；`cargo run`
+直接起桌面后端。`nsh` CLI 只用于可选的 `nsh run`/`nsh package`，版本应与 crate 一致。
 
 **收尾检查（改了代码就必须跑）**：`cargo fmt` → `cargo clippy --workspace --all-targets` → `cargo test --workspace`，三项全绿才算改完。
 
@@ -84,7 +89,7 @@ task install                       # 构建release + 按平台做桌面集成（
 ## 模块约定
 
 - 跨平台差异按厚度选档：常量差异是表字段（档 1）、平台专属概念做 cfg 变体且门控同门（档 2）、整套实现差异用平台模块整文件（档 3）、厚差异才显式 trait（档 4）；运行时 dyn 与平台差异无关，为平台上抽象是过度设计（[ADR-029](docs/decisions/029-cross-platform-code-conventions.md)）。
-- 终端状态只在 worker 内产生与变更，UI 只消费画面帧；字节级输入编码在 worker（模式只有 worker 持有）。
+- 终端状态只在 worker 内产生与变更，UI 只消费画面帧；字节级输入编码在 worker（模式只有 worker 持有），nsh 终端组件按快照同步的模式编码按键并经 `Session::write` 回传。
 - 理解业务逻辑沿调用链与接口契约逐层看，不用字符串匹配猜实现；改接口前先确认直接调用方与下游依赖。
 
 ## 测试

@@ -12,14 +12,14 @@ ZhimaTerm 是面向开发者的独立桌面终端应用，不是可嵌入组件�
 ## 2. 技术基线
 
 - 业务实现：Rust。
-- 桌面 UI：`gpui-pre`。创建 `Cargo.toml` 时必须锁定实际采用版本及配套 platform crate。
+- 桌面 UI：nsh（Native Shell）纯 Rust 路径，固定 `0.8.1`。业务视图与 nsh 组件只在 `crates/app` 与 `crates/ui`；领域 crate 零 UI 框架依赖（ADR-072）。
 - UI 侧异步设施：`smol 2`，用于 UI 事件回投与通道等待。
 - VT 状态机：`alacritty_terminal`，仅负责文本终端状态与 ANSI/VT 序列解析。
 - 本地 PTY：自研 `crates/local/src/pty` 模块（ADR-025，移植自 portable-pty 0.9.0 语义）；首次跨平台构建时必须完成 macOS/Linux 专项验证。
 - SSH/SFTP：Cargo crate `ssh2`（项目名 ssh2-rs），底层 `libssh2`。创建 `Cargo.toml` 时必须锁定 crate、TLS 后端和 vendored 构建 feature，并提交 `Cargo.lock`。可复现构建还依赖固定 Rust 工具链（`rust-toolchain.toml`，编译期下限见 `Cargo.toml` 的 `rust-version`）和 macOS/Linux 构建矩阵，不能仅以 vendored `libssh2` 作为保证。
 - 序列化：`serde` 与 JSON。
 
-Tokio 不作为应用统一运行时。若未来某个底层依赖明确要求 Tokio，只允许将其限制在该依赖的专属 worker 内，不能在 GPUI 主线程运行。
+Tokio 不作为应用统一运行时。若未来某个底层依赖明确要求 Tokio，只允许将其限制在该依赖的专属 worker 内，不能在 nsh 引擎线程或平台 UI 线程运行。
 
 ## 3. 支持范围
 
@@ -65,7 +65,7 @@ Kitty 图像协议按静态图闭环接入（2026-11-29 决策，ADR-065）：�
 
 ## 4. 运行时与会话模型
 
-- GPUI 主线程只执行渲染、输入分发、状态更新和轻量事件合并；禁止同步 PTY、SSH、SFTP 或文件 IO。
+- nsh 引擎线程只执行组件、信号、输入分发与事件合并；平台 UI 线程只应用挂载批次并绘制。禁止在两者上做同步 PTY、SSH、SFTP 或文件 IO。
 - 每个本地 PTY 会话由专属 worker 持有 PTY 与子进程资源。
 - 每个 SSH 会话由专属 worker 独占一个非阻塞 `ssh2::Session`；终端 channel 与 SFTP subsystem 只能经该 worker 串行调度。
 - 远端 shell 退出不结束 SSH 会话：SFTP 句柄保持可用，会话由用户显式关闭（本地会话 shell 退出即结束）。会话关闭后 SFTP 句柄立即失效。
@@ -150,7 +150,7 @@ WSL 格的 cwd 目前**不恢复**：`SavedNode::Wsl` 不存 cwd，启动命令�
 
 ## 9. 分阶段交付
 
-1. 本地终端核心：本地 PTY、VT 适配、屏幕损伤模型、GPUI 终端视图与 macOS/Linux 测试。
+1. 本地终端核心：本地 PTY、VT 适配、屏幕损伤模型、nsh 终端视图与 macOS/Linux 测试。
 2. SSH/SFTP：严格主机密钥校验、认证、远端 Shell、非阻塞 SSH worker、SFTP 任务调度、传输与错误处理。
 3. 工作区能力：多标签、SFTP 文件树、传输任务、配置持久化和安全凭据集成。
 4. 兼容性与性能：性能基准、资源泄漏测试、协议扩展与 Windows ConPTY（已落地为一等支持，原「评估」措辞失效）。

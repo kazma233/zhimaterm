@@ -1080,6 +1080,13 @@ fn apply_command(
         dirty: follow_output(terminal),
       })
     }
+    SessionCommand::Write(bytes) => {
+      write_bytes(writer, &bytes)?;
+      Ok(CommandOutcome {
+        closing: false,
+        dirty: follow_output(terminal),
+      })
+    }
     SessionCommand::Paste(text) => {
       let bytes = terminal.encode_paste(&text);
       write_bytes(writer, &bytes)?;

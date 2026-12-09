@@ -126,3 +126,11 @@ spawn 后立即下发一次当前方案（模型以 Default 起跑，首帧前�
   （ADR-062 滚动条），用户仍能在原位置看到它。键盘：打开时高亮落在当前项，
   `↑↓` / `Home/End` 移动高亮，`Enter` 应用并保持展开（连点比对契约），
   `Esc` 收起；高亮项用 `bg_hover`，当前主题用 `bg_row` + 右侧圆点区分。
+
+## 修订（2026-12-08）：进程状态与 nsh token
+
+ADR-072 后，`base::theme` 只保留纯数据（配色方案、内置主题表、`UiTokens`
+推导）；进程级当前主题的唯一写入方改为 `zhimaterm-ui::theme`，它把
+`UiTokens` 映射为 nsh 的 shadcn token（`set_tokens`），界面组件直接读
+`UiTokens`。终端网格仍按语义色存、每帧按当前方案解析，切换主题的观感语义
+不变。

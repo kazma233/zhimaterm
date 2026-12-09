@@ -123,7 +123,7 @@ fn mix(a: u32, b: u32, t: f32) -> u32 {
   ch(16) << 16 | ch(8) << 8 | ch(0)
 }
 
-/// 给 RGB 颜色加 alpha，产出 gpui `rgba` 用的 `0xRRGGBBAA`（alpha 在低字节）。
+/// 给 RGB 颜色加 alpha，产出 `0xRRGGBBAA`（alpha 在低字节）。
 fn with_alpha(rgb: u32, alpha: u8) -> u32 {
   (rgb << 8) | u32::from(alpha)
 }

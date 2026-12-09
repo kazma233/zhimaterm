@@ -19,7 +19,7 @@
 - [聚合待办](context/todo.md)：功能池、人工验收、平台验证、技术债与明确不做的唯一入口。
 - [平台验证现状](context/platform-verification.md)：三平台构建与实机验证记录。
 - [MobaXterm 差距与优先级](context/mobaxterm-gap-and-priorities.md)：完整能力对比与 P2/P3 排序依据。
-- [待人工验收清单](context/manual-acceptance.md)：合成输入进不了 gpui 窗口、需真人过一遍的操作步骤（全空后删该文件）。
+- [待人工验收清单](context/manual-acceptance.md)：合成输入进不了 nsh 窗口、需真人过一遍的操作步骤（全空后删该文件）。
 
 ## 决策记录（`decisions/`，按编号）
 
@@ -94,6 +94,7 @@
 - [ADR-069：Agent 会话恢复与 OSC 7577](decisions/069-agent-session-restore.md)：本地宿主格接入程序自报恢复命令；token/MAC/pid 校验、按会话编号私有落盘、重启后提示确认（默认不自动执行）；Claude/Codex/Grok/OpenCode 的 hook 过渡通道独立落盘、逐工具显式安装，7577 与 hook 按 `captured_at` 取新（时间相同 7577 优先），hook 恢复用基础模板；仅恢复 Agent CLI 自己的 resume 会话，SSH/WSL/tmux 后置（2026-12-05 修订：hooks 安装区独立成「Agent hooks」页并按状态先行，见 ADR-071）。
 - [ADR-070：PowerShell 工作目录同步（OSC 7）](decisions/070-powershell-cwd-integration.md)：可选会话级 prompt 包装上报 cwd，不修改 `$PROFILE`；OSC 7 仅在本地会话且设置开启时接收，收到后以它代替 PEB 采样。
 - [ADR-071：设置模态的分类导航与左右分栏](decisions/071-settings-section-navigation.md)：左栏五类（字体 / 终端 / 新会话 / 会话记录 / Agent hooks）、右栏只画当前分类；单表单单「应用」（有改动才高亮，应用后不关模态）；切分类收下拉、焦点环只含本页、各页滚动位置独立；左栏按标签页语义持焦、↑/↓ 换分类；校验失败切到出错页；「恢复本页默认」在页尾、只重置当前分类；Agent hooks 页按状态先行（彩色状态标签、按状态出现的动作、未检测到提示）；修订 ADR-043 §3。2026-12-06 修订：静态说明收进标签/标题后的说明按钮，悬停展示；左栏导航持焦不画焦点边框。
+- [ADR-072：UI 迁移到 nsh 与 crate 分层](decisions/072-nsh-ui-and-crate-layers.md)：nsh 纯 Rust UI、新增 ui 层、领域 crate 去 UI 框架、Terminal 快照适配。
 
 ## 背景与调研（`context/`）
 

@@ -180,3 +180,11 @@ fg_secondary 跟随主题——字符字形的呈现方式（文本/emoji）无�
 SSH 或 WSL 格时仍逐个列出全部受影响格的来源（含同标签里的 `本地Shell`）。
 2026-11-16 修订段「来源退到关闭确认模态里标识受影响的格」的口径收窄为
 「有身份可标识的来源」。
+
+## 修订（2026-12-08）：nsh 实现
+
+UI 框架迁移到 nsh（ADR-072）后，自绘顶栏的产品语义不变（34px 行、拖拽区、
+红绿灯/窗口按钮留位、双击行为），实现改由 nsh 提供：`TitleBarStyle::Hidden`、
+`.window_drag(true)` 与 `title_bar()` 的左右占位取代 gpui 的
+`WindowControlArea`/AppKit 类方法；顶栏内容与入口在 `crates/app/src/title_bar.rs`。
+gpui 平台相关代码与本 ADR 记录的 CSD 边缘缩放状态机随之删除。

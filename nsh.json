@@ -1,0 +1,15 @@
+{
+  "name": "ZhimaTerm",
+  "id": "me.kazma.zhimaterm",
+  "version": "0.1.0",
+  "build": 1,
+  "rust": "crates/app",
+  "root": "App",
+  "window": {
+    "title": "ZhimaTerm",
+    "defaultSize": { "width": 1080, "height": 720 },
+    "minSize": { "width": 640, "height": 320 },
+    "titleBar": { "style": "hidden", "height": 34 }
+  },
+  "application": { "quitMode": "lastWindowClosed" }
+}

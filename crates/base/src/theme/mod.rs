@@ -1,21 +1,12 @@
-//! 主题系统：配色方案、界面 token 与进程级主题状态。
+//! 主题数据：终端配色方案、内置主题表与界面 token 推导。
 //!
 //! 一套主题 = 终端配色方案（[`ColorScheme`]：前景/背景/光标 + 16 ANSI 色），
-//! 界面颜色全部由方案推导（见 [`derive`]）。终端网格存的是语义色，每帧
-//! 渲染时才按当前方案解析，所以切换主题下一帧即生效，无需重放输出。
-//!
-//! 进程内状态是一个 gpui Global（[`set_theme`] 是唯一写入方）：界面渲染
-//! 从 [`tokens`] 读 token，活动会话由 app 层把 [`ColorScheme`] 推给 worker。
-//!
-//! 定位是基础层（ADR-007 修订五）：只依赖 gpui，不引用 ui/views/session。
-//! 主题选择器（侧栏入口与下拉）是外壳部件，住在 `views::theme_picker`。
+//! 界面颜色由方案推导（见 [`derive`]）。这里只有纯数据，不持有进程级状态、
+//! 不依赖 UI 框架（ADR-072）：当前主题的进程状态与 nsh token 映射住在
+//! `crates/ui`，活动会话的配色由 app 层推给 worker。
 
 pub mod builtins;
 pub mod derive;
-
-use std::sync::Arc;
-
-use gpui::{App, Global};
 
 pub use derive::{UiTokens, derive_tokens, readable_on};
 
@@ -57,41 +48,6 @@ impl Theme {
   pub fn tokens(&self) -> UiTokens {
     self.ui.clone().unwrap_or_else(|| derive_tokens(&self.scheme))
   }
-}
-
-/// 进程级主题状态。渲染代码只读；写入只经 [`set_theme`]。
-struct ThemeGlobal {
-  theme: Arc<Theme>,
-  tokens: Arc<UiTokens>,
-}
-
-impl Global for ThemeGlobal {}
-
-/// 启动时装载主题。`name` 不在内置表里（设置被手改坏）就回落默认。
-pub fn init(name: Option<&str>, cx: &mut App) {
-  let theme = name.and_then(builtin).unwrap_or_else(default_theme).clone();
-  let tokens = Arc::new(theme.tokens());
-  cx.set_global(ThemeGlobal {
-    theme: Arc::new(theme),
-    tokens,
-  });
-}
-
-/// 当前生效的主题。
-pub fn current(cx: &App) -> Arc<Theme> {
-  cx.global::<ThemeGlobal>().theme.clone()
-}
-
-/// 当前生效的界面 token。
-pub fn tokens(cx: &App) -> Arc<UiTokens> {
-  cx.global::<ThemeGlobal>().tokens.clone()
-}
-
-/// 切换主题：换全局引用并重推导 token。调用方负责刷新窗口、持久化设置
-/// 和把新 [`ColorScheme`] 推给活动会话。
-pub fn set_theme(theme: Arc<Theme>, cx: &mut App) {
-  let tokens = Arc::new(theme.tokens());
-  cx.set_global(ThemeGlobal { theme, tokens });
 }
 
 /// 按名字查内置主题。
@@ -146,6 +102,6 @@ mod tests {
         has_light = true;
       }
     }
-    assert!(has_dark && has_light, "内置表必须深浅都有");
+    assert!(has_dark && has_light);
   }
 }

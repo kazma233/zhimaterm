@@ -117,3 +117,14 @@
 
 改 `#[cfg]` 分叉的代码，双平台 `cargo check --all-targets` 通过才算完
 （ADR-021 附记的教训）；键位表改动跑 `bindings_have_no_duplicate_keystroke`。
+
+## 2026-12-08：nsh 迁移（ADR-072）
+
+- macOS（aarch64，开发机）：`cargo fmt`、`cargo clippy --workspace --all-targets`、
+  `cargo test --workspace` 全绿；`nsh check` 与 `nsh test`（0.8.1）全绿；
+  `nsh run` 实机启动，1080×720 窗口、隐藏系统标题栏、终端、侧栏会话、
+  工作区恢复与主题下拉可见。
+- Windows / Linux 交叉 `cargo check` 未完成：本机 MSVC 目标缺 Windows SDK
+  头（`ring` 的 `assert.h`），Linux 目标缺 GLib/GTK sysroot 与
+  `pkg-config` 交叉配置；属于构建环境缺口，不是本次代码结论。两端需在
+  实机/CI 补跑 `cargo check --all-targets` 与窗口冒烟。

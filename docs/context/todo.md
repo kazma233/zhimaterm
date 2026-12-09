@@ -5,6 +5,28 @@
 建立于 2026-10-21。此前待办分散于 platform-verification、manual-acceptance、
 perf-acceptance §5、mobaxterm-gap-and-priorities，现以本文件为唯一入口。
 
+## UI 迁移到 nsh 后的补齐项（ADR-072）
+
+- 跨平台实机：Windows/Linux 各跑 `cargo check --all-targets` 与一次窗口冒烟；
+  当前只在 macOS 实机验证（标题栏、终端、侧栏、会话启动）。
+- SFTP 面板：上传/下载/刷新、新建目录与递归删除确认、进行中进度/取消、
+  完成刷新与历史着色已接回；重命名、覆盖确认与目录上传/下载入口待补齐。
+- 端口转发：保存的规则随连接建立，运行段显示监听/连接摘要；运行中增删
+  规则的浮层尚未迁移。
+- WSL：分发版列表/管理页与 WSL 新建入口尚未迁移（Windows 专属）；恢复
+  仍按普通本地 Shell 处理。
+- 运行段：SSH 监控（CPU/内存/磁盘/网络/LANG/转发）与本地进程树/详情/
+  结束确认已迁回；仍缺 30 槽迷你曲线、端口详情与进程命令行副行。
+- 终端保真：Kitty 图像层、块元素几何绘制依赖自定义 canvas，nsh Terminal
+  当前按文本渲染；字体特性串暂未送入样式；光标形状/闪烁与链接点击仍待接回。
+- 终端输入编码：nsh Terminal 直接产出按键字节经 `Session::write` 写入，
+  worker 的 `encode_key`（Kitty CSI u、Option-as-Alt 语义、焦点上报）尚未
+  重新接管；这是当前与 HEAD 最大的输入语义差异。
+- 设置模态：五页、终端核心、Agent hooks 批量动作与「恢复本页默认」已迁回；
+  字体/Shell/编辑器候选下拉与界面字号缩放仍待补齐（nsh 未暴露 rem 根）。
+- 人工交互：nsh 窗口的 IME、鼠标上报、选择复制与快捷键需真机过一遍
+  （本机自动化无辅助功能权限）。
+
 ## 待人工验收（合成输入进不了 gpui 窗口）
 
 具体步骤见 `manual-acceptance.md`（该文件全空后删除）：

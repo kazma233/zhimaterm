@@ -399,6 +399,10 @@ enum SessionCommand {
   Paste(String),
   /// IME 提交的文本：按原样写入 PTY，不是粘贴，不做 bracketed paste 包裹
   Input(String),
+  /// UI 终端组件已经编码好的字节（输入法、方向键与 bracketed paste 由视图
+  /// 侧的终端组件按同步下来的模式编码）。不经过 worker 的按键编码器，
+  /// worker 的终端模型继续负责输出解析、标题、回滚与查询应答（ADR-072）。
+  Write(Vec<u8>),
   /// 鼠标手势：上报给程序还是变成本地选区/滚动，由 worker 按终端模式决定
   Mouse(MouseGesture),
   CopySelection,
@@ -536,7 +540,7 @@ pub enum PointerShape {
 }
 
 /// 远端服务器的一次采样：比率类指标由传输层按计数器差值算好，UI 只负责展示。
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MonitorSample {
   /// 综合占用率 0-100
   pub cpu_percent: f32,
@@ -706,6 +710,12 @@ impl Session {
   /// IME 提交的文本按原样进入 PTY：这是"打字"，不是粘贴。
   pub fn input(&self, text: String) -> Result<(), CommandError> {
     self.send(SessionCommand::Input(text))
+  }
+
+  /// 写入 UI 终端组件已编码的字节。与 [`Self::key`]/[`Self::paste`] 共用
+  /// 有界命令队列：队列满时调用方稍后重试，避免按键在内存里无限堆积。
+  pub fn write(&self, bytes: Vec<u8>) -> Result<(), CommandError> {
+    self.send(SessionCommand::Write(bytes))
   }
 
   /// 上报格子几何变化。返回投递结果：队列满是背压，调用方应保留几何键

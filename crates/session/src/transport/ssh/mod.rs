@@ -73,7 +73,7 @@ const MONITOR_EVENT_CAPACITY: usize = 8;
 
 /// 主机密钥的确认请求：ADR-002 要求显示算法与 SHA-256 指纹。
 /// `changed` 区分首次信任与「已记录主机的密钥变化」——后者是更强的警示。
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TrustRequest {
   pub host: String,
   pub port: u16,

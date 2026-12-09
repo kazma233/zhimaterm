@@ -4,6 +4,14 @@
 
 ## Language
 
+**界面层（zhimaterm-ui）**:
+nsh 之上的应用设计系统与通用组件 crate（ADR-072）：当前主题状态、nsh token 映射、按钮/卡片/表单行/弹层外壳；不认识任何业务类型。业务视图在 `zhimaterm-app`，领域 crate 零 UI 框架依赖。
+_Avoid_: UI crate（不限定时易与 app 外壳混淆）、组件库（指具体业务视图集合）
+
+**UI 框架边界**:
+nsh 组件、信号与平台入口只出现在 `zhimaterm-app` 与 `zhimaterm-ui`；`base`/`terminal`/`local`/`recording`/`session`/`connections` 不依赖 nsh。终端状态仍在 worker，nsh `Terminal` 通过 `TerminalEmulator` 读 worker 快照（ADR-072/003）。
+_Avoid_: 把 nsh 类型带进领域 crate、在 UI 线程复制 VT 状态
+
 **连接表单（ConnectForm）**:
 SSH 连接的编辑载体：自持全部输入实体、开关与转发草稿（ADR-026），外壳只经语义动作消费。取数只有两个类型化出口——保存走 `save`（产出保存计划，`saved_entry` 装配是其内部步骤），连接走 `connect_target`；口令只随出口交出去一次。
 _Avoid_: 连接弹窗状态、connect form 状态机、表单字段集合
@@ -37,7 +45,7 @@ _Avoid_: 每控件回调、listener 集合、按钮 handler
 _Avoid_: 主题下拉状态、theme popover、配色切换器
 
 **窗口顶栏（window title bar）**:
-应用自绘的窗口标题栏（ADR-057）：一条定高 34px 的拖拽区，中区是活动会话标题、右区是主题色板/?/⚙，Windows/Linux 端另有自绘最小化/最大化/关闭按钮，macOS 用系统红绿灯（左侧留 78px）；新建会话入口（SSH/WSL/本地 SVG 图标）与搜索框在**侧栏顶部动作行**（ADR-057 修订），归侧栏所有。与 ADR-041 语境里的「顶栏」（指侧栏 header 行）是两个东西；窗口标题文本继续跟随聚焦格标题，与顶栏中区的标签名无关。
+应用自绘的窗口标题栏（ADR-057，ADR-072 起用 nsh 实现）：一条定高 34px 的拖拽区，中区是活动会话标题、右区是主题/快捷键/设置入口；系统窗口按钮（macOS 红绿灯、Windows/Linux 平台按钮）保留在 `title_bar()` 报告的左右占位里。新建会话入口（SSH/WSL/本地）与搜索框在**侧栏顶部动作行**（ADR-057 修订），归侧栏所有。与 ADR-041 语境里的「顶栏」（指侧栏 header 行）是两个东西；窗口标题文本继续跟随聚焦格标题。
 _Avoid_: 顶栏（不限定时易与旧「侧栏顶栏」混称）、HeaderBar、TitleBar 组件（指 Zed 的 crate 名）
 
 **锚定浮层（anchored popover）**:
@@ -102,7 +110,7 @@ _Avoid_: 读不出来就不写（指散在各写点注释里的旧形态）、Op
 
 **格标识（pane identity）**:
 持久化层只有一个标识空间：**工作区布局叶标识** `workspace::PaneId`（`workspace.json` 分屏树的磁盘投影，ADR-037）。进程内会话格曾有的记录门面注册键 `recorder::PaneId` 随会话输出日志退役（ADR-066），不再存在；跨域代码只使用 `workspace::PaneId`。
-_Avoid_: 格 id 直接用 `gpui::EntityId`（UI 框架类型进会话内核的旧形态）、为进程内会话另建与工作区布局混用的标识、两个标识空间互相换算
+_Avoid_: 格 id 直接用 UI 框架的实体类型（框架类型进会话内核的旧形态）、为进程内会话另建与工作区布局混用的标识、两个标识空间互相换算
 
 **cwd 上报（OSC 7）**:
 shell 集成在提示符前发送的当前目录转义序列（ADR-070）：`OSC 7;file://...`。终端只

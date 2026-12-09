@@ -1,6 +1,6 @@
 //! 终端模型：VT 解析后的屏幕状态与只读快照。
 //!
-//! 这里只处理终端语义（网格、滚动、选区、粘贴编码），不涉及 GPUI 视图，
+//! 这里只处理终端语义（网格、滚动、选区、粘贴编码），不涉及 UI 视图，
 //! 也不持有 PTY；调用方是会话 worker（见 `session::worker`）。
 //!
 //! 终端核心（VT 解析 + 网格 + 滚动历史）在 `core` 里，是可替换的后端；
@@ -527,6 +527,11 @@ pub struct TerminalSnapshot {
   pub cursor_shape: CursorKind,
   /// 程序是否要求光标闪烁（DECSCUSR 的奇数档或模式 12）。节律由视图掌握。
   pub cursor_blinking: bool,
+  /// 应用光标模式（DECCKM）：方向键与 Home/End 编码走 SS3。
+  /// UI 终端组件用它编码按键，避免在视图层重复解析模式（ADR-072）。
+  pub application_cursor: bool,
+  /// bracketed paste（私有模式 2004）：粘贴文本是否包 `ESC[200~`/`ESC[201~`。
+  pub bracketed_paste: bool,
 }
 
 /// 一行上的搜索高亮：`columns` 是格坐标的半开区间。
@@ -1081,6 +1086,8 @@ impl TerminalModel {
       default_background: background,
       cursor_shape,
       cursor_blinking,
+      application_cursor: self.core.modes().app_cursor,
+      bracketed_paste: self.core.modes().bracketed_paste,
     }
   }
 

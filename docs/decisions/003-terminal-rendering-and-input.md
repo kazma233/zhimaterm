@@ -60,3 +60,12 @@
 「仍未实现」中的鼠标上报（1000/1002/1003，legacy/UTF-8/SGR 三种编码）与 kitty
 键盘协议（ADR-031，`kitty_keyboard` 已开启）均已落地。`APP_KEYPAD` 仍受 GPUI
 平台能力限制（不区分小键盘按键），保持未实现。
+
+## 修订（2026-12-08）：nsh Terminal 与快照适配
+
+ADR-072 后，视图层换成 nsh 的 `Terminal` 组件。为保持「终端状态只在 worker
+内产生与变更」，UI 实现 `TerminalEmulator` 把 worker 的 `TerminalSnapshot`
+逐行交给 nsh 绘制，而不是让 nsh 另建 VT 状态；nsh 编码出的按键/粘贴字节经
+`Session::write` 原样写回 worker。选区、搜索高亮、光标与输入模式随快照同步，
+字节级输入编码仍由 worker 的终端模型决定（快照带 `application_cursor` /
+`bracketed_paste` 供视图侧编码）。

@@ -4,8 +4,6 @@
 //! 写入走临时文件 + rename，与保存的连接同一套模式：读到的要么是旧内容、
 //! 要么是新内容，不会出现写坏的半个文件。
 
-pub mod form;
-
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
@@ -44,7 +42,8 @@ pub struct Settings {
   pub font_features: Option<String>,
   /// None = 界面字体用系统默认（`font::SYSTEM_UI_FONT`）
   pub ui_font_family: Option<String>,
-  /// None = 默认界面字号（`ui::DEFAULT_UI_FONT_SIZE`），决定窗口 rem 根
+  /// None = 默认界面字号（`ui::DEFAULT_UI_FONT_SIZE`）。nsh 0.8 未暴露窗口
+  /// rem 根，当前只保存与校验，缩放待框架能力补齐。
   pub ui_font_size: Option<f32>,
   /// None = 默认主题（`theme::DEFAULT_THEME_NAME`）。只存内置主题名：
   /// 不支持自定义主题，手改出不存在的名字时启动回落默认。
@@ -142,12 +141,6 @@ impl SettingsValues {
       powershell_cwd_integration: Some(self.powershell_cwd_integration),
     }
   }
-
-  /// 手输特性折算成特性对（ADR-059）。调用前 `edited_settings` 已校验过，
-  /// 这里不会失败；防御性回空让坏值表现为「无特性」而不是 panic。
-  pub fn font_feature_pairs(&self) -> Vec<(String, u32)> {
-    validate_font_features(&self.font_features).unwrap_or_default()
-  }
 }
 
 impl Settings {
@@ -177,6 +170,7 @@ impl Settings {
 
   /// 生效字体特性（ADR-059）：`calt` 的唯一所有者是连字开关——文件里手写的
   /// `calt` 读入时折进开关（值 0 = 关连字，其余 = 开），其余特性原样生效。
+  #[cfg(test)]
   pub fn effective_font_features(&self) -> Vec<(String, u32)> {
     let (ligatures, rest) = self.ligature_and_manual();
     merge_font_features(ligatures, rest)
@@ -199,7 +193,7 @@ impl Settings {
   pub fn ui_font_size_or_default(&self) -> f32 {
     self
       .ui_font_size
-      .unwrap_or(zhimaterm_base::ui::DEFAULT_UI_FONT_SIZE)
+      .unwrap_or(zhimaterm_base::font::DEFAULT_UI_FONT_SIZE)
       .clamp(MIN_UI_FONT_SIZE, MAX_UI_FONT_SIZE)
   }
 
@@ -322,13 +316,15 @@ impl Store {
   /// 应用编辑值（theme 不在表单里编辑，从现有设置抄回——映射单点在
   /// [`SettingsValues::to_settings`]）。Err 文案已完整，调用方加语境前缀即可。
   pub fn apply(&mut self, edited: &SettingsValues) -> Result<(), String> {
-    let Some(current) = self.settings.as_mut() else {
+    let Some(current) = self.settings.as_ref() else {
       return Err(FROZEN.to_owned());
     };
-    *current = edited.to_settings(current);
-    current
+    let next = edited.to_settings(current);
+    next
       .save_at(self.path.clone())
-      .map_err(|error| format!("保存失败：{error:#}；重启后将恢复为上次保存的设置"))
+      .map_err(|error| format!("保存失败：{error:#}；重启后将恢复为上次保存的设置"))?;
+    self.settings = Some(next);
+    Ok(())
   }
 
   /// 选定主题后的落盘（主题本身已由调用方应用到全局）。
@@ -459,7 +455,7 @@ pub fn validate_scrolling_history(text: &str) -> Result<usize, String> {
   Ok(history)
 }
 
-/// 连字特性 tag：OpenType tag 是 4 位字母数字，gpui 的 `FontFeatures` 同口径。
+/// 连字特性 tag：OpenType tag 是 4 位字母数字。
 const FONT_FEATURE_TAG_LEN: usize = 4;
 /// 连字特性 tag 里的 `calt`：由连字开关独占（ADR-059），手输里不许出现。
 const LIGATURE_TAG: &str = "calt";
@@ -537,6 +533,7 @@ fn split_ligature_tag(ligatures: bool, manual: Vec<(String, u32)>) -> (bool, Vec
 /// contextual alternates，`->` 不成形；「连字开」若不下发 `calt=1` 就
 /// 等于关。同一个 tag 全程只写一遍（文件里的显式 `calt` 已被
 /// `split_ligature_tag` 折进开关摘除）。
+#[cfg(test)]
 pub fn merge_font_features(ligatures: bool, mut manual: Vec<(String, u32)>) -> Vec<(String, u32)> {
   manual.push((LIGATURE_TAG.to_owned(), u32::from(ligatures)));
   manual
@@ -551,27 +548,12 @@ fn parse_size(text: &str, what: &str, min: f32, max: f32) -> Result<f32, String>
 }
 
 /// 校验函数查的是真实文件系统，测试断言必须用各平台必然存在的路径；
-/// Unix 布局的硬编码在 Windows 上过不了 is_absolute。settings::form 的
-/// 测试共用这组取值。
+/// Unix 布局的硬编码在 Windows 上过不了 is_absolute。
 #[cfg(test)]
 pub(crate) mod test_paths {
   #[cfg(unix)]
   pub fn shell() -> String {
     "/bin/sh".to_owned()
-  }
-
-  /// 与 shell() 不同的第二个必然存在的可执行文件：macOS 默认装 zsh；
-  /// Linux/FreeBSD 不保证有第二个 shell，取 coreutils 的 env（POSIX 环境
-  /// 必备，校验只查存在/是文件/可执行）。/bin/zsh 在 Linux 是散装的
-  /// （Fedora 不预装、装了也在 /usr/bin），不能当「必然存在」用。
-  #[cfg(target_os = "macos")]
-  pub fn alt_shell() -> String {
-    "/bin/zsh".to_owned()
-  }
-
-  #[cfg(all(unix, not(target_os = "macos")))]
-  pub fn alt_shell() -> String {
-    "/usr/bin/env".to_owned()
   }
 
   #[cfg(unix)]
@@ -599,11 +581,6 @@ pub(crate) mod test_paths {
   #[cfg(windows)]
   pub fn shell() -> String {
     format!(r"{}\System32\cmd.exe", system_root())
-  }
-
-  #[cfg(windows)]
-  pub fn alt_shell() -> String {
-    format!(r"{}\System32\WindowsPowerShell\v1.0\powershell.exe", system_root())
   }
 
   #[cfg(windows)]
@@ -754,7 +731,7 @@ mod tests {
     assert_eq!(missing.font_size_or_default(), zhimaterm_base::font::DEFAULT_FONT_SIZE);
     assert_eq!(
       missing.ui_font_size_or_default(),
-      zhimaterm_base::ui::DEFAULT_UI_FONT_SIZE
+      zhimaterm_base::font::DEFAULT_UI_FONT_SIZE
     );
 
     // 只写了字号的文件（手改或旧版本）：其余字段回落到默认，不因缺字段而报错

@@ -387,3 +387,29 @@ ADR-017/045 退役（ADR-066）：`recording` 的 `output_log` 与 `recorder` �
 `SessionConfig::pane` 与 `session → recording` 依赖边随之消失。该 crate 仍是
 独立叶域，只保留 `history`（操作记录模型与模态，ADR-044），由 app 消费；
 `recorder::PaneId` 不再存在，「格标识」只剩 `workspace::PaneId`。
+
+## 修订（2026-12-08，十四）：UI 迁到 nsh，新增 ui 层，领域 crate 去 UI 框架
+
+ADR-072 把桌面 UI 从 `gpui-pre` 换成 nsh 0.8 的纯 Rust 路径。分层随之调整：
+
+- 新增 `crates/ui`（`zhimaterm-ui`）：nsh 设计 token 与通用组件；只依赖
+  `zhimaterm-base` 和 nsh，不认识业务类型。
+- `crates/app` 持有全部业务视图与 nsh 平台入口；`app -> ui` 与
+  `app -> 领域 crate` 都自上而下。
+- `base` 变回纯基础层：`ui`、主题进程状态与字体解析退出；`input` 只保留
+  跨层语义类型（`KeyInput`、鼠标手势、快捷键声明），不再引用 UI 框架。
+- `local` / `recording` / `connections` 删除视图（探针面板、操作记录模态、
+  连接/转发表单），只保留数据与决策；对应界面搬到 `app`。
+- 终端仍由 worker 独占状态：nsh `Terminal` 通过 `TerminalEmulator` 接缝读
+  worker 快照，输入字节经 `Session::write` 回 PTY（ADR-072 决策 2）。
+
+最终依赖边：
+
+```
+app -> ui -> base
+app -> connections -> session -> terminal -> base
+session -> local
+recording -> base
+```
+
+反向引用仍由 Cargo 依赖图直接拒绝；GPUI 类型不再出现在任何 crate。

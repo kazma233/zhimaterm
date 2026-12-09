@@ -1,17 +1,12 @@
-//! 操作记录模态（ADR-044 全屏浮层）：SFTP 已结束的操作列表，入口在底栏
-//! 右下角「历史」。
+//! 已结束操作的留痕模型（ADR-044）：SFTP 上传、下载、删除等任务的终态。
 //!
+//! 这里只有数据模型，渲染由 `crates/app` 的操作记录视图消费（ADR-072）。
 //! 历史数据是独立实体（挂在终端视图上，随格销毁，「关闭会话即清空」语义
-//! 不变）：SFTP 面板在任务结束时写入，模态只读渲染。
+//! 不变）：SFTP 面板在任务结束时写入，视图只读。
 
 use std::collections::VecDeque;
 
-use gpui::prelude::*;
-use gpui::{AnyElement, App, Entity, Window, div, px};
-
 use zhimaterm_base::theme::UiTokens;
-use zhimaterm_base::ui::overlay::ModalView;
-use zhimaterm_base::ui::{card, panel, ui_rems};
 
 /// SFTP 任务在留痕域的标识：与传输侧的任务 id 同源（u64），写入方原样透传。
 pub type TaskId = u64;
@@ -84,6 +79,14 @@ impl TaskItem {
       TaskOutcome::Cancelled(text) => TaskState::Cancelled(text.clone()),
     };
   }
+
+  /// 终态文案；运行中为空串。
+  pub fn outcome_text(&self) -> &str {
+    match &self.state {
+      TaskState::Completed(text) | TaskState::Failed(text) | TaskState::Cancelled(text) => text,
+      TaskState::Running => "",
+    }
+  }
 }
 
 pub fn file_name_of(path: &std::path::Path) -> String {
@@ -95,11 +98,10 @@ pub fn file_name_of(path: &std::path::Path) -> String {
 
 /// 已结束操作的实体：归终端视图持有、随格销毁（ADR-044 追加 2026-11-13
 /// 再修订；记录门面已由 ADR-066 删除，实体归属不变）。SFTP 面板在任务结束时
-/// 写入（唯一写入方），操作记录模态只读。
+/// 写入（唯一写入方），操作记录视图只读。
 pub struct SessionHistory {
   entries: VecDeque<TaskItem>,
-  /// 有用户还没看过的条目：底栏「历史」按钮据此高亮，打开模态即清除。
-  /// 打开期间新落的条目会重新置位——关闭后按钮亮着是对的（没看过）。
+  /// 有用户还没看过的条目：入口按钮据此高亮，打开视图即清除。
   fresh: bool,
 }
 
@@ -135,7 +137,7 @@ impl SessionHistory {
     self.entries.is_empty()
   }
 
-  /// 有未看过的条目（底栏「历史」按钮高亮用）。
+  /// 有未看过的条目（入口按钮高亮用）。
   pub fn has_fresh(&self) -> bool {
     self.fresh
   }
@@ -146,162 +148,14 @@ impl SessionHistory {
   }
 }
 
-/// 操作记录模态（ADR-044 全屏浮层）：SFTP 已结束的操作列表。挂在终端视图
-/// 上：历史实体归它，与 SFTP 面板的开合无关。
-pub struct HistoryModal {
-  pub history: Entity<SessionHistory>,
-}
-
-impl ModalView for HistoryModal {
-  fn species(&self) -> zhimaterm_base::ui::overlay::Species {
-    zhimaterm_base::ui::overlay::Species::Modal
-  }
-
-  fn title(&self) -> Option<String> {
-    Some("操作记录".into())
-  }
-
-  /// 卡片头把保留规则和标题放同一行：规则不占内容与动作区，空列表时
-  /// 也不会和空状态文案挤在一起。
-  fn card(&self, window: &Window, cx: &App) -> gpui::Div {
-    let palette = zhimaterm_base::theme::tokens(cx);
-    card::Card::new(&palette)
-      .header(
-        div()
-          .flex()
-          .items_center()
-          .gap(px(8.))
-          .child(card::title(&palette, "操作记录"))
-          .child(card::label(&palette, "只保留本次会话，关闭后清空")),
-      )
-      .content(self.content(window, cx))
-      .actions(self.actions(cx))
-      .build()
-  }
-
-  fn content(&self, _window: &Window, cx: &App) -> AnyElement {
-    let palette = zhimaterm_base::theme::tokens(cx);
-    let history = self.history.read(cx);
-    if history.is_empty() {
-      return empty_state(&palette).into_any_element();
-    }
-
-    let mut list = div()
-      .id("session-history-list")
-      .flex()
-      .flex_col()
-      .gap(px(8.))
-      .max_h(px(320.))
-      .overflow_y_scroll();
-    for task in history.entries() {
-      list = list.child(history_row(&palette, task));
-    }
-    list.into_any_element()
-  }
-
-  fn actions(&self, cx: &App) -> AnyElement {
-    let palette = zhimaterm_base::theme::tokens(cx);
-    panel::dialog_actions(
-      [],
-      Some(
-        panel::secondary_button(
-          &palette,
-          "session-history-close",
-          "关闭",
-          Some("esc"),
-          |_, window, cx| zhimaterm_base::ui::overlay::overlay_close_top(window, cx),
-        )
-        .into_any_element(),
-      ),
-    )
-    .into_any_element()
-  }
-
-  fn as_any(&self) -> &dyn std::any::Any {
-    self
-  }
-
-  fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
-    self
-  }
-}
-
-/// 空状态：居中给出「还没有记录」与来源提示，让空白内容区读起来是有意
-/// 为之，而不是列表没加载出来。
-fn empty_state(palette: &UiTokens) -> gpui::Div {
-  div()
-    .flex()
-    .flex_col()
-    .items_center()
-    .justify_center()
-    .gap(px(6.))
-    .min_h(px(140.))
-    .text_center()
-    .child(
-      div()
-        .text_size(ui_rems(12.))
-        .text_color(gpui::rgb(palette.fg_secondary))
-        .child("还没有操作记录"),
-    )
-    .child(note_block(palette, "SFTP 上传、下载、删除等操作结束后会记录在这里"))
-}
-
-/// 旁注：说明文字用弱色斜体小字写成一段，宽度不够时自然折行，读起来是
-/// 注释而不是正文状态。
-fn note_block(palette: &UiTokens, text: &str) -> gpui::Div {
-  div()
-    .text_size(ui_rems(10.))
-    .text_color(gpui::rgb(palette.fg_muted))
-    .italic()
-    .child(text.to_owned())
-}
-
-/// 历史里的一行：状态 icon、终态文案（与 icon 同色，`state_color` 是唯一
-/// 映射）、右缘结束时刻。文案自带动作与目标（「已上传 N 字节到 /path」），
-/// 不再单列完整 label。
-fn history_row(tokens: &UiTokens, task: &TaskItem) -> gpui::Div {
-  let text = match &task.state {
-    TaskState::Completed(text) | TaskState::Failed(text) | TaskState::Cancelled(text) => text.clone(),
-    TaskState::Running => String::new(),
-  };
-  div()
-    .flex_none()
-    .flex()
-    .items_start()
-    .gap_x(px(6.))
-    .child(state_marker(tokens, &task.state))
-    .child(
-      div()
-        .flex_1()
-        .min_w(px(0.))
-        .text_size(ui_rems(11.))
-        .text_color(gpui::rgb(state_color(tokens, &task.state)))
-        .child(text),
-    )
-    .child(
-      div()
-        .flex_none()
-        .text_size(ui_rems(10.))
-        .text_color(gpui::rgb(tokens.fg))
-        .child(finished_time(task.finished_at)),
-    )
-}
-
 /// 状态标记：形状与颜色各说一半，扫一眼就知道是进行中还是失败。
-/// 颜色与正文一致（`state_color` 是唯一映射），状态才不会标记红、正文却黄。
-pub fn state_marker(tokens: &UiTokens, state: &TaskState) -> gpui::Div {
-  let marker = match state {
+pub fn state_marker(state: &TaskState) -> &'static str {
+  match state {
     TaskState::Running => "●",
     TaskState::Completed(_) => "✓",
     TaskState::Failed(_) => "✗",
     TaskState::Cancelled(_) => "⊘",
-  };
-  div()
-    .flex_none()
-    .w(px(10.))
-    .text_size(ui_rems(10.))
-    .text_color(gpui::rgb(state_color(tokens, state)))
-    .child(marker)
+  }
 }
 
 /// 状态到颜色的唯一映射：标记与正文共用。
@@ -314,7 +168,7 @@ pub fn state_color(tokens: &UiTokens, state: &TaskState) -> u32 {
   }
 }
 
-fn finished_time(finished_at: Option<chrono::DateTime<chrono::Local>>) -> String {
+pub fn finished_time(finished_at: Option<chrono::DateTime<chrono::Local>>) -> String {
   finished_at
     .map(|at| at.format("%H:%M:%S").to_string())
     .unwrap_or_default()
@@ -357,7 +211,7 @@ mod tests {
     assert_eq!(finished_time(None), "");
   }
 
-  /// 未读标记驱动底栏「历史」高亮：落一条就亮，打开模态即视为已读；
+  /// 未读标记驱动入口高亮：落一条就亮，打开视图即视为已读；
   /// 已读后再落新条目重新亮（打开期间来的条目用户还没看过）。
   #[test]
   fn fresh_flag_tracks_unseen_entries() {

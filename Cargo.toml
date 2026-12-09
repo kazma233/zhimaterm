@@ -7,6 +7,7 @@ members = [
     "crates/recording",
     "crates/session",
     "crates/connections",
+    "crates/ui",
     "crates/app",
 ]
 resolver = "3"
