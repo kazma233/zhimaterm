@@ -25,13 +25,13 @@ manifest 保持纯声明，不写选型说明；新增或更换依赖时同步�
 
 ### 版本与工具链
 
-- 全仓 `rust-version = "1.98"`：gpui-pre 0.3.10 的编译期下限，本仓不抬高。
+- 全仓 `rust-version = "1.98"`：沿用既有声明；官方 gpui 0.3.0 不承诺 MSRV、只跟 stable，1.98 未在本轮复验。
 - 开发工具链由 `rust-toolchain.toml` 固定为具体版本（`1.99.1`），不用 `stable`：
   stable 会随上游漂移，本地、CI 与发布产物不再是同一行为基线。换版本时先在
   本机验证 `cargo test` 全绿。工具链决定“用什么构建”，`rust-version` 决定
   “最低能用什么构建”，两者职责不同。
-- 需要可复现的 crate 用精确 pin：`gpui-pre =0.3.10`、`serde =1.0.229`、
-  `serde_json =1.0.151`、`ssh2 =0.9.6`、`libssh2-sys =0.3.3`、
+- 需要可复现的 crate 用精确 pin：`gpui =0.3.0`、`gpui_platform =0.3.0`、
+  `serde =1.0.229`、`serde_json =1.0.151`、`ssh2 =0.9.6`、`libssh2-sys =0.3.3`、
   `windows-sys =0.61.2`、`windows-registry =0.6.1`。
 - `[profile.dev.package."*"]` 把依赖开到 opt-level 2：debug 下 gpui 的
   DirectWrite 整形包装等不优化时，cat 满屏刷单帧约 100ms，UI 线程被占满；

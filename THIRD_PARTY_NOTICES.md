@@ -106,11 +106,11 @@ OpenSSL 采用 Apache-2.0，与本项目的 MIT 许可兼容。
 
 | 组件 | 许可证 | 归属 |
 |---|---|---|
-| gpui（经 `gpui-pre` / `gpui-pre-platform` 0.3.10 发布） | Apache-2.0 | Copyright 2022 - 2025 Zed Industries, Inc. |
+| gpui / gpui_platform 0.3.0 | Apache-2.0 | Copyright 2022 - 2025 Zed Industries, Inc. |
 
-`gpui-pre` 是 [Zed](https://github.com/zed-industries/zed) 的 gpui 快照（上游 commit
-`08cbb88`），以独立 crate 形式发布于 crates.io，许可与上游同为 Apache-2.0
-（上游许可文件：`crates/gpui/LICENSE-APACHE`）。
+`gpui` 是 [Zed](https://github.com/zed-industries/gpui) 的官方 GPU UI 框架，
+2026-12-09 起从 Zed 主仓拆分为独立仓库并发布到 crates.io；许可为 Apache-2.0
+（上游许可文件：`LICENSE-APACHE`）。
 
 ### 2.3 直接依赖的 crate
 
@@ -125,8 +125,8 @@ OpenSSL 采用 Apache-2.0，与本项目的 MIT 许可兼容。
 | keyring | 3 | MIT OR Apache-2.0 | OS 安全凭据存储 |
 | libc | 0.2 | MIT OR Apache-2.0 | Unix 系统调用绑定 |
 | libssh2-sys | =0.3.3 | MIT OR Apache-2.0 | libssh2 的 FFI 绑定 |
-| gpui-pre | =0.3.10 | Apache-2.0 | 桌面 UI 框架 |
-| gpui-pre-platform | =0.3.10 | Apache-2.0 | UI 框架的平台后端 |
+| gpui | =0.3.0 | Apache-2.0 | 桌面 UI 框架 |
+| gpui_platform | =0.3.0 | Apache-2.0 | UI 框架的平台后端 |
 | regex | 1 | MIT OR Apache-2.0 | 终端内搜索的正则模式 |
 | smol | 2 | Apache-2.0 OR MIT | UI 侧异步设施 |
 | serde | =1.0.229 | MIT OR Apache-2.0 | 配置与存档序列化 |

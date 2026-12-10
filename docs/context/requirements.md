@@ -12,7 +12,7 @@ ZhimaTerm 是面向开发者的独立桌面终端应用，不是可嵌入组件�
 ## 2. 技术基线
 
 - 业务实现：Rust。
-- 桌面 UI：`gpui-pre`。创建 `Cargo.toml` 时必须锁定实际采用版本及配套 platform crate。
+- 桌面 UI：官方 `gpui` / `gpui_platform`（当前 0.3.0）。创建 `Cargo.toml` 时必须锁定实际采用版本及配套 platform crate。
 - UI 侧异步设施：`smol 2`，用于 UI 事件回投与通道等待。
 - VT 状态机：`alacritty_terminal`，仅负责文本终端状态与 ANSI/VT 序列解析。
 - 本地 PTY：自研 `crates/local/src/pty` 模块（ADR-025，移植自 portable-pty 0.9.0 语义）；首次跨平台构建时必须完成 macOS/Linux 专项验证。

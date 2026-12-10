@@ -374,7 +374,7 @@
   提交后按原样写给前台程序；不做 bracketed paste 包裹，因为这是打字不是粘贴。
 - 候选窗位置来自终端光标所在的格（`bounds_for_range`）。
 - 组合期间按键由平台交给输入法，不会同时走按键编码；非输入法环境下普通按键路径不变
-  （见 `gpui-pre-macos` 的 `is_composing` / `is_ime_input_source_active` 判定）。
+  （见 `gpui_platform_macos` 的 `is_composing` / `is_ime_input_source_active` 判定）。
 - 按键写进 PTY 的字节形态（legacy / DECCKM / kitty disambiguate 与粘贴）见
   [按键编码对照](key-encoding.md)。
 
