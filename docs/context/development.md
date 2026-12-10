@@ -6,7 +6,7 @@
 
 ## 构建与运行
 
-- 开发运行：`cargo run --bin zhimaterm`——启动 nsh 桌面后端（左侧栏多会话，支持的全部交互见功能行为说明）。根目录 `nsh.json` 供 `nsh run`/`nsh package` 使用；CLI 版本需与 `Cargo.toml` 的 nsh 0.8.1 一致。
+- 开发运行：`cargo run --bin zhimaterm`——启动 nsh 桌面后端（左侧栏多会话，支持的全部交互见功能行为说明）。根目录 `nsh.json` 供 `nsh run`/`nsh package` 使用；CLI 版本需与 `Cargo.toml` 的 nsh 0.9.0 一致。
 - 安装到当前用户：`task install`（先构建 release，再按平台做桌面集成：Linux 装进 `~/.local`、macOS 组装 .app 到 `~/Applications`、Windows 注册开始菜单）；卸载 `task uninstall`。
 - `cargo run -p zhimaterm-session --bin zhimaterm-ssh-sftp-probe`：验证单条 SSH session 中非阻塞 Shell 与 SFTP 的交替推进。该命令只使用 SSH Agent，且要求显式设置 `ZHIMATERM_SSH_ADDR`、`ZHIMATERM_SSH_USER` 和 `ZHIMATERM_SSH_HOST_KEY_SHA256`。不会读取、保存或打印密码、私钥或 `known_hosts`。
 - 构建依赖：ghostty 终端后端（[ADR-051](../decisions/051-ghostty-vt-backend.md)）经仓内
@@ -25,14 +25,16 @@ manifest 保持纯声明，不写选型说明；新增或更换依赖时同步�
 
 ### 版本与工具链
 
-- 全仓 `rust-version = "1.98"`：nsh 0.8.1 的最低要求是 1.97，本仓保持 1.98。
+- 全仓 `rust-version = "1.98"`：nsh 0.9.0 的最低要求是 1.97，本仓保持 1.98。
 - 开发工具链由 `rust-toolchain.toml` 固定为具体版本（`1.99.1`），不用 `stable`：
   stable 会随上游漂移，本地、CI 与发布产物不再是同一行为基线。换版本时先在
   本机验证 `cargo test` 全绿。工具链决定“用什么构建”，`rust-version` 决定
   “最低能用什么构建”，两者职责不同。
-- 需要可复现的 crate 用精确 pin：`nsh-core`/`nsh-base`/`nsh-platform-* =0.8.1`、
-  `serde =1.0.229`、`serde_json =1.0.151`、`ssh2 =0.9.6`、
-  `libssh2-sys =0.3.3`、`windows-sys =0.61.2`、`windows-registry =0.6.1`。
+- 需要可复现的 crate 用精确 pin：`nsh-core`/`nsh-base`/`nsh-platform-*`/
+  `nsh-testing`/`nsh-engine` `=0.9.0`、`serde =1.0.230`、`serde_json =1.0.151`、
+  `ssh2 =0.9.6`、`libssh2-sys =0.3.3`、`windows-sys =0.61.2`、
+  `windows-registry =0.6.1`。（serde 旧 pin 1.0.229 已被上游 yanked，2026-12
+  起落到 1.0.230；换 pin 前先确认目标版本未被 yank。）
 - `[profile.dev.package."*"]` 把依赖开到 opt-level 2：nsh 的文本整形、
   ghostty-vt 与 SSH 依赖在 debug 下不优化会拖慢首屏与满屏输出；应用代码
   保持可调试。
@@ -142,6 +144,7 @@ crates/app          zhimaterm-app          外壳与全部业务视图（workspa
 config_paths.rs            应用配置目录（主机密钥记录与保存的连接都在这里）
 diagnostics.rs             进程诊断：按次运行文件日志、panic hook 与崩溃报告（ADR-068）
 font.rs                    字体配置：默认字号、行高比例与候选家族（不测量、不解析字体）
+format.rs                  字节数/速率展示的两种口径（KB 指标档与 KiB 文件档），纯函数
 input.rs                   跨层输入语义：KeyInput、鼠标手势、快捷键声明（无框架类型）
 wake.rs                    唤醒管道：WakeupHandle/WakeupRead/wakeup_pair 与 WakingSender；
                            std+libc 自包含，SFTP 与会话传输共用（断开 sftp → session 反向边）
@@ -151,6 +154,8 @@ theme/                     配色方案、内置主题表与 UI token 推导（�
 ### 界面层（`crates/ui/src/`）
 
 ```
+fonts.rs                   系统字体家族枚举（fontdb）与等宽实测候选
+scale.rs                   界面字号 → 文字缩放（nsh font_scale 口径）
 theme.rs                   当前主题状态与 nsh token 映射（唯一写入方）
 widgets.rs                 按钮、卡片、表单行、弹层外壳、状态点等通用组件
 ```
@@ -231,6 +236,7 @@ connect/                   连接准备（ADR-026/048）：
   parse.rs                 文本解析：目标串 `[user@]host[:port]`、端口、`~` 展开
   target.rs                保存的连接 → 会话目标（列表直连路径）
 connections.rs             保存的连接：按条目 id 读写与原子落盘（不含口令，ADR-048 修订）
+forward_rules.rs           运行中转发纯逻辑：端口校验、规则投影、SavedForward 回写
 keychain.rs                OS 安全凭据存储：凭据按条目 id 挂钥匙串（ADR-018 修订）
 lib.rs                     crate 根：模块声明与对外 re-export
 ```
@@ -245,10 +251,14 @@ main.rs                    平台入口：诊断、Agent hook CLI 分流与 nsh 
 state.rs                   外壳状态：标签/分屏、会话事件泵、设置/连接域、主题推送
 panes.rs                   标签内分屏树（ADR-014）：分割、关闭、焦点与持久化投影
 shell.rs                   顶栏 + 侧栏 + 终端区 + 搜索条 + 主题浮层 + 模态层
-terminal.rs                nsh Terminal 的 SnapshotEmulator 适配与格视图
+terminal.rs                nsh Terminal 的 SnapshotEmulator 适配、几何/图像/链接/光标/回看覆盖层
+terminal_geometry.rs       块元素与制表线的格内几何表（ADR-034）
+terminal_input.rs          终端按键接管表：nsh 编不对的键转成 KeyInput 交给 worker
+icons.rs                   `assets/icons` 单色 SVG 的 include 入口（currentColor 随主题）
 sidebar.rs                 会话 / 运行 / SFTP 三段与本地 SFTP 浏览
 title_bar.rs               自绘窗口顶栏（隐藏系统标题栏，ADR-057）
-modals.rs                  设置、SSH 连接、快捷键、信任/密码、操作记录与关闭确认
+modals.rs                  设置、SSH 连接、WSL 管理、SFTP 模态、快捷键、信任/密码、
+                           操作记录、转发表单与关闭确认
 settings/                  设置模型、校验与原子落盘（界面在 modals.rs）
 workspace.rs               工作区持久化：本地标签与分屏布局（ADR-037/039）
 ui_theme.rs                设置字体/主题名 → `zhimaterm-ui` 的适配
@@ -257,8 +267,11 @@ ui_theme.rs                设置字体/主题名 → `zhimaterm-ui` 的适配
 ### 界面层（`crates/ui/src/`）
 
 ```
+fonts.rs                   系统字体家族枚举（fontdb）与等宽实测候选
+scale.rs                   界面字号 → 文字缩放（nsh font_scale 口径）
 theme.rs                   当前主题状态与 nsh token 映射（唯一写入方）
-widgets.rs                 按钮、卡片、表单行、弹层外壳、状态点等通用组件
+widgets.rs                 按钮/图标、分段、行面、卡片与浮层、复选框、空态、
+                           键值行、分隔线、Select 弹层外观等通用组件
 ```
 
 多会话边界：每个标签持有分屏布局树（`panes`），每格是一个独立的会话句柄与画面帧；
@@ -268,7 +281,9 @@ UI 只消费 `TerminalSnapshot`；nsh `Terminal` 通过 `SnapshotEmulator` 读�
 
 边界约定：字节级输入编码在 worker：方向键、Home/End 依赖 `APP_CURSOR`，焦点上报依赖
 `FOCUS_IN_OUT`，鼠标上报依赖 `MOUSE_REPORT_*`/`SGR_MOUSE`，模式只有 worker 持有
-（见 ADR-003）。nsh 终端组件按快照同步的模式编码用户输入；UI 只保留快捷键绑定与需要
-视图几何的换算（像素→格、滚轮行数）。
+（见 ADR-003）。纯文本与 IME 仍由 nsh 的隐藏输入发送；nsh 编不对的键（Kitty CSI u、
+Option-as-Alt、修饰编辑键）由 `terminal_input` 的表转成 `KeyInput` 交给 worker，
+焦点按窗口/格/搜索/模态的边沿事件上报（ADR-073）。UI 只保留快捷键绑定与需要视图
+几何的换算（像素→格、滚轮行数、块元素/图像叠加坐标）。
 
 后续实现必须以需求规格和已接受 ADR 为准；与实现不一致时，应先更新对应文档或新增 ADR，再修改行为。

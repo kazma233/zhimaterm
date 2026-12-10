@@ -25,7 +25,7 @@ app 日志里 target 为 `ghostty` 的记录来自 libghostty-vt 核心；原生
 
 ## 第一轮判读
 
-1. 有最新的 `panic-*.log`：按 `location=` 定位源码；`thread=` 区分主线程、GPUI 任务或 `zhimaterm-session`。
+1. 有最新的 `panic-*.log`：按 `location=` 定位源码；`thread=` 区分主线程、nsh 引擎任务或 `zhimaterm-session` worker。
 2. 没有 `panic-*.log`，但窗口直接消失：按下面的「原生崩溃工件」收集 `.ips` / 事件日志 / core dump。
 3. 两者都没有：更像 Rust panic 正常退出码 101（release GUI 无 stderr），或进程被系统/用户结束。先确认诊断目录是否可写、`ZHIMATERM_LOG` 是否被设为 `off`。
 

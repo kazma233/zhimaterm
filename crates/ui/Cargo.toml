@@ -8,6 +8,7 @@ description = "ZhimaTerm 界面层：nsh 设计系统与通用视图组件"
 
 [dependencies]
 zhimaterm-base = { path = "../base" }
-nsh-core = "0.8.1"
-nsh-base = { version = "0.8.1", default-features = false, features = ["term"] }
+nsh-core = "=0.9.0"
+nsh-base = { version = "=0.9.0", default-features = false, features = ["term"] }
+fontdb = "0.24"
 log = { version = "0.4", features = ["std"] }

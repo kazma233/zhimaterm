@@ -6,8 +6,10 @@
 mod parse;
 mod target;
 
-pub use parse::{Destination, TargetPart, expand_home, parse_target, split_destination};
-pub use target::target_of_saved;
+pub use parse::{
+  Destination, MergeOutcome, TargetPart, expand_home, merge_field, parse_target, split_destination, split_jump_target,
+};
+pub use target::{target_of_saved, target_of_saved_allow_prompt};
 
 /// 校验错误落在哪个字段。界面层按它把错误贴到对应控件。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

@@ -19,6 +19,16 @@ pub struct Destination {
   pub port: Option<u16>,
 }
 
+/// 跳板目标框的规则：`主机[:端口]`，不带用户名。校验与提交共用这一份——
+/// `user@` 不静默并入「跳板用户」，直接指过去让用户自己定。
+pub fn split_jump_target(input: &str) -> Result<Destination, String> {
+  let destination = split_destination(input)?;
+  if destination.user.is_some() {
+    return Err("不要带用户名：请把 @ 前的内容填到「跳板用户」字段".into());
+  }
+  Ok(destination)
+}
+
 /// 纯拆分：把 `[user@]host[:port]` 解析成三段。
 /// 没有可拆的内容时 user/port 为 None，host 原样（去首尾空白）。
 pub fn split_destination(input: &str) -> Result<Destination, String> {
@@ -106,6 +116,29 @@ pub fn parse_target(host: &str, port: &str, user: &str) -> Result<(String, u16, 
   Ok((host.to_owned(), port, user.to_owned()))
 }
 
+/// 展开时把一个值并入目标字段的结果。
+#[derive(Debug, PartialEq, Eq)]
+pub enum MergeOutcome {
+  /// 目标字段为空：填入
+  Fill,
+  /// 目标字段已有相同的值：不必动
+  Unchanged,
+  /// 目标字段已有不同的值：报错，不静默取舍
+  Conflict,
+}
+
+/// 主机粘贴串里的用户名/端口并入现有字段时的裁决。
+pub fn merge_field(existing: &str, incoming: &str) -> MergeOutcome {
+  let existing = existing.trim();
+  if existing.is_empty() {
+    MergeOutcome::Fill
+  } else if existing == incoming.trim() {
+    MergeOutcome::Unchanged
+  } else {
+    MergeOutcome::Conflict
+  }
+}
+
 /// 展开开头的 `~`：用户按习惯写路径，应用不去猜 shell 的展开规则。
 pub fn expand_home(path: &str) -> PathBuf {
   let Some(rest) = path.strip_prefix("~/") else {
@@ -119,7 +152,7 @@ pub fn expand_home(path: &str) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-  use super::{Destination, split_destination};
+  use super::{Destination, MergeOutcome, merge_field, split_destination, split_jump_target};
 
   #[test]
   fn splits_user_host_and_port_without_dropping_any_part() {
@@ -147,5 +180,30 @@ mod tests {
     assert!(split_destination("").is_err());
     assert!(split_destination("host:0").is_err());
     assert!(split_destination("host:99999").is_err());
+  }
+
+  #[test]
+  fn jump_target_keeps_host_and_port_but_rejects_user() {
+    assert_eq!(
+      split_jump_target("bastion.example.com:2222").unwrap(),
+      Destination {
+        user: None,
+        host: "bastion.example.com".into(),
+        port: Some(2222),
+      }
+    );
+    assert_eq!(
+      split_jump_target("bastion.example.com").unwrap().port,
+      None,
+      "缺省端口由调用方按 22 处理"
+    );
+    assert!(split_jump_target("root@bastion.example.com").is_err());
+  }
+
+  #[test]
+  fn merge_field_fills_empty_keeps_equal_and_reports_conflicts() {
+    assert_eq!(merge_field("", "dev"), MergeOutcome::Fill);
+    assert_eq!(merge_field(" dev ", "dev"), MergeOutcome::Unchanged);
+    assert_eq!(merge_field("other", "dev"), MergeOutcome::Conflict);
   }
 }

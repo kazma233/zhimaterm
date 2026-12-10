@@ -7,28 +7,43 @@
 //! worker，worker 再写入 PTY。这样视图层不重复解析 VT，也不持有终端模式。
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
 
 use nsh_base::{
   Terminal, TerminalApi, TerminalColor, TerminalCursor, TerminalEmulator, TerminalEmulatorFactory, TerminalLine,
   TerminalModes, TerminalRun, TerminalSize, TerminalStyle, terminal,
 };
+use nsh_core::element::ImageSrc;
+use nsh_core::element::desktop::current_window;
+use nsh_core::keymap::{OverFocused, When};
 use nsh_core::prelude::*;
 use zhimaterm_base::input::{CellSide, GestureModifiers, MouseAction, MouseButton, MouseGesture, WheelDirection};
-use zhimaterm_terminal::{TerminalSnapshot, UnderlineKind};
+use zhimaterm_terminal::{
+  CursorKind, ImageLayer, ImagePlacement, ImageSourceRect, TerminalLink, TerminalSnapshot, UnderlineKind,
+};
 
+/// kitty 图像纹理缓存：同一 (image_id, generation, source) 只构造一次 ImageSrc。
+type ImageCache = Rc<RefCell<HashMap<(u32, u64, ImageSourceRect), ImageSrc>>>;
+
+use crate::icons;
 use crate::state::AppState;
 use crate::workspace::PaneId;
-use zhimaterm_ui::widgets::{color, primary_button, secondary_button};
+use zhimaterm_ui::scale::ui_text;
+use zhimaterm_ui::widgets::{color, floating_card, icon_svg, primary_button, secondary_button};
 
 /// 快照驱动的 emulator：`line()` 按需把 worker 的一行转成 nsh 的样式行。
 struct SnapshotEmulator {
   snapshot: Rc<RefCell<Option<TerminalSnapshot>>>,
+  /// 悬停的链接：`line()` 据此给同一目标的所有 run 加下划线。
+  hovered: Rc<RefCell<Option<TerminalLink>>>,
 }
 
 impl SnapshotEmulator {
-  fn new(snapshot: Rc<RefCell<Option<TerminalSnapshot>>>) -> Self {
-    Self { snapshot }
+  fn with_hover(snapshot: Rc<RefCell<Option<TerminalSnapshot>>>, hovered: Rc<RefCell<Option<TerminalLink>>>) -> Self {
+    Self { snapshot, hovered }
   }
 }
 
@@ -71,9 +86,16 @@ impl TerminalEmulator for SnapshotEmulator {
       style.bg = Some(terminal_color(run.background));
       style.bold = run.bold;
       style.italic = run.italic;
-      style.underline = run.underline != UnderlineKind::None;
+      style.underline = run.underline != UnderlineKind::None
+        || self
+          .hovered
+          .borrow()
+          .as_ref()
+          .is_some_and(|hovered| run.link.as_ref() == Some(hovered));
       style.strikethrough = run.strikethrough;
-      style.hidden = run.hidden;
+      // 块元素/制表线由格子的几何 canvas 补画；隐藏字形避免行高与字形框
+      // 之间出现白缝。带下划线/删除线的块 run 仍走字形路径（ADR-034）。
+      style.hidden = run.hidden || block_run_uses_geometry(run);
       if run.selected {
         // worker 的选区用前景/背景反相表示，与块状光标一致。
         style.fg = Some(terminal_color(run.background));
@@ -138,6 +160,11 @@ impl TerminalEmulator for SnapshotEmulator {
   }
 }
 
+/// 块元素/制表线是否交给几何 canvas：带装饰的块 run 仍画字形。
+fn block_run_uses_geometry(run: &zhimaterm_terminal::TerminalRun) -> bool {
+  run.block && run.underline == UnderlineKind::None && !run.strikethrough && !run.hidden
+}
+
 /// 把带 alpha 的叠加色混到底色上（0xRRGGBBAA）。
 fn composite(background: u32, overlay: u32) -> u32 {
   let alpha = (overlay & 0xff) as f32 / 255.0;
@@ -174,11 +201,32 @@ pub fn TerminalPane(props: TerminalPaneProps) -> impl IntoElement {
     .entry_by_id(props.entry_id)
     .expect("the terminal pane names a live session");
   let snapshot = entry.snapshot.clone();
+  let hovered_link = Rc::new(RefCell::new(None::<TerminalLink>));
+  let emulator_hover = hovered_link.clone();
   provide_context(TerminalEmulatorFactory::new(move |_size, _scrollback| {
-    Box::new(SnapshotEmulator::new(snapshot.clone()))
+    Box::new(SnapshotEmulator::with_hover(snapshot.clone(), emulator_hover.clone()))
   }));
 
   let term = component_ref::<Terminal>();
+  // 按键接管表的子组件要用同一个组件句柄；句柄可复制，终端元素照常挂 ref。
+  provide_context(term);
+  // 句柄进注册表：键盘路径（会话列表 Enter/Esc）把焦点交回聚焦格终端用；
+  // 组件卸载（分屏关格、换标签）时随 owner 撤号（ADR-074 §2）。
+  state.register_terminal(props.tab, props.pane, term);
+  {
+    let state = state.clone();
+    let tab = props.tab;
+    let pane = props.pane;
+    cleanup(move || state.unregister_terminal(tab, pane));
+  }
+  // 块元素几何 canvas 的绘制区高度：由布局回调给出，行从底部对齐。
+  let grid_height = signal(0.0f32);
+  let geometry_snapshot = entry.snapshot.clone();
+  let marker_snapshot = entry.snapshot.clone();
+  let geometry_revision = entry.revision;
+  let image_snapshot = entry.snapshot.clone();
+  let image_revision = entry.revision;
+  let image_cache: ImageCache = Rc::new(RefCell::new(HashMap::new()));
   let view_entry = entry.clone();
   effect(move || {
     // worker 的帧没有主动重绘入口：空写入只更新 nsh 的版本信号，让虚拟
@@ -186,6 +234,83 @@ pub fn TerminalPane(props: TerminalPaneProps) -> impl IntoElement {
     view_entry.revision.get();
     if let Some(api) = term.api::<TerminalApi>() {
       api.write(String::new());
+    }
+  });
+
+  // 字体/行高变化后，nsh Terminal 的布局要等下一帧才用上新值；等到下一帧
+  // 再空写一次，推动虚拟列表按新字号重排。
+  let font_term = term;
+  let font_state = state.clone();
+  effect(move || {
+    let _ = font_state.font_size.get();
+    let _ = font_state.font_family.get();
+    let _ = font_state.line_height.get();
+    let term = font_term;
+    spawn(async move {
+      next_frame().await;
+      if let Some(api) = term.api::<TerminalApi>() {
+        api.write(String::new());
+      }
+    });
+  });
+
+  // kitty 键盘模式随快照同步：按键接管表据此决定 Esc/修饰文本键走 CSI u。
+  let kitty = signal(false);
+  let kitty_entry = entry.clone();
+  effect(move || {
+    let _ = kitty_entry.revision.get();
+    let next = kitty_entry
+      .snapshot
+      .borrow()
+      .as_ref()
+      .is_some_and(|snapshot| snapshot.kitty_disambiguate);
+    if kitty.get_untracked() != next {
+      kitty.set(next);
+    }
+  });
+
+  // 终端真实键盘焦点：nsh 的隐藏输入在组件内部，外层元素用 focus-within
+  // 观察；只有这里为真时才挂按键接管表，侧栏/搜索框/模态的键不会被抢走。
+  let terminal_focused = signal(false);
+  let term_focus_ref = element_ref();
+  term_focus_ref.on_focus_in(move || terminal_focused.set(true));
+  term_focus_ref.on_focus_out(move || terminal_focused.set(false));
+  let keys_active = signal(false);
+  let window = current_window();
+
+  // 回看标记：滚动开始时锚定视口边缘的内容行，滚回实时视图即清空。
+  let scroll_anchor = Rc::new(Cell::new(None::<i32>));
+  let scroll_last_up = Rc::new(Cell::new(false));
+  let marker_at = Rc::new(Cell::new(None::<std::time::Instant>));
+  let marker_alpha = signal(0.0f32);
+
+  // 光标形状/闪烁随快照同步：nsh 只暴露 cursor_class/style，形状用宽度/高度
+  // 类模拟，闪烁用 500ms 开关；块光标的文字反相 nsh 0.8 做不到（已知差异）。
+  let cursor_shape = signal(CursorKind::Block);
+  let blink_on = signal(true);
+  let blink_enabled = signal(false);
+  let blink_started = stored(false);
+  let cursor_entry = entry.clone();
+  effect(move || {
+    let _ = cursor_entry.revision.get();
+    let snapshot = cursor_entry.snapshot.borrow();
+    let Some(snapshot) = snapshot.as_ref() else {
+      return;
+    };
+    if cursor_shape.get_untracked() != snapshot.cursor_shape {
+      cursor_shape.set(snapshot.cursor_shape);
+    }
+    if blink_enabled.get_untracked() != snapshot.cursor_blinking {
+      blink_enabled.set(snapshot.cursor_blinking);
+      blink_on.set(true);
+    }
+    if snapshot.cursor_blinking && !blink_started.with(|started| *started) {
+      blink_started.with(|started| *started = true);
+      set_interval(Duration::from_millis(500), move || {
+        if blink_enabled.get_untracked() {
+          blink_on.update(|on| *on = !*on);
+        }
+      });
     }
   });
 
@@ -209,11 +334,20 @@ pub fn TerminalPane(props: TerminalPaneProps) -> impl IntoElement {
   let wheel_entry = entry.clone();
   let wheel_family = font_family;
   let wheel_size = font_size;
+  let wheel_snapshot = entry.snapshot.clone();
+  let wheel_anchor = scroll_anchor.clone();
+  let wheel_last_up = scroll_last_up.clone();
+  let wheel_marker_at = marker_at.clone();
+  let wheel_marker_alpha = marker_alpha;
   let wheel_remainder = Rc::new(Cell::new((0.0f32, 0.0f32)));
   let pressed = Rc::new(Cell::new(None::<MouseButton>));
   let tab = props.tab;
   let pane = props.pane;
   let focused = props.focused;
+  let entry_id = props.entry_id;
+  let key_state = state.clone();
+  let press_state = state.clone();
+  let apple = nsh_core::element::apple_keys();
   let multi_pane = state
     .tabs
     .get()
@@ -232,10 +366,17 @@ pub fn TerminalPane(props: TerminalPaneProps) -> impl IntoElement {
       && focus_state
         .active_tab()
         .is_some_and(|active| active.focused_pane() == pane);
-    if is_focused {
-      focus_entry.session.focus(!search_open && !modal_open);
+    // 焦点上报是边沿事件：窗口激活、格焦点、搜索/模态都要参与；切格/切
+    // 标签/失焦会发 false，前台程序才不会一直以为自己是焦点（ADR-003）。
+    let window_active = window.state().is_none_or(|state| state.focused);
+    let report = is_focused && terminal_focused.get() && window_active && !search_open && !modal_open;
+    focus_entry.report_focus(report);
+    if keys_active.get_untracked() != report {
+      keys_active.set(report);
     }
-    if is_focused && !search_open && !modal_open {
+    // 会话列表键盘导航期间不抢焦点（ADR-061）：↑↓ 切换会话后焦点留在列表，
+    // 下一次方向键不能落进 shell；列表失焦（Enter/Esc/点击）后恢复自动对焦。
+    if is_focused && !search_open && !modal_open && !focus_state.session_list_focused.get() {
       let term = focus_term;
       spawn(async move {
         for _ in 0..5 {
@@ -248,6 +389,8 @@ pub fn TerminalPane(props: TerminalPaneProps) -> impl IntoElement {
       });
     }
   });
+  let cleanup_entry = entry.clone();
+  cleanup(move || cleanup_entry.report_focus(false));
 
   // 搜索输入框打开即聚焦；关闭时上面的 effect 会把焦点还给终端。
   effect(move || {
@@ -264,6 +407,9 @@ pub fn TerminalPane(props: TerminalPaneProps) -> impl IntoElement {
   let down_family = mouse_family;
   let down_size = mouse_size;
   let down_pressed = pressed.clone();
+  let down_snapshot = entry.snapshot.clone();
+  let down_line_height = line_height;
+  let down_grid_height = grid_height;
   let up_entry = mouse_entry.clone();
   let up_family = mouse_family;
   let up_size = mouse_size;
@@ -272,6 +418,13 @@ pub fn TerminalPane(props: TerminalPaneProps) -> impl IntoElement {
   let move_family = mouse_family;
   let move_size = mouse_size;
   let move_pressed = pressed.clone();
+  let move_snapshot = entry.snapshot.clone();
+  let move_line_height = line_height;
+  let move_grid_height = grid_height;
+  let move_hovered = hovered_link.clone();
+  let move_term = term;
+  let leave_hovered = hovered_link.clone();
+  let leave_term = term;
   let right_entry = mouse_entry.clone();
   let right_family = mouse_family;
   let right_size = mouse_size;
@@ -284,10 +437,38 @@ pub fn TerminalPane(props: TerminalPaneProps) -> impl IntoElement {
     .bg(move || color(zhimaterm_ui::theme::tokens().bg_terminal))
     .on_press(move || {
       if !focused {
-        state.focus_pane(tab, pane);
+        press_state.focus_pane(tab, pane);
       }
     })
     .on_press_down(move |event: &PressEvent| {
+      // 点击本格即「看过」：清掉这一格的响铃标记（GPUI 基线两路清铃之一）。
+      down_entry.clear_bell();
+      // ⌘/Ctrl+点击链接：只打开目标，不把这一下发给 PTY（与 GPUI 基线同义）。
+      let link_modifier = if cfg!(target_os = "macos") {
+        event.modifiers.cmd
+      } else {
+        event.modifiers.ctrl
+      };
+      if link_modifier
+        && let Some(link) = link_at(
+          &down_snapshot,
+          &down_family.get(),
+          down_size.get(),
+          down_line_height.get(),
+          down_grid_height.get(),
+          event.position.x.0,
+          event.position.y.0,
+        )
+      {
+        if let TerminalLink::Url(url) = link {
+          spawn(async move {
+            if !nsh_core::element::open_url(url.to_string()).await {
+              log::warn!(target: "zhimaterm_app", "terminal.open_url_failed url={url}");
+            }
+          });
+        }
+        return;
+      }
       down_pressed.set(Some(MouseButton::Left));
       down_entry.session.mouse(gesture_at(
         &down_family.get(),
@@ -335,6 +516,23 @@ pub fn TerminalPane(props: TerminalPaneProps) -> impl IntoElement {
       ));
     })
     .on_mouse_move(move |event: &MouseEvent| {
+      // 悬停链接：只提升下划线与指针形状；变化时才推进 nsh 的行版本。
+      let hovered = link_at(
+        &move_snapshot,
+        &move_family.get(),
+        move_size.get(),
+        move_line_height.get(),
+        move_grid_height.get(),
+        event.position.x.0,
+        event.position.y.0,
+      );
+      let changed = *move_hovered.borrow() != hovered;
+      if changed {
+        *move_hovered.borrow_mut() = hovered;
+        if let Some(api) = move_term.api::<TerminalApi>() {
+          api.write(String::new());
+        }
+      }
       let Some(button) = move_pressed.get().or(event.pressed_button.and_then(map_button)) else {
         return;
       };
@@ -346,6 +544,12 @@ pub fn TerminalPane(props: TerminalPaneProps) -> impl IntoElement {
         MouseAction::Motion(Some(button)),
         gesture_modifiers(event.modifiers),
       ));
+    })
+    .on_mouse_leave(move |_: &MouseEvent| {
+      let changed = leave_hovered.borrow_mut().take().is_some();
+      if changed && let Some(api) = leave_term.api::<TerminalApi>() {
+        api.write(String::new());
+      }
     })
     .on_wheel(move |event: &WheelEvent| {
       let (cell_width, cell_height) = cell_pixels(&wheel_family.get(), wheel_size.get());
@@ -366,6 +570,29 @@ pub fn TerminalPane(props: TerminalPaneProps) -> impl IntoElement {
       }
       let modifiers = gesture_modifiers(event.modifiers);
       if lines_y != 0.0 {
+        let up = lines_y < 0.0;
+        if let Some(snapshot) = wheel_snapshot.borrow().as_ref() {
+          let offset = snapshot.display_offset as i32;
+          if offset == 0 {
+            wheel_anchor.set(None);
+            wheel_marker_alpha.set(0.0);
+          } else {
+            if wheel_anchor.get().is_none() || wheel_last_up.get() != up {
+              let rows = snapshot.rows.len() as i32;
+              wheel_anchor.set(Some(if up { -offset } else { rows - 1 - offset }));
+            }
+            wheel_last_up.set(up);
+            wheel_marker_at.set(Some(std::time::Instant::now()));
+            wheel_marker_alpha.set(1.0);
+            let at = wheel_marker_at.clone();
+            let alpha = wheel_marker_alpha;
+            set_timeout(Duration::from_millis(1000), move || {
+              if at.get().is_some() {
+                alpha.set(0.0);
+              }
+            });
+          }
+        }
         let direction = if lines_y < 0.0 {
           WheelDirection::Up
         } else {
@@ -397,23 +624,184 @@ pub fn TerminalPane(props: TerminalPaneProps) -> impl IntoElement {
       }
     })
     .child(
-      view().flex_1().min_w(px(0.0)).min_h(px(0.0)).p(px(6.0)).child(
-        terminal()
-          .component_ref(&term)
-          .flex_1()
-          .scrollback(0u32)
-          .font_family(move || font_family.get().map(SharedString::from))
-          .font_size(move || px(font_size.get()))
-          .line_height(move || px(line_height.get()))
-          .cursor_class("bg-foreground/50")
-          .on_data(move |data: &SharedString| data_entry.write(data.as_str()))
-          .on_resize(move |event: &nsh_base::TerminalEvent| {
-            if let nsh_base::TerminalEvent::Resize(cols, rows) = event {
-              let (width, height) = cell_pixels(&font_family.get(), font_size.get());
-              resize_entry.resize(*cols as usize, *rows as usize, width, height);
+      view()
+        .flex_1()
+        .min_w(px(0.0))
+        .min_h(px(0.0))
+        .p(px(6.0))
+        .element_ref(&term_focus_ref)
+        .child(image_layer_view(
+          &image_snapshot,
+          image_revision,
+          ImageLayer::BelowBackground,
+          &image_cache,
+          font_family,
+          font_size,
+          line_height,
+          grid_height,
+        ))
+        .child(image_layer_view(
+          &image_snapshot,
+          image_revision,
+          ImageLayer::BelowText,
+          &image_cache,
+          font_family,
+          font_size,
+          line_height,
+          grid_height,
+        ))
+        .child(dynamic(move || {
+          // nsh Terminal 的字体度量在挂载时进入虚拟列表；仅更新 props 不会
+          // 重排已挂载的列表。字体/行高变化时换掉承载它的父节点 key，强制
+          // 重建 Terminal（快照仍由 entry 持有，重建只影响视图侧列表）。
+          let key = format!(
+            "{}-{}-{}",
+            font_family.get().unwrap_or_default(),
+            font_size.get(),
+            line_height.get()
+          );
+          let data_entry = data_entry.clone();
+          let resize_entry = resize_entry.clone();
+          view().key(key).flex_1().min_h(px(0.0)).flex_col().child(
+            terminal()
+              .component_ref(&term)
+              .flex_1()
+              .scrollback(0u32)
+              .font_family(move || font_family.get().map(SharedString::from))
+              .font_size(move || px(font_size.get()))
+              .line_height(move || px(line_height.get()))
+              .cursor_class(move || {
+                let shape = match cursor_shape.get() {
+                  CursorKind::Block => "bg-foreground/50",
+                  CursorKind::Beam => "bg-foreground w-0.5",
+                  CursorKind::Underline => "bg-foreground h-0.5",
+                };
+                Some(SharedString::from(if blink_enabled.get() && !blink_on.get() {
+                  format!("{shape} opacity-0")
+                } else {
+                  shape.to_owned()
+                }))
+              })
+              .on_data(move |data: &SharedString| {
+                // 键入复位为亮：与 GPUI 基线一致，程序输出不打断闪烁。
+                blink_on.set(true);
+                data_entry.write(data.as_str());
+              })
+              .on_resize(move |event: &nsh_base::TerminalEvent| {
+                if let nsh_base::TerminalEvent::Resize(cols, rows) = event {
+                  let (width, height) = cell_pixels(&font_family.get(), font_size.get());
+                  resize_entry.resize(*cols as usize, *rows as usize, width, height);
+                }
+              }),
+          )
+        }))
+        // 块元素/制表线几何层：字形已在 SnapshotEmulator 里隐藏，这里按格
+        // 画矩形与灰度；不参与命中测试，鼠标仍落到终端。
+        .child(
+          canvas(move || {
+            let _ = geometry_revision.get();
+            let snapshot = geometry_snapshot.borrow();
+            let Some(snapshot) = snapshot.as_ref() else {
+              return Painter::new();
+            };
+            if snapshot.rows.is_empty() {
+              return Painter::new();
             }
-          }),
-      ),
+            let cell_width = cell_width_pixels(&font_family.get(), font_size.get()).max(1.0);
+            let line_height = line_height.get().max(1.0);
+            let grid_top = (grid_height.get() - snapshot.rows.len() as f32 * line_height).max(0.0);
+            let mut painter = Painter::new();
+            for (row, runs) in snapshot.rows.iter().enumerate() {
+              let mut column = 0usize;
+              for run in runs {
+                if block_run_uses_geometry(run) {
+                  let color = if run.selected || (run.cursor && snapshot.cursor_shape == CursorKind::Block) {
+                    run.background
+                  } else {
+                    run.foreground
+                  };
+                  for (offset, ch) in run.text.chars().enumerate() {
+                    if let Some(geometry) = crate::terminal_geometry::block_geometry(ch) {
+                      painter = paint_block_geometry(
+                        painter,
+                        geometry,
+                        (column + offset) as f32 * cell_width,
+                        grid_top + row as f32 * line_height,
+                        cell_width,
+                        line_height,
+                        color,
+                      );
+                    }
+                  }
+                }
+                column += run.columns;
+              }
+            }
+            painter
+          })
+          .absolute()
+          .top(px(6.0))
+          .bottom(px(6.0))
+          .left(px(6.0))
+          .right(px(6.0))
+          .pointer_events(PointerEvents::None)
+          .on_layout(move |bounds: &Bounds<Points>| grid_height.set(bounds.size.height.0)),
+        )
+        .child(image_layer_view(
+          &image_snapshot,
+          image_revision,
+          ImageLayer::AboveText,
+          &image_cache,
+          font_family,
+          font_size,
+          line_height,
+          grid_height,
+        )),
+    )
+    // 终端真正持焦时才挂按键接管表；失焦/切格/模态打开即卸载，绑定随
+    // 组件 owner 一起移除，侧栏与搜索框的按键不会被终端抢走。
+    .child(when(
+      move || keys_active.get(),
+      move || terminal_key_forwarder().entry_id(entry_id).option_text(false),
+    ))
+    .child(when(
+      move || keys_active.get() && apple && (key_state.option_as_alt.get() || kitty.get()),
+      move || terminal_key_forwarder().entry_id(entry_id).option_text(true),
+    ))
+    // 回看标记画在左侧 6px 留白里；滚动停止 1s 后淡出。
+    .child(
+      canvas(move || {
+        let _ = geometry_revision.get();
+        let alpha = marker_alpha.get();
+        if alpha <= 0.0 {
+          return Painter::new();
+        }
+        let Some(anchor) = scroll_anchor.get() else {
+          return Painter::new();
+        };
+        let snapshot = marker_snapshot.borrow();
+        let Some(snapshot) = snapshot.as_ref() else {
+          return Painter::new();
+        };
+        let row = anchor + snapshot.display_offset as i32;
+        if row < 0 || row as usize >= snapshot.rows.len() {
+          return Painter::new();
+        }
+        let line_height = line_height.get().max(1.0);
+        let grid_top = (grid_height.get() - snapshot.rows.len() as f32 * line_height).max(0.0);
+        let marker = zhimaterm_ui::theme::tokens().scroll_marker;
+        let rgb = (marker >> 8) & 0x00ff_ffff;
+        let a = ((marker & 0xff) as f32 * alpha) as u32;
+        Painter::new()
+          .fill_color(Hsla::from(nsh_core::color::rgba((rgb << 8) | a)))
+          .fill_rect(px(1.0), grid_top + row as f32 * line_height, px(4.0), line_height)
+      })
+      .absolute()
+      .left_0()
+      .top(px(6.0))
+      .bottom(px(6.0))
+      .w(px(6.0))
+      .pointer_events(PointerEvents::None),
     )
     .child(dynamic({
       let state = notice_state.clone();
@@ -443,6 +831,206 @@ pub fn TerminalPane(props: TerminalPaneProps) -> impl IntoElement {
         move || crate::shell::search_overlay(&state, &entry, &input)
       },
     ))
+    .child(when(
+      {
+        let entry = entry.clone();
+        move || entry.forward_open.get()
+      },
+      {
+        let state = state.clone();
+        let entry = entry.clone();
+        move || forward_panel(&state, &entry)
+      },
+    ))
+}
+
+/// 终端格右上角的运行中转发浮层：规则状态、增删与回写开关。
+fn forward_panel(state: &Rc<AppState>, entry: &Rc<crate::state::SessionEntry>) -> AnyElement {
+  let entry_id = entry.id;
+  let rules = entry.forward_rules;
+  let agent_error = entry.forward_agent_error;
+  let save = entry.forward_save;
+  let close_entry = entry.clone();
+  let add_state = state.clone();
+  let save_state = state.clone();
+  let rules_state = state.clone();
+  floating_card()
+    .absolute()
+    .top(px(40.0))
+    .right(px(12.0))
+    .w(px(340.0))
+    .p_3()
+    // 浮层限高，规则多时列表内滚，不无限向下生长盖住终端。
+    .max_h(px(480.0))
+    .gap_2()
+    .flex_col()
+    .on_press(|| {})
+    .child(
+      view()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .child(
+          text("端口转发")
+            .flex_1()
+            .text_size(ui_text(12.0))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(move || color(zhimaterm_ui::theme::tokens().fg)),
+        )
+        .child(secondary_button("＋ 规则", move || {
+          add_state.modal.set(crate::state::Modal::ForwardForm(entry_id))
+        }))
+        .child(icon_svg(icons::CLOSE, "关闭转发浮层", move || {
+          close_entry.forward_open.set(false)
+        })),
+    )
+    .child(dynamic(move || {
+      let rows = rules.get();
+      if rows.is_empty() {
+        return view()
+          .child(
+            text("还没有转发规则")
+              .text_size(ui_text(10.0))
+              .text_color(move || color(zhimaterm_ui::theme::tokens().fg_muted)),
+          )
+          .into_element();
+      }
+      scroll()
+        .flex_1()
+        .min_h(px(0.0))
+        .child(
+          view()
+            .flex_col()
+            .gap_1()
+            .children(rows.into_iter().map(|rule_view| {
+              let rule_id = rule_view.rule.id;
+              let state = rules_state.clone();
+              let status = if let Some(reason) = rule_view.failed {
+                format!("失败：{reason}")
+              } else if rule_view.closed {
+                "已关闭".to_owned()
+              } else if let Some(port) = rule_view.listening {
+                if rule_view.active > 0 {
+                  format!("监听 {port} · {} 个连接", rule_view.active)
+                } else {
+                  format!("监听 {port}")
+                }
+              } else {
+                "等待监听".to_owned()
+              };
+              view()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(
+                  text(format!("{} · {status}", rule_view.rule.label()))
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .number_of_lines(2)
+                    .text_size(ui_text(10.0))
+                    .text_color(move || color(zhimaterm_ui::theme::tokens().fg_secondary)),
+                )
+                .child(icon_svg(icons::CLOSE, "删除转发规则", move || {
+                  match state.remove_forward(entry_id, rule_id) {
+                    Ok(()) => {
+                      if save.get_untracked()
+                        && let Err(message) = state.persist_forwards(entry_id)
+                      {
+                        state.set_toast(message);
+                      }
+                    }
+                    Err(message) => state.set_toast(message),
+                  }
+                }))
+                .into_element()
+            }))
+            .into_element(),
+        )
+        .into_element()
+    }))
+    .child(dynamic(move || match agent_error.get() {
+      Some(reason) => text(format!("agent 转发失败：{reason}"))
+        .text_size(ui_text(10.0))
+        .text_color(move || color(zhimaterm_ui::theme::tokens().danger_text))
+        .into_element(),
+      None => view().into_element(),
+    }))
+    .child(
+      view()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .child(view().flex_1())
+        .child(secondary_button(
+          move || {
+            if save.get() {
+              "已保存到连接".to_owned()
+            } else {
+              "保存到连接".to_owned()
+            }
+          },
+          move || {
+            let next = !save.get_untracked();
+            save.set(next);
+            if next && let Err(message) = save_state.persist_forwards(entry_id) {
+              save_state.set_toast(message);
+            }
+          },
+        )),
+    )
+    .into_element()
+}
+
+/// 终端按键接管组件：只在终端持焦时挂载，卸载时 nsh 会随 owner 移除绑定。
+#[derive(Clone, PartialEq, Props)]
+pub struct TerminalKeyForwarderProps {
+  pub entry_id: usize,
+  /// true = macOS Option 文本键组；false = 常驻组。
+  pub option_text: bool,
+}
+
+#[component]
+fn TerminalKeyForwarder(props: TerminalKeyForwarderProps) -> impl IntoElement {
+  let state = use_context::<Rc<AppState>>().expect("AppState is provided by the root");
+  let Some(entry) = state.entry_by_id(props.entry_id) else {
+    return view();
+  };
+  let term = use_context::<ComponentRef<Terminal>>().expect("the pane provides its terminal ref");
+  let registered = stored(false);
+  if !registered.with(|done| *done) {
+    registered.with(|done| *done = true);
+    let keys = if props.option_text {
+      crate::terminal_input::option_alt(nsh_core::element::os())
+    } else {
+      crate::terminal_input::always(nsh_core::element::apple_keys(), nsh_core::element::os())
+    };
+    for key in keys {
+      let entry = entry.clone();
+      let input = key.input;
+      let clears_input = key.clears_input;
+      on_key_with(
+        &key.stroke,
+        nsh_core::element::KeyOptions {
+          when: When::Always,
+          repeat: true,
+          over_focused: OverFocused::Always,
+          ..Default::default()
+        },
+        move |_| {
+          if entry.session.key(input.clone()).is_err() {
+            log::warn!(target: "zhimaterm_app", "terminal.key_rejected");
+            return;
+          }
+          // Enter 家族转发后清掉 nsh 隐藏输入的缓冲区，避免下一次行编辑键
+          // 基于旧文本多发字节（与 nsh 自己处理 `\r` 的行为一致）。
+          if clears_input && let Some(api) = term.api::<TerminalApi>() {
+            api.clear_input();
+          }
+        },
+      );
+    }
+  }
+  view()
 }
 
 fn session_notice(
@@ -470,7 +1058,7 @@ fn session_notice(
       .child(
         text(format!("检测到未结束的 {tool} 会话，可恢复上次工作。"))
           .flex_1()
-          .text_size(px(11.0))
+          .text_size(ui_text(11.0))
           .text_color(move || color(zhimaterm_ui::theme::tokens().warn_strong)),
       )
       .child(secondary_button("忽略", move || {
@@ -515,7 +1103,7 @@ fn session_notice(
       text(message)
         .flex_1()
         .number_of_lines(2)
-        .text_size(px(11.0))
+        .text_size(ui_text(11.0))
         .text_color(move || {
           if over {
             color(zhimaterm_ui::theme::tokens().danger_text)
@@ -585,6 +1173,173 @@ fn gesture_at(
   }
 }
 
+/// 与 nsh Terminal 同源的格宽（未取整）：overlay 与命中测试都用它。
+fn cell_width_pixels(family: &Option<String>, font_size: f32) -> f32 {
+  let family = family.as_deref().unwrap_or("monospace");
+  let css = format!("{}px {}", font_size, family);
+  measure_text(&css, "0000000000").0 / 10.0
+}
+
+fn paint_block_geometry(
+  painter: Painter,
+  geometry: crate::terminal_geometry::BlockGeometry,
+  x: f32,
+  y: f32,
+  width: f32,
+  height: f32,
+  rgb: u32,
+) -> Painter {
+  use crate::terminal_geometry::BlockGeometry;
+  match geometry {
+    BlockGeometry::Rect(rx, ry, rw, rh) => painter.fill_color(Hsla::from(nsh_core::color::rgb(rgb))).fill_rect(
+      x + rx * width,
+      y + ry * height,
+      rw * width,
+      rh * height,
+    ),
+    BlockGeometry::Rects(rects) => {
+      let mut painter = painter.fill_color(Hsla::from(nsh_core::color::rgb(rgb)));
+      for (rx, ry, rw, rh) in rects {
+        painter = painter.fill_rect(x + rx * width, y + ry * height, rw * width, rh * height);
+      }
+      painter
+    }
+    BlockGeometry::Shade(alpha) => painter
+      .fill_color(Hsla::from(nsh_core::color::rgba((rgb << 8) | u32::from(alpha))))
+      .fill_rect(x, y, width, height),
+  }
+}
+
+/// kitty 图像的一层：动态重建元素，但 ImageSrc 按 (image_id, generation,
+/// source) 缓存，避免每帧把同一张位图重新上传给平台。
+#[allow(clippy::too_many_arguments)]
+fn image_layer_view(
+  snapshot: &Rc<RefCell<Option<TerminalSnapshot>>>,
+  revision: Signal<u64>,
+  layer: ImageLayer,
+  cache: &ImageCache,
+  family: Signal<Option<String>>,
+  font_size: Signal<f32>,
+  line_height: Signal<f32>,
+  grid_height: Signal<f32>,
+) -> AnyElement {
+  let snapshot = snapshot.clone();
+  let cache = cache.clone();
+  dynamic(move || {
+    let _ = revision.get();
+    let borrowed = snapshot.borrow();
+    let Some(snapshot) = borrowed.as_ref() else {
+      return view()
+        .absolute()
+        .top(px(6.0))
+        .bottom(px(6.0))
+        .left(px(6.0))
+        .right(px(6.0))
+        .into_element();
+    };
+    let cell_width = cell_width_pixels(&family.get(), font_size.get()).max(1.0);
+    let line_height = line_height.get().max(1.0);
+    let grid_top = (grid_height.get() - snapshot.rows.len() as f32 * line_height).max(0.0);
+    let mut placements: Vec<&ImagePlacement> = snapshot
+      .images
+      .iter()
+      .filter(|placement| placement.layer == layer)
+      .collect();
+    placements.sort_by_key(|placement| placement.z);
+    let children = placements.into_iter().filter_map(|placement| {
+      let source = cached_image_source(placement, &cache)?;
+      let x = placement.viewport_col as f32 * cell_width + placement.cell_offset_x as f32;
+      let y = grid_top + placement.viewport_row as f32 * line_height + placement.cell_offset_y as f32;
+      Some(
+        image(source)
+          .absolute()
+          .left(px(x))
+          .top(px(y))
+          .w(px(placement.pixel_width as f32))
+          .h(px(placement.pixel_height as f32))
+          .pointer_events(PointerEvents::None)
+          .into_element(),
+      )
+    });
+    view()
+      .absolute()
+      .top(px(6.0))
+      .bottom(px(6.0))
+      .left(px(6.0))
+      .right(px(6.0))
+      .pointer_events(PointerEvents::None)
+      .children(children)
+      .into_element()
+  })
+}
+
+fn cached_image_source(placement: &ImagePlacement, cache: &ImageCache) -> Option<ImageSrc> {
+  let key = (placement.image_id, placement.generation, placement.source);
+  if let Some(source) = cache.borrow().get(&key) {
+    return Some(source.clone());
+  }
+  let bitmap = &placement.bitmap;
+  let source = placement.source;
+  let x = source.x.min(bitmap.width);
+  let y = source.y.min(bitmap.height);
+  let width = source.width.min(bitmap.width.saturating_sub(x));
+  let height = source.height.min(bitmap.height.saturating_sub(y));
+  if width == 0 || height == 0 {
+    return None;
+  }
+  let pixels: Arc<[u8]> = if width == bitmap.width && height == bitmap.height && x == 0 && y == 0 {
+    bitmap.pixels.clone()
+  } else {
+    let mut cropped = Vec::with_capacity((width * height * 4) as usize);
+    for row in 0..height {
+      let start = (((y + row) * bitmap.width) + x) as usize * 4;
+      cropped.extend_from_slice(&bitmap.pixels[start..start + width as usize * 4]);
+    }
+    Arc::from(cropped)
+  };
+  let source = ImageSrc::rgba(width, height, pixels);
+  cache.borrow_mut().insert(key, source.clone());
+  Some(source)
+}
+
+/// 指针落点的链接：坐标相对格视图，先减 6px 留白，再按 nsh 的底部对齐
+/// 规则换算行列；落点不在任何 run 上时返回 None。
+#[allow(clippy::too_many_arguments)]
+fn link_at(
+  snapshot: &Rc<RefCell<Option<TerminalSnapshot>>>,
+  family: &Option<String>,
+  font_size: f32,
+  line_height: f32,
+  grid_height: f32,
+  x: f32,
+  y: f32,
+) -> Option<TerminalLink> {
+  let snapshot = snapshot.borrow();
+  let snapshot = snapshot.as_ref()?;
+  if snapshot.rows.is_empty() {
+    return None;
+  }
+  let cell_width = cell_width_pixels(family, font_size).max(1.0);
+  let line_height = line_height.max(1.0);
+  let x = (x - 6.0).max(0.0);
+  let y = (y - 6.0).max(0.0);
+  let grid_top = (grid_height - snapshot.rows.len() as f32 * line_height).max(0.0);
+  let row_y = y - grid_top;
+  if row_y < 0.0 {
+    return None;
+  }
+  let row = (row_y / line_height).floor() as usize;
+  let column = (x / cell_width).floor() as usize;
+  let mut start = 0usize;
+  for run in snapshot.rows.get(row)? {
+    if column >= start && column < start + run.columns {
+      return run.link.clone();
+    }
+    start += run.columns;
+  }
+  None
+}
+
 fn cell_pixels(family: &Option<String>, font_size: f32) -> (u16, u16) {
   let family = family.as_deref().unwrap_or("monospace");
   let css = format!("{}px {}", font_size, family);
@@ -612,7 +1367,10 @@ mod tests {
     let mut model = TerminalModel::new(10, 3);
     model.set_scheme(Arc::new(zhimaterm_base::theme::default_theme().scheme));
     model.advance(script);
-    SnapshotEmulator::new(Rc::new(RefCell::new(Some(model.snapshot()))))
+    SnapshotEmulator::with_hover(
+      Rc::new(RefCell::new(Some(model.snapshot()))),
+      Rc::new(RefCell::new(None)),
+    )
   }
 
   /// worker 的快照逐行交给 nsh：文本、行数与光标位置必须与快照一致，
@@ -632,5 +1390,25 @@ mod tests {
   fn input_modes_follow_the_worker_state() {
     let emulator = emulator(b"\x1b[?2004h");
     assert!(emulator.modes().bracketed_paste);
+  }
+
+  /// 块元素/制表线只在不带装饰时交给几何层；带下划线/删除线的 run 仍画
+  /// 字形，避免几何与装饰线叠两层。
+  #[test]
+  fn block_runs_use_geometry_only_when_undecorated() {
+    let mut model = TerminalModel::new(10, 3);
+    model.advance("─\x1b[4m─\x1b[0m\x1b[9m─\x1b[0m".as_bytes());
+    let snapshot = model.snapshot();
+    let runs = &snapshot.rows[0];
+    assert!(runs[0].block);
+    assert!(super::block_run_uses_geometry(&runs[0]));
+    assert!(
+      !runs
+        .iter()
+        .filter(|run| run.block)
+        .skip(1)
+        .any(super::block_run_uses_geometry),
+      "带下划线/删除线的块 run 不能隐藏字形"
+    );
   }
 }

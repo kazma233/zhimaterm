@@ -95,6 +95,8 @@
 - [ADR-070：PowerShell 工作目录同步（OSC 7）](decisions/070-powershell-cwd-integration.md)：可选会话级 prompt 包装上报 cwd，不修改 `$PROFILE`；OSC 7 仅在本地会话且设置开启时接收，收到后以它代替 PEB 采样。
 - [ADR-071：设置模态的分类导航与左右分栏](decisions/071-settings-section-navigation.md)：左栏五类（字体 / 终端 / 新会话 / 会话记录 / Agent hooks）、右栏只画当前分类；单表单单「应用」（有改动才高亮，应用后不关模态）；切分类收下拉、焦点环只含本页、各页滚动位置独立；左栏按标签页语义持焦、↑/↓ 换分类；校验失败切到出错页；「恢复本页默认」在页尾、只重置当前分类；Agent hooks 页按状态先行（彩色状态标签、按状态出现的动作、未检测到提示）；修订 ADR-043 §3。2026-12-06 修订：静态说明收进标签/标题后的说明按钮，悬停展示；左栏导航持焦不画焦点边框。
 - [ADR-072：UI 迁移到 nsh 与 crate 分层](decisions/072-nsh-ui-and-crate-layers.md)：nsh 纯 Rust UI、新增 ui 层、领域 crate 去 UI 框架、Terminal 快照适配。
+- [ADR-073：nsh 迁移后的功能对齐批次](decisions/073-nsh-parity-batches.md)：终端输入分流回 worker、字体/Shell/编辑器下拉、WSL 恢复与管理页、重命名/拖拽排序、SFTP 与运行中转发、块元素/链接/光标/回看/Kitty 图像覆盖层；nsh 0.8 的界面缩放、OpenType 特性、块光标反相与严格图像层序记为已知限制。
+- [ADR-074：侧栏与 GPUI 基线的对齐批次](decisions/074-sidebar-parity-with-gpui.md)：响铃告警、会话列表/SFTP 列表键盘导航（ADR-061 全量）、右键锚定菜单、拖拽视觉反馈、段徽点、SSH 迷你曲线与双行空态、`~` 缩写恢复、落盘合并。
 
 ## 背景与调研（`context/`）
 

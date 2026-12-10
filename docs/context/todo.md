@@ -5,27 +5,38 @@
 建立于 2026-10-21。此前待办分散于 platform-verification、manual-acceptance、
 perf-acceptance §5、mobaxterm-gap-and-priorities，现以本文件为唯一入口。
 
-## UI 迁移到 nsh 后的补齐项（ADR-072）
+## UI 迁移到 nsh 后的补齐项（ADR-072/073）
 
-- 跨平台实机：Windows/Linux 各跑 `cargo check --all-targets` 与一次窗口冒烟；
-  当前只在 macOS 实机验证（标题栏、终端、侧栏、会话启动）。
-- SFTP 面板：上传/下载/刷新、新建目录与递归删除确认、进行中进度/取消、
-  完成刷新与历史着色已接回；重命名、覆盖确认与目录上传/下载入口待补齐。
-- 端口转发：保存的规则随连接建立，运行段显示监听/连接摘要；运行中增删
-  规则的浮层尚未迁移。
-- WSL：分发版列表/管理页与 WSL 新建入口尚未迁移（Windows 专属）；恢复
-  仍按普通本地 Shell 处理。
-- 运行段：SSH 监控（CPU/内存/磁盘/网络/LANG/转发）与本地进程树/详情/
-  结束确认已迁回；仍缺 30 槽迷你曲线、端口详情与进程命令行副行。
-- 终端保真：Kitty 图像层、块元素几何绘制依赖自定义 canvas，nsh Terminal
-  当前按文本渲染；字体特性串暂未送入样式；光标形状/闪烁与链接点击仍待接回。
-- 终端输入编码：nsh Terminal 直接产出按键字节经 `Session::write` 写入，
-  worker 的 `encode_key`（Kitty CSI u、Option-as-Alt 语义、焦点上报）尚未
-  重新接管；这是当前与 HEAD 最大的输入语义差异。
-- 设置模态：五页、终端核心、Agent hooks 批量动作与「恢复本页默认」已迁回；
-  字体/Shell/编辑器候选下拉与界面字号缩放仍待补齐（nsh 未暴露 rem 根）。
-- 人工交互：nsh 窗口的 IME、鼠标上报、选择复制与快捷键需真机过一遍
-  （本机自动化无辅助功能权限）。
+- 侧栏与 GPUI 基线差距同步已由 ADR-074 实现收口（响铃、点击焦点、列表
+  键盘导航、右键锚定菜单、拖拽视觉、段徽标、SSH 曲线、SFTP 键盘、来源副
+  行撤除、`~` 缩写）：无头测试 `tests/sidebar_parity.rs` 守过滤空态/右键
+  菜单/拖拽换位三类，键盘流与 SFTP 徽点按已知限制走人工验收；逐项对照
+  清单见 [侧栏对齐方案](sidebar-parity-plan.md)。
+- 跨平台实机：Windows 已跑 `cargo check --workspace --all-targets`、
+  clippy 与 `cargo test --workspace`（本地 PowerShell e2e 的 6 例既有环境
+  失败见「平台验证」）；Linux 仍缺实机 check 与窗口冒烟。
+- WSL：管理页已于 ADR-073 修订补齐 GPUI 基线全量（列表/行主体开会话/
+  设默认/终止/设置（wsl.conf GUI + `--manage`）/删除/全部关闭/强制关闭/
+  更新/刷新/版本两行/新增 WSL 在线安装；忙碌禁用、页内确认条与横幅）。
+  剩余仅实机人工验收：装新分发版全程（含自定义用户名）、改 wsl.conf
+  保存后终止重开生效、移动/resize、零分发版时新增入口可达。
+- SFTP：重命名、覆盖确认、目录上传/下载已接回；覆盖上传的原子提交仍受
+  vendored libssh2 限制（见「明确不做 / 后置」）。
+- 端口转发：运行中浮层的新增/删除与「保存到连接」回写已接回；连接表单的
+  离线规则编辑已接回；运行段仍缺 30 槽迷你曲线与独立端口详情，本地进程
+  行已补 PID 与命令行/路径副行。
+- 终端保真：块元素几何、URL 悬停/点击、光标形状/闪烁、回看标记、Kitty
+  图像三层近似已接回；文件路径链接、块光标文字反相、BelowText 背景抑制、
+  严格图像 z 序/32 MB 预算、下划线种类/颜色仍受 nsh 文本渲染能力限制。
+- 终端输入：Kitty CSI u、Option-as-Alt、焦点上报已由 `terminal_input`
+  接管；reserved 键、非 US 布局的 `key_char`、粘贴 ESC 清洗仍待上游钩子。
+- 设置模态：字体/Shell/编辑器候选下拉已恢复，浮层底色与行内边距、说明
+  悬停卡、macOS 限定的 ⌥ 开关、Windows 的 PowerShell 工作目录同步、回滚
+  目录点击打开、「恢复本页默认」与「应用」的脏标记/应用后基线推进已接回；
+  界面字体与界面字号已生效（字号只缩放文字，控件尺寸/间距不跟随）；OpenType
+  特性串仍只保存不渲染。
+- 人工交互：nsh 窗口的 IME、鼠标上报、选择复制、链接点击与快捷键需真机
+  过一遍（本机自动化无辅助功能权限）。
 
 ## 待人工验收（合成输入进不了 gpui 窗口）
 
@@ -107,6 +118,31 @@ perf-acceptance §5、mobaxterm-gap-and-priorities，现以本文件为唯一入
 
 ## 平台验证
 
+- 2026-12-09（nsh 0.9.0 升级 + WSL 设置读取修复）：`cargo check/clippy
+  --workspace --all-targets`（0 warning）与 `cargo test --workspace` 全过
+  （session 本地 PowerShell e2e 既有环境失败除外）。迁移点：剪贴板 API
+  更名、无头测试拒绝穿透遮罩的按压（app 冒烟先收主题下拉）。WSL 分发版
+  设置读不出 `/etc/wsl.conf` 的根因是任务在按压处理器的作用域里 spawn、
+  切子视图销毁 owner 连带取消任务；全模态后台任务改挂组件作用域
+  （`Owner::current` + `owner.run(spawn)`，nsh-base 组件同款模式）。
+  待人工：实机复验设置读取（本机 dev 冷启动 `wsl -d dev` 约 11 秒）、
+  `nsh` CLI 升到 0.9.0、`nsh-platform-*` 未开 `webp` 特性下 kitty 图像
+  实机确认、Linux/macOS 侧交叉验证。
+- 2026-12-09（Windows，ADR-073 对齐批次）：`cargo check --workspace
+  --all-targets`、`cargo clippy --workspace --all-targets`（0 warning）与
+  `cargo test --workspace` 已跑；`zhimaterm-session` 的本地 PowerShell
+  e2e 6–11 例（sessions_keep_independent_state、
+  pointer_shape_follows_mouse_reporting、
+  search_reaches_scrollback_and_reports_highlight_in_frames、
+  scroll_uses_history_and_user_input_returns_to_output、
+  double_click_selects_the_word_under_the_pointer、
+  selection_copy_round_trips_through_the_worker、
+  local_scrollback_is_restored_by_the_next_session 等）仍因既有 PowerShell
+  行编辑时序失败，名单随运行负载波动，与 ADR-073 无关。WSL 管理页与从管理页
+  连接 `dev` 的实机冒烟通过：摘要/列表/按钮无空白区，连接后侧栏会话行与
+  终端提示符正常。设置页的下拉浮层底色、说明悬停卡、Windows PowerShell
+  开关、回滚目录路径与「恢复本页默认」按钮也在 Windows 实机冒烟通过。
+  Linux 与 macOS 实机待复验。
 - macOS 手工冒烟：键位惯例、菜单、字体回退、探针面板实机显示（libproc 修复后
   需重启应用确认；lsof unverified）。
 - Linux 侧只记录过 `cargo check --all-targets`（2026-10-18），`cargo test` 与 perf

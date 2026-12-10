@@ -54,7 +54,7 @@ task install                       # 构建release + 按平台做桌面集成（
 构建机需要 Zig 0.17.x（自行安装，在 PATH 或设 `ZIG` 环境变量）；
 首次构建联网下载固定源码包（sha256 校验），离线构建设 `GHOSTTY_SOURCE_DIR` 指向本地 Ghostty 源码树。
 
-**nsh 基线**：UI 依赖固定 `0.8.1`（`nsh-core` / `nsh-base` / 各平台后端）；`cargo run`
+**nsh 基线**：UI 依赖固定 `0.9.0`（`nsh-core` / `nsh-base` / 各平台后端）；`cargo run`
 直接起桌面后端。`nsh` CLI 只用于可选的 `nsh run`/`nsh package`，版本应与 crate 一致。
 
 **收尾检查（改了代码就必须跑）**：`cargo fmt` → `cargo clippy --workspace --all-targets` → `cargo test --workspace`，三项全绿才算改完。

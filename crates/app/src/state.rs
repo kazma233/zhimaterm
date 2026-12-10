@@ -6,24 +6,27 @@
 //! - 所有信号在本模块创建（根组件 owner），组件只读取与派发动作。
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use nsh_base::{Terminal, TerminalApi};
+use nsh_core::element::ElementRef;
 use nsh_core::prelude::*;
 use zhimaterm_base::font;
 use zhimaterm_base::theme::ColorScheme;
-use zhimaterm_connections::connect::{Field, FormError, parse_target, target_of_saved};
-use zhimaterm_connections::connections::{SavedConnection, SavedCredentials, SavedSources};
+use zhimaterm_connections::connect::{FormError, target_of_saved_allow_prompt};
+use zhimaterm_connections::connections::{SavedConnection, SavedSources};
 use zhimaterm_connections::keychain;
 use zhimaterm_local::probe::{ProbeEvent, ProbeHandle, ProbeSample};
 use zhimaterm_recording::history::{ProgressUnit, SessionHistory, TaskItem, TaskState};
 use zhimaterm_session::agent_hook::AgentHookStore;
 use zhimaterm_session::sftp::SftpHandle;
 use zhimaterm_session::{
-  ControlEvent, ExitReason, LocalShell, MonitorEvents, MonitorSample, PasswordAccount, Session, SessionConfig,
-  SessionEvent, SessionEvents, SessionExit, SessionTarget, SshAuth, SshTarget, StartupSize, TrustRequest,
+  ControlEvent, ExitReason, ForwardFlow, ForwardId, ForwardRule, LocalShell, MonitorEvents, MonitorSample,
+  PasswordAccount, Session, SessionConfig, SessionEvent, SessionEvents, SessionExit, SessionTarget, SshTarget,
+  StartupSize, TrustRequest,
 };
 use zhimaterm_terminal::{SearchDirection, SearchOutcome, TerminalSnapshot};
 
@@ -52,6 +55,24 @@ pub enum Modal {
   History(usize),
   Trust(usize),
   Password(usize),
+  WslManager,
+  /// 给指定会话新增一条运行中转发规则。
+  ForwardForm(usize),
+  RenameTab(usize),
+  /// 重命名远端条目：模态里「源 → 目标」都看得见（ADR-002，GPUI 基线）。
+  SftpRename {
+    entry: usize,
+    row: RemoteRow,
+  },
+  /// 新建远端目录：模态内命名，落到当前路径（GPUI 基线）。
+  SftpMkdir {
+    entry: usize,
+  },
+  /// 删除远端条目的确认：文件/空目录直接删，非空目录递归（ADR-002）。
+  SftpDelete {
+    entry: usize,
+    row: RemoteRow,
+  },
   ConfirmClose {
     tab: usize,
     pane: Option<PaneId>,
@@ -62,6 +83,28 @@ impl Modal {
   pub fn is_none(&self) -> bool {
     matches!(self, Modal::None)
   }
+}
+
+/// SSH 连接弹窗的两个视图（ADR-048）：列表是默认，编辑是显式进入的第二层。
+/// 放在外壳状态里而不只放组件内，是为了让全局 Esc 在编辑视图「退一层」
+/// 而不是关掉整个弹窗（ADR-048 §1）。
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum ConnectView {
+  #[default]
+  List,
+  Edit,
+}
+
+/// WSL 管理弹窗的三个视图（ADR-056）：分发版列表是默认，新增安装与分发版
+/// 设置是管理页内叠起的子层。放外壳状态同 ConnectView 的理由：全局 Esc
+/// 子层「退一层」回列表而不是直接关掉整个弹窗；nsh 没有 GPUI 的浮层栈，
+/// 子模态在此用同一张卡片换页实现（ADR-073 修订）。
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum WslView {
+  #[default]
+  List,
+  Install,
+  DistroSettings,
 }
 
 /// 会话生命周期状态（侧栏点与提示文案的唯一来源）。
@@ -77,14 +120,6 @@ pub enum SessionStatus {
 impl SessionStatus {
   pub fn is_over(&self) -> bool {
     !matches!(self, SessionStatus::Starting | SessionStatus::Running)
-  }
-
-  pub fn label(&self) -> &str {
-    match self {
-      SessionStatus::Starting => "连接中…",
-      SessionStatus::Running => "运行中",
-      SessionStatus::Exited(text) | SessionStatus::Failed(text) | SessionStatus::Disconnected(text) => text,
-    }
   }
 }
 
@@ -135,7 +170,7 @@ pub struct TransferRow {
 }
 
 /// SFTP 浏览器的一行；按会话保存，切换会话不串路径与句柄。
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RemoteRow {
   pub name: String,
   pub path: PathBuf,
@@ -152,11 +187,72 @@ pub struct SftpViewState {
   pub error: Signal<Option<String>>,
   pub loading: Signal<bool>,
   pub refresh: Signal<u64>,
-  pub mkdir_open: Signal<bool>,
-  pub mkdir_name: Signal<String>,
-  pub delete_target: Signal<Option<RemoteRow>>,
+  /// 待确认的传输队列：远端已存在的上传、本地已存在的下载都要先确认；
+  /// 一次选多个文件时排队逐个确认，确认后从队首移除。
+  pub transfers: Signal<Vec<PendingTransfer>>,
+  /// 键盘选中的行下标（ADR-061 §2）：↑↓ 移动，点击不设选中——选中态是
+  /// 键盘导航的落点，不是鼠标高亮；切目录即清。
+  pub selected: Signal<Option<usize>>,
   /// 列表请求代号：迟到的 realpath/list 响应不能覆盖新目录。
   pub load_rev: Signal<u64>,
+}
+
+/// 一次等待确认的上传/下载。
+#[derive(Clone, Debug, PartialEq)]
+pub struct PendingTransfer {
+  pub upload: bool,
+  pub local: PathBuf,
+  pub remote: PathBuf,
+  /// 目录整树传输（合并语义，上传树不覆盖单文件）。
+  pub tree: bool,
+  pub overwrite: bool,
+}
+
+impl PendingTransfer {
+  pub fn message(&self) -> String {
+    let (from, to) = if self.upload {
+      (self.local.display().to_string(), self.remote.display().to_string())
+    } else {
+      (self.remote.display().to_string(), self.local.display().to_string())
+    };
+    let action = match (self.upload, self.tree) {
+      (true, true) => "上传文件夹（合并）",
+      (true, false) => "上传文件",
+      (false, true) => "下载文件夹",
+      (false, false) => "下载文件",
+    };
+    let warning = if self.overwrite {
+      "目标已存在，确认将覆盖。"
+    } else {
+      ""
+    };
+    format!("{action}：{from} → {to}{warning}")
+  }
+}
+
+/// 侧栏会话行拖拽排序的临时状态：只存在于一次手势内。
+#[derive(Clone, Debug, PartialEq)]
+pub struct TabDragState {
+  pub tab_id: usize,
+  pub start_y: f32,
+  /// 拖拽开始时可见列表的顺序（id），用于把指针位移换算成目标行。
+  pub order: Rc<Vec<usize>>,
+  pub start_index: usize,
+  pub target_index: usize,
+  /// 指针当前位置（页面坐标）：幻影跟随用。
+  pub pointer: (f32, f32),
+  /// 被拖行的当前宽度：幻影在根部 overlay 里没有父宽度约束，不记会缩成内容宽。
+  pub row_width: f32,
+}
+
+/// 运行中的一条转发规则及其瞬态状态。
+#[derive(Clone, Debug, PartialEq)]
+pub struct ForwardRuleView {
+  pub rule: ForwardRule,
+  pub listening: Option<u16>,
+  pub failed: Option<String>,
+  pub closed: bool,
+  pub active: usize,
 }
 
 /// 运行段的监听端口行。
@@ -168,6 +264,15 @@ pub struct PortRow {
 }
 
 /// 一个会话格的界面句柄与只读状态。
+/// 历史容量截断：推入一个样本并把超出容量的旧样本从队首挤掉。
+/// 曲线槽位是常量契约（2s×30 = 最近 1 分钟），抽成纯函数便于单测。
+fn push_capped(queue: &mut std::collections::VecDeque<f32>, value: f32, slots: usize) {
+  queue.push_back(value);
+  while queue.len() > slots {
+    queue.pop_front();
+  }
+}
+
 pub struct SessionEntry {
   pub id: usize,
   pub kind: SessionKind,
@@ -178,6 +283,8 @@ pub struct SessionEntry {
   pub snapshot: Rc<RefCell<Option<TerminalSnapshot>>>,
   pub revision: Signal<u64>,
   pub title: Signal<String>,
+  /// 前台程序响过铃且用户还没看过（看过即清）：侧栏行首的 🔔。
+  pub bell_pending: Signal<bool>,
   /// 用户为连接起的显示名；OSC 标题不会覆盖它。
   pub display_name: Signal<Option<String>>,
   /// 前台程序通过 OSC 0/2 设置的标题。
@@ -195,7 +302,17 @@ pub struct SessionEntry {
   pub sftp_tasks: Signal<Vec<String>>,
   pub monitor: Signal<Option<MonitorSample>>,
   pub monitor_error: Signal<Option<String>>,
-  pub forward_status: Signal<Vec<String>>,
+  /// SSH 监控的 CPU/MEM 历史（30 槽，ADR-074 §6）：迷你曲线按拍推进。
+  pub monitor_cpu_history: RefCell<VecDeque<f32>>,
+  pub monitor_mem_history: RefCell<VecDeque<f32>>,
+  /// 历史版本：曲线视图靠它重绘。
+  pub monitor_history_rev: Signal<u64>,
+  pub forward_rules: Signal<Vec<ForwardRuleView>>,
+  pub forward_agent_error: Signal<Option<String>>,
+  /// 运行段转发浮层是否展开（按会话隔离）。
+  pub forward_open: Signal<bool>,
+  /// 浮层里的「同时保存到连接」开关。
+  pub forward_save: Signal<bool>,
   pub lang: Signal<Option<zhimaterm_session::LangStatus>>,
   pub probe: RefCell<Option<Rc<ProbeHandle>>>,
   pub probe_rows: Signal<Vec<ProcessRow>>,
@@ -213,6 +330,8 @@ pub struct SessionEntry {
   password_auto_tried: Cell<bool>,
   /// 最后一次上报的几何：重复 resize 不再发；格像素进键，换字体也要重报。
   last_size: Cell<(usize, usize, u16, u16)>,
+  /// 最后一次焦点上报值：切格/切标签/窗口失焦只发一次边沿。
+  focus_report: Cell<Option<bool>>,
 }
 
 impl PartialEq for SessionEntry {
@@ -224,6 +343,44 @@ impl PartialEq for SessionEntry {
 impl SessionEntry {
   pub fn write(&self, data: &str) {
     let _ = self.session.write(data.as_bytes().to_vec());
+  }
+
+  /// 焦点上报只在边沿变化时发给 worker；worker 按 FOCUS_IN_OUT 决定是否写字节。
+  pub fn report_focus(&self, focused: bool) {
+    if self.focus_report.get() == Some(focused) {
+      return;
+    }
+    self.focus_report.set(Some(focused));
+    self.session.focus(focused);
+  }
+
+  /// 「看过即清」：激活标签或点击本格即清响铃标记。
+  pub fn clear_bell(&self) {
+    self.bell_pending.set(false);
+  }
+
+  /// 运行段是否需要提示：转发规则下发失败（含 agent 转发失败，ADR-067）。
+  pub fn forward_attention(&self) -> bool {
+    self.forward_agent_error.get().is_some() || self.forward_rules.get().iter().any(|view| view.failed.is_some())
+  }
+
+  /// 监控样本进历史：容量 30 槽（2s×30 = 最近 1 分钟，GPUI 基线同款）。
+  fn record_monitor_sample(&self, sample: &MonitorSample) {
+    const SPARKLINE_SLOTS: usize = 30;
+    {
+      let mut cpu = self.monitor_cpu_history.borrow_mut();
+      push_capped(&mut cpu, sample.cpu_percent, SPARKLINE_SLOTS);
+      let mut mem = self.monitor_mem_history.borrow_mut();
+      push_capped(&mut mem, sample.mem_percent().unwrap_or(0.0), SPARKLINE_SLOTS);
+    }
+    self.monitor_history_rev.update(|rev| *rev += 1);
+  }
+
+  /// 重连换监控通道即清空：曲线是新连接的历史，不接上一段。
+  fn clear_monitor_history(&self) {
+    self.monitor_cpu_history.borrow_mut().clear();
+    self.monitor_mem_history.borrow_mut().clear();
+    self.monitor_history_rev.update(|rev| *rev += 1);
   }
 
   pub fn resize(&self, columns: usize, rows: usize, cell_width: u16, cell_height: u16) {
@@ -376,12 +533,21 @@ impl Tab {
       SessionKind::Local { cwd, .. } => cwd.clone(),
       _ => None,
     }) {
-      if zhimaterm_base::config_paths::home_dir().is_some_and(|home| cwd == home) {
-        return "~".to_owned();
-      }
-      return cwd.display().to_string();
+      return sidebar_cwd(&cwd, zhimaterm_base::config_paths::home_dir().as_deref());
     }
     entry.title.get()
+  }
+
+  /// 任一格响过铃且未看过：侧栏行首的 🔔（ADR-074 §1）。
+  pub fn has_bell(&self) -> bool {
+    self.entries.borrow().values().any(|entry| entry.bell_pending.get())
+  }
+
+  /// 「切到这个标签就算看过」：激活标签清它全部格的响铃标记（GPUI 基线）。
+  pub fn clear_bells(&self) {
+    for entry in self.entries.borrow().values() {
+      entry.bell_pending.set(false);
+    }
   }
 
   pub fn status(&self) -> SessionStatus {
@@ -464,6 +630,9 @@ impl PartialEq for Tab {
 
 /// 外壳全局状态。`Rc` 由根组件提供，视图通过 `use_context` 读取。
 pub struct AppState {
+  /// 会话/Tab 的 signal 必须在应用根 owner 下创建：从模态里打开的会话
+  /// 不能随模态关闭被销毁（否则侧栏与终端 signal 立刻失效）。
+  owner: Owner,
   pub tabs: Signal<Vec<Rc<Tab>>>,
   /// 活动标签 id。
   pub active: Signal<Option<usize>>,
@@ -472,12 +641,36 @@ pub struct AppState {
   pub sidebar: Signal<SidebarSegment>,
   pub filter: Signal<String>,
   pub modal: Signal<Modal>,
+  /// SSH 连接弹窗当前视图；Esc 的「退一层」语义依赖它（见 [`ConnectView`]）。
+  pub connect_view: Signal<ConnectView>,
+  /// WSL 管理弹窗当前视图（见 [`WslView`]）。
+  pub wsl_view: Signal<WslView>,
+  /// WSL 安装镜像下拉展开时为真：Esc 先收下拉，与设置下拉同一让位口径。
+  pub wsl_dropdown_open: Signal<bool>,
   pub search_open: Signal<bool>,
   pub search_query: Signal<String>,
   pub search_regex: Signal<bool>,
   pub toast: Signal<Option<String>>,
   pub settings: RefCell<settings::Store>,
   pub settings_error: Signal<Option<String>>,
+  /// 设置页有下拉展开：全局 Esc/Enter 要让给下拉，不能直接关模态或提交。
+  pub settings_dropdown_open: Signal<bool>,
+  /// 侧栏会话行拖拽排序的临时状态（手势结束即清空）。
+  pub tab_drag: Signal<Option<TabDragState>>,
+  /// 侧栏会话行的右键锚定菜单：`Some((tab_id, x, y))` 时在应用根部 overlay
+  /// 画「遮罩 + 指针处菜单」（ADR-074 §3）；开任何模态即收。
+  pub sidebar_menu: Signal<Option<(usize, f32, f32)>>,
+  /// 会话列表容器是否持有键盘焦点（列表自身 on_focus/on_blur，非 focus-within）:
+  /// 为真时终端格的自动对焦 effect 跳过，方向键切换会话焦点留在列表（ADR-061）。
+  pub session_list_focused: Signal<bool>,
+  /// 会话列表容器的元素句柄：⌘⇧E 聚焦列表用；列表随段切换重建，句柄随之更新。
+  pub session_list_ref: RefCell<Option<ElementRef>>,
+  /// 各格终端组件的句柄：键盘路径（Enter/Esc）把焦点交回聚焦格终端用。
+  pub terminal_refs: RefCell<HashMap<(usize, PaneId), ComponentRef<Terminal>>>,
+  /// SFTP 文件列表容器的元素句柄：进段把焦点交给列表（ADR-067 §5）。
+  pub sftp_list_ref: RefCell<Option<ElementRef>>,
+  /// 进段聚焦列表的请求代数：effect 统一处理（句柄未注册时等帧重试）。
+  pub sftp_focus_request: Signal<u64>,
   pub workspace_error: Signal<Option<String>>,
   pub connections: RefCell<SavedSources>,
   pub saved_rev: Signal<u64>,
@@ -489,36 +682,58 @@ pub struct AppState {
   sftp_views: RefCell<HashMap<usize, SftpViewState>>,
   pub font_size: Signal<f32>,
   pub font_family: Signal<Option<String>>,
+  /// 界面字体（None = 系统默认）：根视图显式设置，避免被 nsh 的 host token
+  /// 覆盖。
+  pub ui_font_family: Signal<Option<String>>,
   pub line_height: Signal<f32>,
+  /// ⌥ 作为 Alt：终端按键接管表按它决定 macOS 的 Option 文本键归属。
+  pub option_as_alt: Signal<bool>,
   pub created: Cell<usize>,
   pub next_entry: Cell<usize>,
   pub toast_generation: Cell<u64>,
+  /// 工作区落盘请求的代数：signal 驱动同帧合并（ADR-074 §8）。
+  pub save_request: Signal<u64>,
 }
 
 impl AppState {
   /// 建状态并恢复工作区；必须在组件 owner 内调用（信号与后台任务的归属）。
   pub fn new() -> Rc<Self> {
+    let owner = Owner::current();
     let (store, settings_error) = settings::Store::load();
     let settings = store.settings().cloned().unwrap_or_default();
     crate::ui_theme::apply_from_settings(&settings);
+    zhimaterm_ui::scale::set_ui_font_size(settings.ui_font_size_or_default());
     if let Err(error) = AgentHookStore::set_enabled(settings.restore_agent_sessions_or_default()) {
       log::warn!(target: "zhimaterm_app", "agent_hook.gate_failed error={error:#}");
     }
     let font_size = settings.font_size_or_default();
     let font_family = settings.font_family.clone();
+    let ui_font_family = settings.ui_font_family.clone();
     let state = Rc::new(Self {
+      owner,
       tabs: signal(Vec::new()),
       active: signal(None),
       layout_rev: signal(0),
       sidebar: signal(SidebarSegment::Sessions),
       filter: signal(String::new()),
       modal: signal(Modal::None),
+      connect_view: signal(ConnectView::List),
+      wsl_view: signal(WslView::List),
+      wsl_dropdown_open: signal(false),
       search_open: signal(false),
       search_query: signal(String::new()),
       search_regex: signal(false),
       toast: signal(None),
       settings: RefCell::new(store),
       settings_error: signal(settings_error),
+      settings_dropdown_open: signal(false),
+      tab_drag: signal(None),
+      sidebar_menu: signal(None),
+      session_list_focused: signal(false),
+      session_list_ref: RefCell::new(None),
+      terminal_refs: RefCell::new(HashMap::new()),
+      sftp_list_ref: RefCell::new(None),
+      sftp_focus_request: signal(0),
       workspace_error: signal(None),
       connections: RefCell::new(SavedSources::load()),
       saved_rev: signal(0),
@@ -529,13 +744,55 @@ impl AppState {
       sftp_views: RefCell::new(HashMap::new()),
       font_size: signal(font_size),
       font_family: signal(font_family),
+      ui_font_family: signal(ui_font_family),
       line_height: signal(font::line_height(font_size)),
+      option_as_alt: signal(settings.option_as_alt),
       created: Cell::new(0),
       next_entry: Cell::new(1),
       toast_generation: Cell::new(0),
+      save_request: signal(0),
     });
     state.push_theme_and_params();
     state.restore_workspace();
+    // 同帧合并落盘：多次请求在同一提交里只写一次；初始代数 0 不落盘
+    // （恢复路径刚读过盘，启动无需回写）。
+    let save_state = state.clone();
+    let saved_generation = Cell::new(0u64);
+    effect(move || {
+      let generation = save_state.save_request.get();
+      if generation == saved_generation.get() {
+        return;
+      }
+      saved_generation.set(generation);
+      save_state.save_workspace();
+    });
+    // 进 SFTP 段的列表聚焦：段内容挂载晚于 set_sidebar，句柄未注册就
+    // 等下一帧再试（至多 5 帧，与终端格对焦重试同款）。
+    let focus_state = state.clone();
+    let focused_generation = Cell::new(0u64);
+    effect(move || {
+      let generation = focus_state.sftp_focus_request.get();
+      if generation == focused_generation.get() {
+        return;
+      }
+      focused_generation.set(generation);
+      let list = *focus_state.sftp_list_ref.borrow();
+      if let Some(list) = list {
+        list.focus();
+        return;
+      }
+      let retry_state = focus_state.clone();
+      spawn(async move {
+        for _ in 0..5 {
+          next_frame().await;
+          let list = *retry_state.sftp_list_ref.borrow();
+          if let Some(list) = list {
+            list.focus();
+            break;
+          }
+        }
+      });
+    });
     state
   }
 
@@ -555,22 +812,24 @@ impl AppState {
   }
 
   /// 取某会话的 SFTP 浏览状态；同一会话跨段切换与重绘都复用同一组 signal。
+  /// 信号必须建在应用根 owner 下：本函数在段内容的 dynamic 区域里被调用，
+  /// 区域 owner 随段切换销毁——跟着区域建的话，二次进段拿到的是已销毁的
+  /// 信号，响应式内容全部死掉（生命周期语义见 Owner::run）。
   pub fn sftp_view(&self, entry_id: usize) -> SftpViewState {
     if let Some(view) = self.sftp_views.borrow().get(&entry_id) {
       return *view;
     }
-    let view = SftpViewState {
+    let view = self.owner.run(|| SftpViewState {
       path: signal(PathBuf::from("/")),
       resolved: signal(false),
       rows: signal(Vec::new()),
       error: signal(None),
       loading: signal(false),
       refresh: signal(0u64),
-      mkdir_open: signal(false),
-      mkdir_name: signal(String::new()),
-      delete_target: signal(None),
+      transfers: signal(Vec::new()),
+      selected: signal(None),
       load_rev: signal(0),
-    };
+    });
     self.sftp_views.borrow_mut().insert(entry_id, view);
     view
   }
@@ -608,7 +867,26 @@ impl AppState {
 
   /// 关闭当前模态；需要答复的连接期询问按拒绝处理，避免 worker 永久阻塞。
   pub fn cancel_modal(&self) {
+    // 下拉展开时 Esc 先收下拉（nsh 弹层自己处理）；模态保持。
+    if self.settings_dropdown_open.get() {
+      return;
+    }
     match self.modal.get() {
+      // 编辑是列表之下的第二层（ADR-048）：Esc 退一层回列表，而不是关弹窗
+      Modal::Connect if self.connect_view.get() == ConnectView::Edit => {
+        self.connect_view.set(ConnectView::List);
+        return;
+      }
+      // WSL 子层（新增安装/分发版设置）同理退一层；镜像下拉展开时先收下拉
+      Modal::WslManager => {
+        if self.wsl_dropdown_open.get() {
+          return;
+        }
+        if self.wsl_view.get() != WslView::List {
+          self.wsl_view.set(WslView::List);
+          return;
+        }
+      }
       Modal::Trust(id) => {
         if let Some(entry) = self.entry_by_id(id) {
           entry.answer_trust(false);
@@ -621,6 +899,8 @@ impl AppState {
       }
       _ => {}
     }
+    // 右键菜单与模态互斥（ADR-074 §3）：模态关闭路径顺带收菜单。
+    self.sidebar_menu.set(None);
     self.modal.set(Modal::None);
   }
 
@@ -645,20 +925,71 @@ impl AppState {
   pub fn activate(&self, id: usize) {
     if self.tabs.get().iter().any(|tab| tab.id == id) {
       self.active.set(Some(id));
+      // 切到这个标签就算看过：清掉它全部格的响铃标记（GPUI 基线）。
+      if let Some(tab) = self.active_tab() {
+        tab.clear_bells();
+      }
       self.layout_rev.update(|rev| *rev += 1);
       if self.search_open.get() {
         self.run_search(SearchDirection::Forward);
       }
       self.refresh_probe();
-      self.save_workspace();
+      self.request_save_workspace();
     }
+  }
+
+  /// ⌘⇧E：切回会话段并把焦点交给会话列表（ADR-061 §1）。
+  pub fn focus_session_list(&self) {
+    self.set_sidebar(SidebarSegment::Sessions);
+    if let Some(list) = self.session_list_ref.borrow().as_ref() {
+      list.focus();
+    }
+  }
+
+  /// 把键盘焦点交给聚焦格的终端：首帧 API 未注册时多等几帧（与终端格
+  /// 自动对焦 effect 同款的重试）。
+  pub fn focus_active_terminal(&self) {
+    let Some(tab) = self.active_tab() else {
+      return;
+    };
+    let pane = tab.focused_pane();
+    let Some(term) = self.terminal_refs.borrow().get(&(tab.id, pane)).cloned() else {
+      return;
+    };
+    spawn(async move {
+      for _ in 0..5 {
+        next_frame().await;
+        if let Some(api) = term.api::<TerminalApi>() {
+          api.focus();
+          break;
+        }
+      }
+    });
+  }
+
+  pub fn register_terminal(&self, tab: usize, pane: PaneId, term: ComponentRef<Terminal>) {
+    self.terminal_refs.borrow_mut().insert((tab, pane), term);
+  }
+
+  pub fn unregister_terminal(&self, tab: usize, pane: PaneId) {
+    self.terminal_refs.borrow_mut().remove(&(tab, pane));
   }
 
   pub fn set_sidebar(&self, segment: SidebarSegment) {
     if self.sidebar.get() != segment {
       self.sidebar.set(segment);
       self.refresh_probe();
+      // 进 SFTP 段把焦点交给文件列表（ADR-061 §2 / ADR-067 §5）：键盘用户
+      // 进段即可上下选行；列表视图要等段内容挂载，句柄未注册就多等几帧。
+      if segment == SidebarSegment::Sftp {
+        self.focus_sftp_list();
+      }
     }
+  }
+
+  /// 把焦点交给 SFTP 文件列表：实际聚焦由根层 effect 处理（ADR-061 §2）。
+  pub fn focus_sftp_list(&self) {
+    self.sftp_focus_request.update(|generation| *generation += 1);
   }
 
   /// 运行段的采样只跟着「当前段 + 活动会话」走：切走即停，切回来重开。
@@ -702,7 +1033,7 @@ impl AppState {
       self.run_search(SearchDirection::Forward);
     }
     self.refresh_probe();
-    self.save_workspace();
+    self.request_save_workspace();
   }
 
   pub fn open_local(&self) {
@@ -743,39 +1074,17 @@ impl AppState {
     self.push_tab(entry);
   }
 
-  #[allow(clippy::too_many_arguments)]
-  pub fn open_ssh(
-    &self,
-    name: Option<String>,
-    host: String,
-    port: u16,
-    user: String,
-    password: Option<String>,
-    key_path: Option<String>,
-    key_passphrase: Option<String>,
-    use_agent: bool,
-    credential_id: Option<String>,
-  ) {
-    let auth = SshAuth {
-      use_agent,
-      key_path: key_path
-        .as_deref()
-        .map(zhimaterm_connections::connect::expand_home)
-        .unwrap_or_default(),
-      key_passphrase: key_passphrase.filter(|passphrase| !passphrase.is_empty()),
-      password: password.filter(|password| !password.is_empty()),
-    };
-    let target = SessionTarget::Ssh(SshTarget {
-      host: host.clone(),
-      port,
-      user: user.clone(),
-      auth,
-      forward_agent: false,
-      forwards: Vec::new(),
-      jump: None,
+  /// 用表单装配好的完整 SSH 目标开新标签：目标、认证、转发、跳板一次交出去，
+  /// 不再经过“保存的条目”中转，避免「仅连接」丢掉表单里的转发/跳板配置。
+  pub fn connect_ssh_target(&self, target: SshTarget, name: Option<String>, credential_id: Option<String>) {
+    let host = target.host.clone();
+    let port = target.port;
+    let user = target.user.clone();
+    let entry = self.start_session_with_credential(
+      SessionTarget::Ssh(target),
+      SessionKind::Ssh { host, port, user },
       credential_id,
-    });
-    let entry = self.start_session(target, SessionKind::Ssh { host, port, user });
+    );
     if let Some(name) = name.filter(|name| !name.trim().is_empty()) {
       entry.display_name.set(Some(name));
     }
@@ -807,33 +1116,9 @@ impl AppState {
       }
     });
     let credential_id = saved.remember_password.then(|| saved.id.clone());
-    let target = match target_of_saved(saved, password) {
-      Ok(target) => target,
-      // 只有密码素材的条目连接前允许空凭据：worker 会发 PasswordRequired，
-      // UI 再弹密码框（ADR-048 修订）。
-      Err(error) if error.field == Some(Field::Auth) && credential_id.is_none() => zhimaterm_session::SshTarget {
-        host: saved.host.clone(),
-        port: saved.port,
-        user: saved.user.clone(),
-        auth: zhimaterm_session::SshAuth {
-          use_agent: saved.credentials.use_agent,
-          key_path: saved
-            .credentials
-            .key_path
-            .as_deref()
-            .map(zhimaterm_connections::connect::expand_home)
-            .unwrap_or_default(),
-          key_passphrase: None,
-          password: None,
-        },
-        forward_agent: saved.forward_agent,
-        forwards: Vec::new(),
-        jump: None,
-        credential_id: None,
-      },
-      Err(error) => return Err(error.message),
-    };
-    let mut target = target;
+    // 允许主认证或跳板认证为空：空着的那一段由 worker 在连接期向 UI 要密码。
+    // 不能为了问一次密码把保存的转发规则和跳板丢掉（列表直连也走完整目标）。
+    let mut target = target_of_saved_allow_prompt(saved, password);
     target.auth.key_passphrase = key_passphrase.filter(|passphrase| !passphrase.is_empty());
     let entry = self.start_session_with_credential(
       SessionTarget::Ssh(target),
@@ -853,16 +1138,18 @@ impl AppState {
     let id = self.next_entry.get();
     self.next_entry.set(id + 1);
     let tree = PaneTree::new(1);
-    let tab = Rc::new(Tab {
-      id,
-      tree: RefCell::new(tree),
-      entries: RefCell::new(HashMap::from([(1, entry)])),
-      name: signal(None),
+    let tab = self.owner.run(|| {
+      Rc::new(Tab {
+        id,
+        tree: RefCell::new(tree),
+        entries: RefCell::new(HashMap::from([(1, entry)])),
+        name: signal(None),
+      })
     });
     self.tabs.update(|tabs| tabs.push(tab));
     self.active.set(Some(id));
     self.layout_rev.update(|rev| *rev += 1);
-    self.save_workspace();
+    self.request_save_workspace();
     self.refresh_probe();
   }
 
@@ -900,7 +1187,7 @@ impl AppState {
       self.open_local_at(inherited_cwd);
     }
     self.layout_rev.update(|rev| *rev += 1);
-    self.save_workspace();
+    self.request_save_workspace();
     self.refresh_probe();
   }
 
@@ -928,7 +1215,7 @@ impl AppState {
       self.close_tab(tab.id);
       true
     } else {
-      self.save_workspace();
+      self.request_save_workspace();
       self.refresh_probe();
       false
     }
@@ -986,7 +1273,7 @@ impl AppState {
     let entry = self.start_session(target, kind);
     tab.entries.borrow_mut().insert(new_pane, entry);
     self.layout_rev.update(|rev| *rev += 1);
-    self.save_workspace();
+    self.request_save_workspace();
     self.refresh_probe();
   }
 
@@ -1033,7 +1320,7 @@ impl AppState {
     entry.display_name.set(name);
     tab.entries.borrow_mut().insert(pane, entry);
     self.layout_rev.update(|rev| *rev += 1);
-    self.save_workspace();
+    self.request_save_workspace();
     self.refresh_probe();
     Ok(())
   }
@@ -1060,86 +1347,96 @@ impl AppState {
     credential_id: Option<String>,
     number: Option<usize>,
   ) -> Rc<SessionEntry> {
-    let settings = self.settings_snapshot();
-    let number = number.unwrap_or_else(|| {
-      let number = self.created.get() + 1;
-      self.created.set(number);
-      number
-    });
-    self.created.set(self.created.get().max(number));
-    let local = matches!(kind, SessionKind::Local { .. });
-    let scrollback = if local && settings.restore_scrollback_or_default() {
-      zhimaterm_session::file_for(number)
-    } else {
-      None
-    };
-    let agent_record = if local && settings.restore_agent_sessions_or_default() {
-      zhimaterm_session::agent::record_file(number).ok()
-    } else {
-      None
-    };
-    let source = target.description();
-    let target_template = target.clone();
-    let config = SessionConfig {
-      size: StartupSize::AwaitLayout { fallback: (80, 24) },
-      target,
-      number,
-      backend: settings.terminal_backend_or_default(),
-      history: settings.scrolling_history_or_default(),
-      scrollback,
-      agent_record,
-      cwd_integration: settings.powershell_cwd_integration_or_default(),
-    };
-    let (session, events) = zhimaterm_session::spawn(config);
-    let entry_id = self.next_entry.get();
-    self.next_entry.set(entry_id + 1);
-    let entry = Rc::new(SessionEntry {
-      id: entry_id,
-      kind,
-      target: target_template,
-      source: source.clone(),
-      session,
-      snapshot: Rc::new(RefCell::new(None)),
-      revision: signal(0),
-      title: signal(source),
-      display_name: signal(None),
-      osc_title: signal(None),
-      status: signal(SessionStatus::Starting),
-      exit_reason: signal(None),
-      cwd: signal(None),
-      trust: signal(None),
-      password: signal(None),
-      sftp: RefCell::new(None),
-      foreground: RefCell::new(None),
-      sftp_ready: signal(0),
-      sftp_progress: signal(Vec::new()),
-      sftp_tasks: signal(Vec::new()),
-      monitor: signal(None),
-      monitor_error: signal(None),
-      forward_status: signal(Vec::new()),
-      lang: signal(None),
-      probe: RefCell::new(None),
-      probe_rows: signal(Vec::new()),
-      probe_ports: signal(Vec::new()),
-      probe_ports_error: signal(None),
-      probe_error: signal(None),
-      probe_generation: Rc::new(Cell::new(0)),
-      agent_offer: signal(None),
-      search_result: signal(None),
-      history: RefCell::new(SessionHistory::new()),
-      history_rev: signal(0),
-      credential_id,
-      password_auto_tried: Cell::new(false),
-      last_size: Cell::new((0, 0, 0, 0)),
-    });
-    entry.apply_theme(Arc::new(
-      zhimaterm_base::theme::builtin(settings.theme.as_deref().unwrap_or("Default"))
-        .unwrap_or_else(zhimaterm_base::theme::default_theme)
-        .scheme,
-    ));
-    entry.apply_params(settings.option_as_alt, settings.scrolling_history_or_default());
-    self.spawn_session_events(entry.clone(), events);
-    entry
+    self.owner.run(|| {
+      let settings = self.settings_snapshot();
+      let number = number.unwrap_or_else(|| {
+        let number = self.created.get() + 1;
+        self.created.set(number);
+        number
+      });
+      self.created.set(self.created.get().max(number));
+      let local = matches!(kind, SessionKind::Local { .. });
+      let scrollback = if local && settings.restore_scrollback_or_default() {
+        zhimaterm_session::file_for(number)
+      } else {
+        None
+      };
+      let agent_record = if local && settings.restore_agent_sessions_or_default() {
+        zhimaterm_session::agent::record_file(number).ok()
+      } else {
+        None
+      };
+      let source = target.description();
+      let target_template = target.clone();
+      let config = SessionConfig {
+        size: StartupSize::AwaitLayout { fallback: (80, 24) },
+        target,
+        number,
+        backend: settings.terminal_backend_or_default(),
+        history: settings.scrolling_history_or_default(),
+        scrollback,
+        agent_record,
+        cwd_integration: settings.powershell_cwd_integration_or_default(),
+      };
+      let (session, events) = zhimaterm_session::spawn(config);
+      let entry_id = self.next_entry.get();
+      self.next_entry.set(entry_id + 1);
+      let entry = Rc::new(SessionEntry {
+        id: entry_id,
+        kind,
+        target: target_template,
+        source: source.clone(),
+        session,
+        snapshot: Rc::new(RefCell::new(None)),
+        revision: signal(0),
+        title: signal(source.clone()),
+        bell_pending: signal(false),
+        display_name: signal(None),
+        osc_title: signal(None),
+        status: signal(SessionStatus::Starting),
+        exit_reason: signal(None),
+        cwd: signal(None),
+        trust: signal(None),
+        password: signal(None),
+        sftp: RefCell::new(None),
+        foreground: RefCell::new(None),
+        sftp_ready: signal(0),
+        sftp_progress: signal(Vec::new()),
+        sftp_tasks: signal(Vec::new()),
+        monitor: signal(None),
+        monitor_error: signal(None),
+        monitor_cpu_history: RefCell::new(VecDeque::new()),
+        monitor_mem_history: RefCell::new(VecDeque::new()),
+        monitor_history_rev: signal(0),
+        forward_rules: signal(Vec::new()),
+        forward_agent_error: signal(None),
+        forward_open: signal(false),
+        forward_save: signal(false),
+        lang: signal(None),
+        probe: RefCell::new(None),
+        probe_rows: signal(Vec::new()),
+        probe_ports: signal(Vec::new()),
+        probe_ports_error: signal(None),
+        probe_error: signal(None),
+        probe_generation: Rc::new(Cell::new(0)),
+        agent_offer: signal(None),
+        search_result: signal(None),
+        history: RefCell::new(SessionHistory::new()),
+        history_rev: signal(0),
+        credential_id,
+        password_auto_tried: Cell::new(false),
+        last_size: Cell::new((0, 0, 0, 0)),
+        focus_report: Cell::new(Some(false)),
+      });
+      entry.apply_theme(Arc::new(
+        zhimaterm_base::theme::builtin(settings.theme.as_deref().unwrap_or("Default"))
+          .unwrap_or_else(zhimaterm_base::theme::default_theme)
+          .scheme,
+      ));
+      entry.apply_params(settings.option_as_alt, settings.scrolling_history_or_default());
+      self.spawn_session_events(entry.clone(), events);
+      entry
+    })
   }
 
   fn spawn_session_events(&self, entry: Rc<SessionEntry>, events: SessionEvents) {
@@ -1161,10 +1458,10 @@ impl AppState {
             ControlEvent::Title(title) => {
               entry.osc_title.set((!title.trim().is_empty()).then_some(title));
             }
-            ControlEvent::ClipboardStore(text) => drop(set_clipboard(text)),
-            ControlEvent::SelectionCopied(Some(text)) => drop(set_clipboard(text)),
+            ControlEvent::ClipboardStore(text) => drop(set_clipboard_text(text)),
+            ControlEvent::SelectionCopied(Some(text)) => drop(set_clipboard_text(text)),
             ControlEvent::SelectionCopied(None) => {}
-            ControlEvent::Bell => {}
+            ControlEvent::Bell => entry.bell_pending.set(true),
             ControlEvent::TrustRequired(request) => {
               entry.trust.set(Some(request));
               if modal.get().is_none() {
@@ -1251,7 +1548,9 @@ impl AppState {
               });
             }
             ControlEvent::MonitorReady(monitor) => {
-              Self::spawn_monitor(entry.monitor, entry.monitor_error, monitor);
+              // 重连换监控通道：曲线历史清空，不接上一段（ADR-074 §6）。
+              entry.clear_monitor_history();
+              Self::spawn_monitor(entry.clone(), monitor);
             }
             ControlEvent::ForwardReady(events) => {
               Self::spawn_forwards(entry.clone(), events);
@@ -1292,63 +1591,71 @@ impl AppState {
       SessionTarget::Ssh(ssh) => ssh.forwards.clone(),
       SessionTarget::Local { .. } => Vec::new(),
     };
-    let status = entry.forward_status;
-    spawn(async move {
-      let mut rows: Vec<(u64, String, bool, usize)> = rules
+    let views = entry.forward_rules;
+    let agent_error = entry.forward_agent_error;
+    views.set(
+      rules
         .into_iter()
-        .map(|rule| (rule.id, rule.label(), false, 0))
-        .collect();
+        .map(|rule| ForwardRuleView {
+          rule,
+          listening: None,
+          failed: None,
+          closed: false,
+          active: 0,
+        })
+        .collect(),
+    );
+    spawn(async move {
       while let Some(event) = events.recv().await {
         match event {
           zhimaterm_session::ForwardEvent::Listening { rule, port } => {
-            if let Some(row) = rows.iter_mut().find(|row| row.0 == rule) {
-              row.2 = true;
-              row.1 = format!("{}  ·  监听 {port}", row.1);
-            }
+            views.update(|rules| {
+              if let Some(view) = rules.iter_mut().find(|view| view.rule.id == rule) {
+                view.listening = Some(port);
+                view.failed = None;
+                view.closed = false;
+              }
+            });
           }
           zhimaterm_session::ForwardEvent::ListenFailed { rule, reason } => {
-            if let Some(row) = rows.iter_mut().find(|row| row.0 == rule) {
-              row.2 = false;
-              row.1 = format!("{}  ·  失败：{reason}", row.1);
-            }
+            views.update(|rules| {
+              if let Some(view) = rules.iter_mut().find(|view| view.rule.id == rule) {
+                view.listening = None;
+                view.failed = Some(reason);
+              }
+            });
           }
           zhimaterm_session::ForwardEvent::Closed { rule } => {
-            if let Some(row) = rows.iter_mut().find(|row| row.0 == rule) {
-              row.2 = false;
-              row.1 = format!("{}  ·  已关闭", row.1);
-            }
+            views.update(|rules| {
+              if let Some(view) = rules.iter_mut().find(|view| view.rule.id == rule) {
+                view.listening = None;
+                view.closed = true;
+              }
+            });
           }
           zhimaterm_session::ForwardEvent::ConnCount { rule, active } => {
-            if let Some(row) = rows.iter_mut().find(|row| row.0 == rule) {
-              row.3 = active;
-            }
+            views.update(|rules| {
+              if let Some(view) = rules.iter_mut().find(|view| view.rule.id == rule) {
+                view.active = active;
+              }
+            });
           }
           zhimaterm_session::ForwardEvent::AgentForwardFailed { reason } => {
-            rows.push((u64::MAX, format!("agent 转发失败：{reason}"), false, 0));
+            agent_error.set(Some(reason));
           }
         }
-        status.set(
-          rows
-            .iter()
-            .map(|(_, label, listening, active)| {
-              let state = if *listening { "监听中" } else { "未监听" };
-              if *active > 0 {
-                format!("{label} · {state} · {active} 个连接")
-              } else {
-                format!("{label} · {state}")
-              }
-            })
-            .collect(),
-        );
       }
     });
   }
 
-  fn spawn_monitor(sample: Signal<Option<MonitorSample>>, error: Signal<Option<String>>, events: MonitorEvents) {
+  fn spawn_monitor(entry: Rc<SessionEntry>, events: MonitorEvents) {
+    let sample = entry.monitor;
+    let error = entry.monitor_error;
     spawn(async move {
       while let Some(event) = events.recv().await {
         match event {
           zhimaterm_session::MonitorEvent::Sample(value) => {
+            entry.record_monitor_sample(&value);
             sample.set(Some(value));
             error.set(None);
           }
@@ -1368,7 +1675,10 @@ impl AppState {
     let next = edited.to_settings(&self.settings_snapshot());
     self.font_size.set(edited.font_size);
     self.font_family.set(Some(edited.font_family.clone()));
+    self.ui_font_family.set(edited.ui_font_family.clone());
     self.line_height.set(font::line_height(edited.font_size));
+    zhimaterm_ui::scale::set_ui_font_size(edited.ui_font_size);
+    self.option_as_alt.set(edited.option_as_alt);
     crate::ui_theme::apply_with(
       next
         .theme
@@ -1419,11 +1729,92 @@ impl AppState {
     }
   }
 
+  /// 运行中新增转发规则：id 按当前规则表递增，先下发 worker 再进 UI 表。
+  pub fn add_forward(&self, entry_id: usize, flow: ForwardFlow) -> Result<(), String> {
+    let Some(entry) = self.entry_by_id(entry_id) else {
+      return Err("会话已关闭".to_owned());
+    };
+    let id = entry
+      .forward_rules
+      .get_untracked()
+      .iter()
+      .map(|view| view.rule.id)
+      .max()
+      .unwrap_or(0)
+      + 1;
+    let rule = ForwardRule { id, flow };
+    entry
+      .session
+      .add_forward(rule.clone())
+      .map_err(|error| error.to_string())?;
+    entry.forward_rules.update(|rules| {
+      rules.push(ForwardRuleView {
+        rule,
+        listening: None,
+        failed: None,
+        closed: false,
+        active: 0,
+      })
+    });
+    Ok(())
+  }
+
+  /// 运行中删除转发规则：worker 与 UI 表同时移除。
+  pub fn remove_forward(&self, entry_id: usize, rule_id: ForwardId) -> Result<(), String> {
+    let Some(entry) = self.entry_by_id(entry_id) else {
+      return Err("会话已关闭".to_owned());
+    };
+    entry
+      .session
+      .remove_forward(rule_id)
+      .map_err(|error| error.to_string())?;
+    entry
+      .forward_rules
+      .update(|rules| rules.retain(|view| view.rule.id != rule_id));
+    Ok(())
+  }
+
+  /// 把当前运行中的规则回写到同身份的保存连接（ADR-038）。
+  pub fn persist_forwards(&self, entry_id: usize) -> Result<(), String> {
+    let Some(entry) = self.entry_by_id(entry_id) else {
+      return Err("会话已关闭".to_owned());
+    };
+    let SessionTarget::Ssh(target) = &entry.target else {
+      return Err("本地会话没有可保存的转发规则".to_owned());
+    };
+    let forwards = entry
+      .forward_rules
+      .get_untracked()
+      .iter()
+      .map(|view| zhimaterm_connections::forward_rules::saved_forward(&view.rule.flow))
+      .collect();
+    self
+      .connections
+      .borrow_mut()
+      .replace_forwards(&target.host, target.port, &target.user, forwards)?;
+    self.saved_rev.update(|rev| *rev += 1);
+    Ok(())
+  }
+
+  /// 打开 SSH 连接弹窗：恒落在已保存连接的列表（ADR-048）。
+  pub fn open_connect(&self) {
+    self.connect_view.set(ConnectView::List);
+    self.modal.set(Modal::Connect);
+  }
+
+  /// 打开 WSL 管理弹窗：恒落在分发版列表（ADR-056）。
+  pub fn open_wsl_manager(&self) {
+    self.wsl_view.set(WslView::List);
+    self.wsl_dropdown_open.set(false);
+    self.modal.set(Modal::WslManager);
+  }
+
   /// 打开设置前重新读盘：外部修好损坏文件后不必重启即可解冻。
   pub fn open_settings(&self) {
     let (store, error) = settings::Store::load();
     *self.settings.borrow_mut() = store;
     self.settings_error.set(error);
+    self.settings_dropdown_open.set(false);
     self.modal.set(Modal::Settings);
   }
 
@@ -1460,49 +1851,18 @@ impl AppState {
     self.connections.borrow().error().map(str::to_owned)
   }
 
-  /// 保存一条连接；`editing` 是正在编辑的条目 id（新建为 None）。
-  /// 口令写入钥匙串，明文不进配置文件。
-  #[allow(clippy::too_many_arguments)]
-  pub fn save_connection(
-    &self,
-    editing: Option<String>,
-    name: Option<String>,
-    host: &str,
-    port: &str,
-    user: &str,
-    password: &str,
-    key_path: &str,
-    use_agent: bool,
-  ) -> Result<String, String> {
-    let (host, port, user) = parse_target(host, port, user).map_err(|(_, message)| message)?;
-    let password = (!password.is_empty()).then(|| password.to_owned());
-    let previous = editing.as_ref().and_then(|id| {
-      self
-        .connections
-        .borrow()
-        .items()
-        .iter()
-        .find(|item| &item.id == id)
-        .cloned()
-    });
-    let id = editing
-      .clone()
-      .unwrap_or_else(zhimaterm_connections::connections::new_id);
-    let connection = SavedConnection {
-      id: id.clone(),
-      name: name.filter(|name| !name.trim().is_empty()),
-      host,
-      port,
-      user,
-      credentials: SavedCredentials {
-        use_agent,
-        key_path: (!key_path.trim().is_empty()).then(|| key_path.trim().to_owned()),
-      },
-      forward_agent: previous.as_ref().is_some_and(|item| item.forward_agent),
-      forwards: previous.as_ref().map(|item| item.forwards.clone()).unwrap_or_default(),
-      remember_password: password.is_some() || previous.as_ref().is_some_and(|item| item.remember_password),
-      jump: previous.and_then(|item| item.jump),
-    };
+  /// 保存一条完整连接（名称/目标/认证引用/转发 agent/转发规则/跳板）。
+  /// 口令写入钥匙串，明文不进配置文件；空口令沿用旧条目的 remember 标记。
+  pub fn save_connection_entry(&self, mut connection: SavedConnection, password: Option<String>) -> Result<(), String> {
+    let previous_remember = self
+      .connections
+      .borrow()
+      .items()
+      .iter()
+      .find(|item| item.id == connection.id)
+      .is_some_and(|item| item.remember_password);
+    connection.remember_password = password.is_some() || previous_remember;
+    let id = connection.id.clone();
     self
       .connections
       .borrow_mut()
@@ -1519,7 +1879,7 @@ impl AppState {
         zhimaterm_connections::connections::StoreWriteError::Rejected(error) => error.message,
       })?;
     self.saved_rev.update(|rev| *rev += 1);
-    Ok(id)
+    Ok(())
   }
 
   pub fn remove_saved(&self, id: &str) -> Result<(), String> {
@@ -1575,6 +1935,12 @@ impl AppState {
     }
   }
 
+  /// 同帧合并写盘（ADR-074 §8）：请求只递增代数，落盘由根层的 effect 在
+  /// 本次提交统一执行一次。退出时的直接保存仍走 [`Self::save_workspace`]。
+  pub fn request_save_workspace(&self) {
+    self.save_request.update(|generation| *generation += 1);
+  }
+
   fn restore_workspace(&self) {
     let (workspace, error) = Workspace::load();
     if let Some(error) = error {
@@ -1608,12 +1974,12 @@ impl AppState {
     // 先只建布局并验证：无效/超限的工作区不能先 spawn 会话再丢掉，
     // 否则会留下幽灵会话与已占用的回滚编号。
     let mut probe_pane = 0u64;
-    let spec = restore_spec(&saved.root, &mut probe_pane, &mut |_, _, _| {});
+    let spec = restore_spec(&saved.root, &mut probe_pane, &mut |_, _, _, _| {});
     let tree = PaneTree::from_spec(&spec)?;
 
     let mut pane = 0u64;
     let mut entries = HashMap::new();
-    let spec = restore_spec(&saved.root, &mut pane, &mut |pane_id, number, cwd| {
+    let spec = restore_spec(&saved.root, &mut pane, &mut |pane_id, number, cwd, distro| {
       let number = if number == 0 {
         let next = self.created.get() + 1;
         self.created.set(next);
@@ -1621,6 +1987,27 @@ impl AppState {
       } else {
         number.max(1)
       };
+      #[cfg(windows)]
+      if let Some(distro) = distro {
+        let target = SessionTarget::Local {
+          shell: LocalShell::Wsl {
+            distro: distro.to_owned(),
+          },
+        };
+        let entry = self.start_session_numbered(
+          target,
+          SessionKind::Wsl {
+            distro: distro.to_owned(),
+            number,
+          },
+          None,
+          Some(number),
+        );
+        entries.insert(pane_id, entry);
+        return;
+      }
+      #[cfg(not(windows))]
+      let _ = distro;
       let target = SessionTarget::Local {
         shell: settings
           .local_shell_or_default()
@@ -1646,6 +2033,37 @@ impl AppState {
     }))
   }
 
+  /// 用户自定义会话名：trim 后空串等于恢复自动标题（OSC/来源名）。
+  pub fn rename_tab(&self, tab_id: usize, text: &str) {
+    let Some(tab) = self.tabs.get().into_iter().find(|tab| tab.id == tab_id) else {
+      return;
+    };
+    let next = normalized_tab_name(text);
+    if tab.name.get_untracked() == next {
+      return;
+    }
+    tab.name.set(next);
+    self.request_save_workspace();
+  }
+
+  /// 拖拽排序：按 tab id 换位，活动标签按 id 保持，不受过滤列表下标影响。
+  pub fn move_tab(&self, tab_id: usize, target_id: usize) {
+    if tab_id == target_id {
+      return;
+    }
+    let mut tabs = self.tabs.get();
+    let Some(from) = tabs.iter().position(|tab| tab.id == tab_id) else {
+      return;
+    };
+    let Some(to) = tabs.iter().position(|tab| tab.id == target_id) else {
+      return;
+    };
+    let tab = tabs.remove(from);
+    tabs.insert(to, tab);
+    self.tabs.set(tabs);
+    self.layout_rev.update(|rev| *rev += 1);
+  }
+
   pub fn set_toast(&self, message: impl Into<String>) {
     let generation = self.toast_generation.get() + 1;
     self.toast_generation.set(generation);
@@ -1657,6 +2075,18 @@ impl AppState {
       }
     });
   }
+}
+
+/// 远端文件/目录名：不为空、不是 `.`/`..`、不含路径分隔符。
+pub fn valid_remote_name(text: &str) -> Option<&str> {
+  let name = text.trim();
+  (!name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\'])).then_some(name)
+}
+
+/// 会话名归一化：空串/纯空白 = 恢复自动标题。
+fn normalized_tab_name(text: &str) -> Option<String> {
+  let trimmed = text.trim();
+  (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 
 fn set_timed_toast(toast: Signal<Option<String>>, message: String) {
@@ -1744,18 +2174,19 @@ fn saved_node(spec: &crate::workspace::LayoutSpec, entries: &HashMap<PaneId, Rc<
 fn restore_spec(
   node: &SavedNode,
   next_pane: &mut PaneId,
-  make_local: &mut impl FnMut(PaneId, usize, Option<PathBuf>),
+  make_local: &mut impl FnMut(PaneId, usize, Option<PathBuf>, Option<&str>),
 ) -> crate::workspace::LayoutSpec {
   match node {
     SavedNode::Local { number, cwd } => {
       *next_pane += 1;
-      make_local(*next_pane, *number, cwd.as_deref().map(PathBuf::from));
+      make_local(*next_pane, *number, cwd.as_deref().map(PathBuf::from), None);
       crate::workspace::LayoutSpec::Leaf(*next_pane)
     }
-    SavedNode::Wsl { number, .. } => {
-      // 非 Windows 上 WSL 不存在：按默认本地 Shell 恢复（ADR-021/072）。
+    SavedNode::Wsl { distro, number } => {
+      // Windows 上按原分发版恢复；其他平台没有 WSL，回落默认本地 Shell
+      //（ADR-021/072）。
       *next_pane += 1;
-      make_local(*next_pane, *number, None);
+      make_local(*next_pane, *number, None, Some(distro));
       crate::workspace::LayoutSpec::Leaf(*next_pane)
     }
     SavedNode::Split {
@@ -1769,5 +2200,174 @@ fn restore_spec(
       first: Box::new(restore_spec(first, next_pane, make_local)),
       second: Box::new(restore_spec(second, next_pane, make_local)),
     },
+  }
+}
+
+/// 侧栏标题里的工作目录（ADR-053/074）：home 前缀按组件边界缩写为 `~`
+/// （home 本身就是 `~`，其余段用平台分隔符接上——Unix `~/x`、Windows
+/// `~\x`，避免混排）；非 home 路径原样（Windows 自然带 `C:\` 盘符）；
+/// home 拿不到（`HOME`/`USERPROFILE` 都未设）时同样原样。设置模态
+/// Agent hooks 页的配置文件路径用同一显示，全应用只有这一种「把 home
+/// 缩写成 `~`」的写法。
+pub(crate) fn sidebar_cwd(cwd: &std::path::Path, home: Option<&std::path::Path>) -> String {
+  match home.and_then(|home| home_abbrev(cwd, home)) {
+    Some(abbrev) => abbrev,
+    None => cwd.display().to_string(),
+  }
+}
+
+/// cwd 在 home 子树内的 `~` 缩写；None = 不在（调用方原样显示）。
+/// 逐组件比较保证边界（`/Users/tester2` 不是 `/Users/tester` 的子目录）。
+fn home_abbrev(cwd: &std::path::Path, home: &std::path::Path) -> Option<String> {
+  let mut rest = cwd.iter();
+  for part in home.iter() {
+    match rest.next() {
+      Some(cwd_part) if path_parts_equal(cwd_part, part) => {}
+      _ => return None,
+    }
+  }
+  let mut abbreviated = String::from("~");
+  for part in rest {
+    abbreviated.push(std::path::MAIN_SEPARATOR);
+    abbreviated.push_str(&part.to_string_lossy());
+  }
+  Some(abbreviated)
+}
+
+/// 路径组件相等：Windows 路径大小写不敏感（`C:\Users` 与 `c:\users` 是同一
+/// 目录，cmd 的 cd 保留手打大小写而 PEB 如实上报），逐组件小写比较；其余
+/// 平台路径大小写敏感，按字节比较。
+fn path_parts_equal(a: &std::ffi::OsStr, b: &std::ffi::OsStr) -> bool {
+  #[cfg(windows)]
+  {
+    a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+  }
+  #[cfg(not(windows))]
+  {
+    a == b
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::{normalized_tab_name, push_capped, restore_spec};
+  use crate::workspace::{LayoutSpec, SavedNode};
+  use std::collections::VecDeque;
+
+  #[test]
+  fn monitor_history_keeps_the_latest_30_slots() {
+    const SLOTS: usize = 30;
+    let mut queue = VecDeque::new();
+    for sample in 0..(SLOTS + 10) {
+      push_capped(&mut queue, sample as f32, SLOTS);
+    }
+    assert_eq!(queue.len(), SLOTS, "容量恒为 30 槽");
+    assert_eq!(queue.front(), Some(&10.0), "最早的样本被挤出");
+    assert_eq!(queue.back(), Some(&39.0), "最新样本在队尾");
+  }
+
+  #[test]
+  fn tab_names_trim_and_empty_restores_the_automatic_title() {
+    assert_eq!(normalized_tab_name("  build  "), Some("build".to_owned()));
+    assert_eq!(normalized_tab_name("   "), None);
+    assert_eq!(normalized_tab_name(""), None);
+  }
+
+  #[test]
+  fn pending_transfer_message_names_the_operation_and_overwrite() {
+    let upload = super::PendingTransfer {
+      upload: true,
+      local: std::path::PathBuf::from("/tmp/a.txt"),
+      remote: std::path::PathBuf::from("/home/a.txt"),
+      tree: false,
+      overwrite: true,
+    };
+    let message = upload.message();
+    assert!(message.contains("上传文件"));
+    assert!(message.contains("→"));
+    assert!(message.contains("覆盖"));
+
+    let download = super::PendingTransfer {
+      upload: false,
+      local: std::path::PathBuf::from("/tmp/src"),
+      remote: std::path::PathBuf::from("/home/src"),
+      tree: true,
+      overwrite: false,
+    };
+    assert!(download.message().contains("下载文件夹"));
+  }
+
+  #[test]
+  fn remote_names_reject_path_separators_and_dot_entries() {
+    assert_eq!(super::valid_remote_name(" src "), Some("src"));
+    assert_eq!(super::valid_remote_name(""), None);
+    assert_eq!(super::valid_remote_name("."), None);
+    assert_eq!(super::valid_remote_name(".."), None);
+    assert_eq!(super::valid_remote_name("a/b"), None);
+    assert_eq!(super::valid_remote_name("a\\b"), None);
+  }
+
+  /// 工作区恢复必须把 WSL 分发版带到回调，Windows 才能按原发行版重建；
+  /// 非 Windows 的回落由回调一侧决定（本测试只守住信息没有在这里丢掉）。
+  #[test]
+  fn restore_spec_keeps_the_wsl_distro() {
+    let node = SavedNode::Wsl {
+      distro: "Ubuntu-24.04".to_owned(),
+      number: 7,
+    };
+    let mut pane = 0;
+    let mut seen = Vec::new();
+    let spec = restore_spec(&node, &mut pane, &mut |pane, number, cwd, distro| {
+      seen.push((pane, number, cwd, distro.map(str::to_owned)));
+    });
+    assert_eq!(spec, LayoutSpec::Leaf(1));
+    assert_eq!(seen, vec![(1, 7, None, Some("Ubuntu-24.04".to_owned()))]);
+  }
+
+  mod sidebar_cwd_tests {
+    use super::super::sidebar_cwd;
+    use std::path::Path;
+
+    /// home 前缀按组件边界缩写（ADR-053/074）：home 本身是 `~`，home 下
+    /// 的路径用平台分隔符接在 `~` 后；前缀只差字符串不差组件的不算 home
+    /// 子目录。Windows 另有大小写不敏感比较（PEB 如实上报 cmd 手打的大小写）。
+    #[test]
+    fn home_prefix_is_abbreviated_on_component_boundaries() {
+      // 路径形态与期望值随平台：分隔符来自 MAIN_SEPARATOR，不硬编码
+      let (home, sub, foreign, other) = if cfg!(windows) {
+        (
+          Path::new(r"C:\Users\tester"),
+          Path::new(r"C:\Users\tester\owner\zhimaterm"),
+          Path::new(r"C:\Users\tester2"),
+          Path::new(r"C:\tmp"),
+        )
+      } else {
+        (
+          Path::new("/Users/tester"),
+          Path::new("/Users/tester/owner/zhimaterm"),
+          Path::new("/Users/tester2"),
+          Path::new("/tmp"),
+        )
+      };
+      let sep = std::path::MAIN_SEPARATOR;
+      assert_eq!(sidebar_cwd(home, Some(home)), "~");
+      assert_eq!(sidebar_cwd(sub, Some(home)), format!("~{sep}owner{sep}zhimaterm"));
+      // foreign 与 home 只是字符串前缀相同，不是子目录，原样显示
+      assert_eq!(sidebar_cwd(foreign, Some(home)), foreign.display().to_string());
+      // 非 home 路径原样（Windows 上即带盘符的 C:\Work 形态）
+      assert_eq!(sidebar_cwd(other, Some(home)), other.display().to_string());
+      // Windows：home 前缀逐组件小写比较，手打大小写也能缩写成 `~`
+      #[cfg(windows)]
+      assert_eq!(
+        sidebar_cwd(Path::new(r"C:\USERS\TESTER\owner"), Some(home)),
+        format!("~{sep}owner")
+      );
+    }
+
+    /// home 拿不到（`HOME`/`USERPROFILE` 都未设）时路径原样显示，不猜测。
+    #[test]
+    fn paths_show_verbatim_when_home_is_unknown() {
+      assert_eq!(sidebar_cwd(Path::new("/Users/tester/proj"), None), "/Users/tester/proj");
+    }
   }
 }

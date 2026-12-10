@@ -106,11 +106,12 @@ OpenSSL 采用 Apache-2.0，与本项目的 MIT 许可兼容。
 
 | 组件 | 许可证 | 归属 |
 |---|---|---|
-| gpui（经 `gpui-pre` / `gpui-pre-platform` 0.3.10 发布） | Apache-2.0 | Copyright 2022 - 2025 Zed Industries, Inc. |
+| nsh（`nsh-core` / `nsh-base` / `nsh-engine` / `nsh-dev` / `nsh-macros` / `nsh-testing` / `nsh-platform-*` 0.9.0） | Apache-2.0 | Copyright 2025 Longbridge |
 
-`gpui-pre` 是 [Zed](https://github.com/zed-industries/zed) 的 gpui 快照（上游 commit
-`08cbb88`），以独立 crate 形式发布于 crates.io，许可与上游同为 Apache-2.0
-（上游许可文件：`crates/gpui/LICENSE-APACHE`）。
+nsh（[Native Shell](https://github.com/longbridge/nsh)）是纯 Rust 的原生渲染
+UI 框架，以 crate 形式发布于 crates.io，Apache-2.0 许可；本仓经
+`nsh-core`/`nsh-base` 与按平台选择的 `nsh-platform-{macos,linux,windows}`
+使用（ADR-072）。
 
 ### 2.3 直接依赖的 crate
 
@@ -125,11 +126,11 @@ OpenSSL 采用 Apache-2.0，与本项目的 MIT 许可兼容。
 | keyring | 3 | MIT OR Apache-2.0 | OS 安全凭据存储 |
 | libc | 0.2 | MIT OR Apache-2.0 | Unix 系统调用绑定 |
 | libssh2-sys | =0.3.3 | MIT OR Apache-2.0 | libssh2 的 FFI 绑定 |
-| gpui-pre | =0.3.10 | Apache-2.0 | 桌面 UI 框架 |
-| gpui-pre-platform | =0.3.10 | Apache-2.0 | UI 框架的平台后端 |
+| nsh-core | =0.9.0 | Apache-2.0 | UI 框架原语：信号、组件与元素 |
+| nsh-base | =0.9.0 | Apache-2.0 | 无样式基础组件（Select、HoverCard、Terminal） |
 | regex | 1 | MIT OR Apache-2.0 | 终端内搜索的正则模式 |
 | smol | 2 | Apache-2.0 OR MIT | UI 侧异步设施 |
-| serde | =1.0.229 | MIT OR Apache-2.0 | 配置与存档序列化 |
+| serde | =1.0.230 | MIT OR Apache-2.0 | 配置与存档序列化 |
 | serde_json | =1.0.151 | MIT OR Apache-2.0 | JSON |
 | ssh2 | =0.9.6 | MIT OR Apache-2.0 | libssh2 的安全封装 |
 | termwiz | 0.23 | MIT OR Apache-2.0 | termwiz 后端的 VT 流式解析器 |

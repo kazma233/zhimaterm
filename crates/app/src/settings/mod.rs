@@ -527,6 +527,73 @@ fn split_ligature_tag(ligatures: bool, manual: Vec<(String, u32)>) -> (bool, Vec
   (ligatures, rest)
 }
 
+/// 下拉三态：未配置走系统默认；命中候选；其余值落「自定义」。
+///
+/// 与 GPUI 基线同一映射（Shell/编辑器）：候选集合来自运行时探测，配置值
+/// 不在结果里时（手改文件、跨机器搬运、档位编辑器被卸载）回填到自定义，
+/// 由应用出口按原规则校验，不静默丢弃用户的值。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RegistryChoice {
+  #[default]
+  Default,
+  Candidate(usize),
+  Custom,
+}
+
+impl RegistryChoice {
+  /// 下拉里的下标：0 = 系统默认，1..=n = 候选，n+1 = 自定义。
+  pub fn index(self, candidate_count: usize) -> usize {
+    match self {
+      Self::Default => 0,
+      Self::Candidate(index) => index + 1,
+      Self::Custom => candidate_count + 1,
+    }
+  }
+
+  /// 从下拉下标还原三态；越界按自定义处理，避免坏信号值静默变成默认。
+  pub fn from_index(index: usize, candidate_count: usize) -> Self {
+    match index {
+      0 => Self::Default,
+      index if index <= candidate_count => Self::Candidate(index - 1),
+      _ => Self::Custom,
+    }
+  }
+}
+
+/// 配置值落到下拉三态与自定义输入框的初始文本（Shell/编辑器共用）。
+pub fn resolve_registry_choice(candidates: &[String], configured: Option<&str>) -> (RegistryChoice, String) {
+  match configured {
+    None => (RegistryChoice::Default, String::new()),
+    Some(value) => match candidates.iter().position(|candidate| candidate == value) {
+      Some(index) => (RegistryChoice::Candidate(index), String::new()),
+      None => (RegistryChoice::Custom, value.to_owned()),
+    },
+  }
+}
+
+/// 终端字体下拉下标：未配置或已卸载时回落第一个候选。
+pub fn terminal_font_index(candidates: &[String], configured: Option<&str>) -> usize {
+  configured
+    .and_then(|family| {
+      candidates
+        .iter()
+        .position(|candidate| candidate.eq_ignore_ascii_case(family))
+    })
+    .unwrap_or(0)
+}
+
+/// 界面字体下拉下标：0 = 系统默认，候选从 1 开始。
+pub fn ui_font_index(candidates: &[String], configured: Option<&str>) -> usize {
+  configured
+    .and_then(|family| {
+      candidates
+        .iter()
+        .position(|candidate| candidate.eq_ignore_ascii_case(family))
+    })
+    .map(|index| index + 1)
+    .unwrap_or(0)
+}
+
 /// 连字开关与手输特性的合流（唯一合流点，ADR-059）：开关两个状态都**显式**
 /// 写 `calt`（开 = 1、关 = 0），不留「不写、交给字体默认」的中间态——
 /// 实测（2026-11-17，Fira Code/macOS/CoreText）不写 `calt` 时整形不应用
@@ -663,6 +730,44 @@ mod tests {
       },
       "15 个编辑字段全部落盘，theme 从现有设置抄回；特性串裁剪存储"
     );
+  }
+
+  #[test]
+  fn registry_choice_maps_default_candidate_and_custom() {
+    use super::RegistryChoice as C;
+
+    let candidates = ["/bin/sh".to_owned(), "/bin/zsh".to_owned()];
+    assert_eq!(
+      super::resolve_registry_choice(&candidates, None),
+      (C::Default, String::new())
+    );
+    assert_eq!(
+      super::resolve_registry_choice(&candidates, Some("/bin/zsh")),
+      (C::Candidate(1), String::new())
+    );
+    assert_eq!(
+      super::resolve_registry_choice(&candidates, Some("/opt/fish")),
+      (C::Custom, "/opt/fish".to_owned()),
+      "保存的路径不在系统候选里要回填自定义，不能丢"
+    );
+    assert_eq!(C::Default.index(2), 0);
+    assert_eq!(C::Candidate(1).index(2), 2);
+    assert_eq!(C::Custom.index(2), 3);
+    assert_eq!(C::from_index(0, 2), C::Default);
+    assert_eq!(C::from_index(2, 2), C::Candidate(1));
+    assert_eq!(C::from_index(3, 2), C::Custom);
+    assert_eq!(C::from_index(9, 2), C::Custom, "越界下标不能静默变成默认");
+  }
+
+  #[test]
+  fn terminal_and_ui_font_indices_fall_back_to_the_first_candidate() {
+    let candidates = ["Menlo".to_owned(), "JetBrains Mono".to_owned()];
+    assert_eq!(super::terminal_font_index(&candidates, None), 0);
+    assert_eq!(super::terminal_font_index(&candidates, Some("Missing Mono")), 0);
+    assert_eq!(super::terminal_font_index(&candidates, Some("jetbrains mono")), 1);
+    assert_eq!(super::ui_font_index(&candidates, None), 0, "0 = 系统默认");
+    assert_eq!(super::ui_font_index(&candidates, Some("Missing")), 0);
+    assert_eq!(super::ui_font_index(&candidates, Some("Menlo")), 1);
   }
 
   /// 界面字体选「系统默认」时落盘为 None，不继承旧值。

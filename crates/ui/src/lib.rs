@@ -7,6 +7,8 @@
 //!
 //! 依赖方向 `app -> ui -> nsh + base`，反向引用由 Cargo 依赖图拒绝。
 
+pub mod fonts;
+pub mod scale;
 pub mod theme;
 pub mod widgets;
 

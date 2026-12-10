@@ -7,4 +7,5 @@
 
 pub mod connect;
 pub mod connections;
+pub mod forward_rules;
 pub mod keychain;

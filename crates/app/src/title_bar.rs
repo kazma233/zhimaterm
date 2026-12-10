@@ -8,8 +8,10 @@ use std::rc::Rc;
 
 use nsh_core::{element::desktop::title_bar, prelude::*};
 
+use crate::icons;
 use crate::state::{AppState, Modal};
-use zhimaterm_ui::widgets::{color, header_icon_button};
+use zhimaterm_ui::scale::ui_text;
+use zhimaterm_ui::widgets::{color, header_icon_svg};
 
 pub const TITLE_BAR_HEIGHT: f32 = 34.0;
 
@@ -54,7 +56,7 @@ pub fn AppTitleBar() -> impl IntoElement {
         .child(
           text(title)
             .number_of_lines(1)
-            .text_size(px(12.0))
+            .text_size(ui_text(12.0))
             .text_color(move || color(zhimaterm_ui::theme::tokens().fg_secondary)),
         ),
     )
@@ -97,14 +99,14 @@ pub fn AppTitleBar() -> impl IntoElement {
     .child(
       view()
         .window_drag(false)
-        .child(header_icon_button("⌘", "快捷键", move || {
+        .child(header_icon_svg(icons::SHORTCUTS, "快捷键", move || {
           shortcuts.modal.set(Modal::Shortcuts);
         })),
     )
     .child(
       view()
         .window_drag(false)
-        .child(header_icon_button("⚙", "设置", move || {
+        .child(header_icon_svg(icons::SETTINGS, "设置", move || {
           settings_state.open_settings();
         })),
     )

@@ -5,18 +5,19 @@
 
 use std::rc::Rc;
 
+use crate::icons;
+use crate::state::AppState;
+use crate::terminal::terminal_pane;
+use crate::title_bar::app_title_bar;
+use crate::workspace::{LayoutSpec, SplitAxis};
 use nsh_base::{h_resizable, resizable_panel, v_resizable};
 use nsh_core::{
   desktop::{TitleBarOptions, TitleBarStyle, WindowAttributes},
   element::desktop::current_window,
   prelude::*,
 };
-use zhimaterm_ui::widgets::{color, icon_button, text_input};
-
-use crate::state::AppState;
-use crate::terminal::terminal_pane;
-use crate::title_bar::app_title_bar;
-use crate::workspace::{LayoutSpec, SplitAxis};
+use zhimaterm_ui::scale::ui_text;
+use zhimaterm_ui::widgets::{color, floating_card, icon_svg, text_input};
 
 #[component]
 pub fn Shell() -> impl IntoElement {
@@ -62,7 +63,7 @@ pub fn Shell() -> impl IntoElement {
         let _ = entry.cwd.get();
       }
     }
-    cwd_state.save_workspace();
+    cwd_state.request_save_workspace();
   });
   // 本地/WSL shell 正常退出即收起对应格；SSH 断线保留标签交给重连提示。
   let reap_state = state.clone();
@@ -105,7 +106,9 @@ pub fn Shell() -> impl IntoElement {
         .child(resizable_panel().child(main_area(&state))),
     )
     .child(crate::modals::modal_layer())
-    .child(toast(&state))
+    // toast 的消息信号必须在自己的 region 里读：Shell 组件体只跑一次，
+    // 直接调用会让 set 之后的消息永远画不出来。
+    .child(dynamic(move || toast(&state)))
 }
 
 fn main_area(state: &Rc<AppState>) -> impl IntoElement {
@@ -124,7 +127,7 @@ fn main_area(state: &Rc<AppState>) -> impl IntoElement {
           .justify_center()
           .child(
             text("没有活动会话")
-              .text_size(px(12.0))
+              .text_size(ui_text(12.0))
               .text_color(move || color(zhimaterm_ui::theme::tokens().fg_muted)),
           )
           .into_element();
@@ -160,7 +163,7 @@ pub fn search_overlay(
   let prev_state = state.clone();
   let next_state = state.clone();
   let input = *input;
-  view()
+  floating_card()
     .absolute()
     .top(px(8.0))
     .right(px(8.0))
@@ -170,10 +173,6 @@ pub fn search_overlay(
     .gap_2()
     .flex_row()
     .items_center()
-    .rounded(px(8.0))
-    .border_1()
-    .border_color(move || color(zhimaterm_ui::theme::tokens().border_default))
-    .bg(move || color(zhimaterm_ui::theme::tokens().bg_panel))
     .child(
       text_input("搜索终端输出")
         .element_ref(&input)
@@ -202,7 +201,7 @@ pub fn search_overlay(
         },
         None => String::new(),
       })
-      .text_size(px(10.0))
+      .text_size(ui_text(10.0))
       .text_color(move || {
         if outcome.get().is_some_and(|result| result.is_invalid()) {
           color(zhimaterm_ui::theme::tokens().danger_text)
@@ -211,13 +210,21 @@ pub fn search_overlay(
         }
       }),
     )
-    .child(
+    .child({
+      // 正则切换是开关：选中用 warn 底、文字 readable_on 保对比；悬停反馈
+      // 只在未选中态给（选中态已有底色信号）。
+      let regex_hover = regex;
       view()
         .h(px(24.0))
         .px_2()
         .items_center()
         .justify_center()
         .rounded(px(4.0))
+        .role(nsh_core::AccessibilityRole::Button)
+        .accessibility_state(move || nsh_core::AccessibilityState {
+          selected: regex.get(),
+          ..nsh_core::AccessibilityState::default()
+        })
         .bg(move || {
           if regex.get() {
             color(zhimaterm_ui::theme::tokens().bg_warn)
@@ -225,19 +232,29 @@ pub fn search_overlay(
             color(zhimaterm_ui::theme::tokens().bg_row)
           }
         })
+        .hover(move |s| {
+          if regex_hover.get() {
+            s
+          } else {
+            s.bg(move || color(zhimaterm_ui::theme::tokens().bg_hover))
+          }
+        })
+        .active(|s| s.opacity(0.8))
         .on_press(move || {
           regex_state.search_regex.update(|value| *value = !*value);
           regex_state.run_search(zhimaterm_terminal::SearchDirection::Forward);
         })
-        .child(text(".*").text_size(px(10.0)).text_color(move || {
+        .child(text(".*").text_size(ui_text(10.0)).text_color(move || {
           if regex.get() {
-            color(zhimaterm_ui::theme::tokens().warn_strong)
+            color(zhimaterm_base::theme::readable_on(
+              zhimaterm_ui::theme::tokens().bg_warn,
+            ))
           } else {
             color(zhimaterm_ui::theme::tokens().fg)
           }
-        })),
-    )
-    .child(icon_button("↑", "上一个匹配", move || {
+        }))
+    })
+    .child(icon_svg(icons::CHEVRON_UP, "上一个匹配", move || {
       if outcome
         .get()
         .and_then(|result| result.total())
@@ -246,7 +263,7 @@ pub fn search_overlay(
         prev_state.run_search(zhimaterm_terminal::SearchDirection::Backward);
       }
     }))
-    .child(icon_button("↓", "下一个匹配", move || {
+    .child(icon_svg(icons::CHEVRON_DOWN, "下一个匹配", move || {
       if outcome
         .get()
         .and_then(|result| result.total())
@@ -255,7 +272,9 @@ pub fn search_overlay(
         next_state.run_search(zhimaterm_terminal::SearchDirection::Forward);
       }
     }))
-    .child(icon_button("✕", "关闭搜索", move || close_state.close_search()))
+    .child(icon_svg(icons::CLOSE, "关闭搜索", move || {
+      close_state.close_search()
+    }))
     .into_element()
 }
 
@@ -302,16 +321,12 @@ fn toast(state: &Rc<AppState>) -> AnyElement {
   let Some(message) = message else {
     return view().into_element();
   };
-  view()
+  floating_card()
     .absolute()
     .bottom(px(18.0))
     .right(px(18.0))
     .max_w(px(520.0))
     .overflow_hidden()
-    .rounded(px(8.0))
-    .border_1()
-    .border_color(move || color(zhimaterm_ui::theme::tokens().border_default))
-    .bg(move || color(zhimaterm_ui::theme::tokens().bg_panel))
     .child(
       view()
         .absolute()
@@ -324,7 +339,7 @@ fn toast(state: &Rc<AppState>) -> AnyElement {
     .child(
       view().px_3().py_2().child(
         text(message)
-          .text_size(px(12.0))
+          .text_size(ui_text(12.0))
           .text_color(move || color(zhimaterm_ui::theme::tokens().fg_secondary)),
       ),
     )

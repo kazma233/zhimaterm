@@ -532,6 +532,9 @@ pub struct TerminalSnapshot {
   pub application_cursor: bool,
   /// bracketed paste（私有模式 2004）：粘贴文本是否包 `ESC[200~`/`ESC[201~`。
   pub bracketed_paste: bool,
+  /// kitty 键盘协议的 disambiguate 标志（`CSI > 1u`）：UI 的按键接管表据此
+  /// 判断哪些键需要交给 worker 编码（ADR-003/031/072）。
+  pub kitty_disambiguate: bool,
 }
 
 /// 一行上的搜索高亮：`columns` 是格坐标的半开区间。
@@ -1088,6 +1091,7 @@ impl TerminalModel {
       cursor_blinking,
       application_cursor: self.core.modes().app_cursor,
       bracketed_paste: self.core.modes().bracketed_paste,
+      kitty_disambiguate: self.core.modes().disambiguate_esc_codes,
     }
   }
 
@@ -2063,6 +2067,18 @@ mod tests {
 
     model.advance(b"\x1b[?1l");
     assert_eq!(model.encode_key(&key("up")), Some(b"\x1b[A".to_vec()));
+  }
+
+  /// UI 的按键接管表要读这些模式：DECCKM、kitty disambiguate 与 bracketed
+  /// paste 都由 worker 解析，快照是 UI 唯一来源（ADR-003/072）。
+  #[test]
+  fn snapshot_carries_the_input_modes() {
+    let mut model = TerminalModel::new(20, 4);
+    model.advance(b"\x1b[?1h\x1b[>1u\x1b[?2004h");
+    let snapshot = model.snapshot();
+    assert!(snapshot.application_cursor);
+    assert!(snapshot.kitty_disambiguate);
+    assert!(snapshot.bracketed_paste);
   }
 
   #[test]
