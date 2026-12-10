@@ -9,8 +9,8 @@ use std::rc::Rc;
 use zhimaterm_base::format::human_bytes;
 use zhimaterm_local::wsl::WslConfSettings;
 use zhimaterm_ui::scale::{
-  CONTROL_SM, CONTROL_XS, ControlMotion, PRESS_SCALE, SPACE_0_5, SPACE_1, focus_ring, radius, radius_lg, radius_sm,
-  text_body, text_caption, text_meta,
+  CONTROL_SM, CONTROL_XS, ControlMotion, PRESS_SCALE, SPACE_0_5, SPACE_1, focus_ring, radius, radius_sm, text_body,
+  text_caption, text_meta,
 };
 use zhimaterm_ui::widgets::{
   SELECT_ITEM_CLASS, SELECT_LIST_CLASS, banner, color, h_divider, kv_row, modal_card_sized, secondary_button,
@@ -1658,6 +1658,9 @@ fn wsl_toggle(active: bool, label: &'static str, on_press: impl Fn() + 'static) 
     .focus_visible(focus_ring)
     .control_motion()
     .on_change(move |_: &bool| on_press())
+    // 圆点位移走 nsh 的 `checked:` 投影（thumb_style 无法按状态分支），
+    // 行程 = 轨道 30 − 内边距 2×2 − 圆点 10 = 16px，即 translate-x-4。
+    .thumb_class("transition-transform checked:translate-x-4")
     .track_style(move |s| {
       s.w(px(30.0))
         .h(px(16.0))
@@ -1678,14 +1681,11 @@ fn wsl_toggle(active: bool, label: &'static str, on_press: impl Fn() + 'static) 
         }))
     })
     .thumb_style(move |s| {
-      s.size(px(10.0))
-        .rounded_full()
-        .bg(color(if active {
-          zhimaterm_base::theme::readable_on(zhimaterm_ui::theme::tokens().bg_accent)
-        } else {
-          zhimaterm_ui::theme::tokens().fg_muted
-        }))
-        .when(active, |s| s.translate_x(px(16.0)))
+      s.size(px(10.0)).rounded_full().bg(color(if active {
+        zhimaterm_base::theme::readable_on(zhimaterm_ui::theme::tokens().bg_accent)
+      } else {
+        zhimaterm_ui::theme::tokens().fg_muted
+      }))
     })
     .into_element()
 }
