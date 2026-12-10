@@ -24,7 +24,9 @@ pub fn AppTitleBar() -> impl IntoElement {
   let title = {
     let state = state.clone();
     move || {
+      // 标题随聚焦格的会话走：布局重建与格焦点切换都要刷新。
       let _ = state.layout_rev.get();
+      let _ = state.focus_rev.get();
       state
         .active_tab()
         .map(|tab| tab.title())

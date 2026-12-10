@@ -175,6 +175,8 @@ pub struct RemoteRow {
   pub name: String,
   pub path: PathBuf,
   pub is_dir: bool,
+  /// 符号链接：行首画「指向别处」的小箭头（GPUI 基线的 ⇱ 换 SVG）。
+  pub is_symlink: bool,
   pub size: Option<u64>,
 }
 
@@ -657,6 +659,13 @@ pub struct AppState {
   pub settings_dropdown_open: Signal<bool>,
   /// 侧栏会话行拖拽排序的临时状态（手势结束即清空）。
   pub tab_drag: Signal<Option<TabDragState>>,
+  /// 格焦点变化代数：终端格 focused 闭包与焦点 effect 的唯一订阅源。焦点
+  /// 切换只 bump 它，不 bump `layout_rev`——分屏树不重建，nsh Terminal 的
+  /// 虚拟列表不重排。
+  pub focus_rev: Signal<u64>,
+  /// 会话列表聚焦请求代数：⌘⇧E 切段后列表下一帧才挂载，根层 effect 按代数
+  /// 重试（与 SFTP 列表聚焦同一模式）。
+  pub session_list_focus_request: Signal<u64>,
   /// 侧栏会话行的右键锚定菜单：`Some((tab_id, x, y))` 时在应用根部 overlay
   /// 画「遮罩 + 指针处菜单」（ADR-074 §3）；开任何模态即收。
   pub sidebar_menu: Signal<Option<(usize, f32, f32)>>,
@@ -728,6 +737,8 @@ impl AppState {
       settings_error: signal(settings_error),
       settings_dropdown_open: signal(false),
       tab_drag: signal(None),
+      focus_rev: signal(0),
+      session_list_focus_request: signal(0),
       sidebar_menu: signal(None),
       session_list_focused: signal(false),
       session_list_ref: RefCell::new(None),
@@ -786,6 +797,33 @@ impl AppState {
         for _ in 0..5 {
           next_frame().await;
           let list = *retry_state.sftp_list_ref.borrow();
+          if let Some(list) = list {
+            list.focus();
+            break;
+          }
+        }
+      });
+    });
+    // ⌘⇧E 的会话列表聚焦：同一条「请求代数 + effect 重试」路径（三条焦点
+    // 路径统一，ADR-074 §2）。
+    let list_focus_state = state.clone();
+    let list_focused_generation = Cell::new(0u64);
+    effect(move || {
+      let generation = list_focus_state.session_list_focus_request.get();
+      if generation == list_focused_generation.get() {
+        return;
+      }
+      list_focused_generation.set(generation);
+      let list = *list_focus_state.session_list_ref.borrow();
+      if let Some(list) = list {
+        list.focus();
+        return;
+      }
+      let retry_state = list_focus_state.clone();
+      spawn(async move {
+        for _ in 0..5 {
+          next_frame().await;
+          let list = *retry_state.session_list_ref.borrow();
           if let Some(list) = list {
             list.focus();
             break;
@@ -938,27 +976,26 @@ impl AppState {
     }
   }
 
-  /// ⌘⇧E：切回会话段并把焦点交给会话列表（ADR-061 §1）。
+  /// ⌘⇧E：切回会话段并把焦点交给会话列表（ADR-061 §1）。切段后列表下一帧
+  /// 才挂载，按请求代数走根层 effect 重试（与 SFTP 列表聚焦同一模式）。
   pub fn focus_session_list(&self) {
     self.set_sidebar(SidebarSegment::Sessions);
-    if let Some(list) = self.session_list_ref.borrow().as_ref() {
-      list.focus();
-    }
+    self.session_list_focus_request.update(|generation| *generation += 1);
   }
 
-  /// 把键盘焦点交给聚焦格的终端：首帧 API 未注册时多等几帧（与终端格
-  /// 自动对焦 effect 同款的重试）。
-  pub fn focus_active_terminal(&self) {
-    let Some(tab) = self.active_tab() else {
-      return;
-    };
-    let pane = tab.focused_pane();
-    let Some(term) = self.terminal_refs.borrow().get(&(tab.id, pane)).cloned() else {
-      return;
-    };
+  /// 把键盘焦点交给聚焦格的终端：首帧 API 未注册时按帧重查注册表（至多
+  /// 5 帧，与格内自动对焦 effect 的重试同款）。
+  pub fn focus_active_terminal(self: &Rc<Self>) {
+    let retry_state = self.clone();
     spawn(async move {
       for _ in 0..5 {
         next_frame().await;
+        let Some(term) = retry_state.active_tab().and_then(|tab| {
+          let pane = tab.focused_pane();
+          retry_state.terminal_refs.borrow().get(&(tab.id, pane)).cloned()
+        }) else {
+          continue;
+        };
         if let Some(api) = term.api::<TerminalApi>() {
           api.focus();
           break;
@@ -1211,6 +1248,8 @@ impl AppState {
       self.sftp_views.borrow_mut().remove(&entry.id);
     }
     self.layout_rev.update(|rev| *rev += 1);
+    // 关格可能把焦点挪到兄弟格（树内隐式移动），通知格焦点闭包。
+    self.focus_rev.update(|rev| *rev += 1);
     if closed.is_none() {
       self.close_tab(tab.id);
       true
@@ -1224,7 +1263,9 @@ impl AppState {
   pub fn focus_pane(&self, tab_id: usize, pane: PaneId) {
     if let Some(tab) = self.tabs.get().into_iter().find(|tab| tab.id == tab_id) {
       tab.tree.borrow_mut().focus(pane);
-      self.layout_rev.update(|rev| *rev += 1);
+      // 焦点切换只通知订阅 focus_rev 的闭包（格描边/焦点上报/自动对焦），
+      // 不重建分屏树；搜索与探针随焦点走，照旧刷新。
+      self.focus_rev.update(|rev| *rev += 1);
       if self.search_open.get() {
         self.run_search(SearchDirection::Forward);
       }
@@ -1273,6 +1314,9 @@ impl AppState {
     let entry = self.start_session(target, kind);
     tab.entries.borrow_mut().insert(new_pane, entry);
     self.layout_rev.update(|rev| *rev += 1);
+    // `PaneTree::split` 已把焦点移到新格，通知格焦点闭包（结构变化由
+    // layout_rev 重建承载）。
+    self.focus_rev.update(|rev| *rev += 1);
     self.request_save_workspace();
     self.refresh_probe();
   }

@@ -190,7 +190,6 @@ pub struct TerminalPaneProps {
   pub entry_id: usize,
   pub tab: usize,
   pub pane: PaneId,
-  pub focused: bool,
 }
 
 /// 绘制一个会话格。
@@ -343,7 +342,21 @@ pub fn TerminalPane(props: TerminalPaneProps) -> impl IntoElement {
   let pressed = Rc::new(Cell::new(None::<MouseButton>));
   let tab = props.tab;
   let pane = props.pane;
-  let focused = props.focused;
+  // 本格是否持有分屏焦点：闭包订阅 focus_rev 与 active，焦点切换只重算
+  // 这些闭包，不再重建分屏树（layout_rev 只承载结构变化）。
+  let focus_rev = state.focus_rev;
+  let focused_active = state.active;
+  let focused_state = state.clone();
+  let focused = move || {
+    focus_rev.get();
+    if focused_active.get() != Some(tab) {
+      return false;
+    }
+    focused_state
+      .active_tab()
+      .is_some_and(|active| active.focused_pane() == pane)
+  };
+  let focused_for_effect = focused.clone();
   let entry_id = props.entry_id;
   let key_state = state.clone();
   let press_state = state.clone();
@@ -358,14 +371,9 @@ pub fn TerminalPane(props: TerminalPaneProps) -> impl IntoElement {
   // 活动标签/分屏焦点/搜索与模态关闭后把键盘焦点交回终端；首帧 API
   // 可能尚未注册，等下一帧再试。
   effect(move || {
-    let _ = focus_state.layout_rev.get();
-    let _ = focus_state.active.get();
+    let is_focused = focused_for_effect();
     let search_open = focus_state.search_open.get();
     let modal_open = !focus_state.modal.get().is_none();
-    let is_focused = focus_state.active.get() == Some(tab)
-      && focus_state
-        .active_tab()
-        .is_some_and(|active| active.focused_pane() == pane);
     // 焦点上报是边沿事件：窗口激活、格焦点、搜索/模态都要参与；切格/切
     // 标签/失焦会发 false，前台程序才不会一直以为自己是焦点（ADR-003）。
     let window_active = window.state().is_none_or(|state| state.focused);
@@ -435,9 +443,12 @@ pub fn TerminalPane(props: TerminalPaneProps) -> impl IntoElement {
     .min_w(px(0.0))
     .min_h(px(0.0))
     .bg(move || color(zhimaterm_ui::theme::tokens().bg_terminal))
-    .on_press(move || {
-      if !focused {
-        press_state.focus_pane(tab, pane);
+    .on_press({
+      let focused = focused.clone();
+      move || {
+        if !focused() {
+          press_state.focus_pane(tab, pane);
+        }
       }
     })
     .on_press_down(move |event: &PressEvent| {
@@ -808,21 +819,28 @@ pub fn TerminalPane(props: TerminalPaneProps) -> impl IntoElement {
       let entry = notice_entry.clone();
       move || session_notice(&state, &entry, tab, pane)
     }))
-    .children((focused && multi_pane).then(|| {
-      view()
-        .absolute()
-        .top_0()
-        .bottom_0()
-        .left_0()
-        .right_0()
-        .border_2()
-        .border_color(move || color(zhimaterm_ui::theme::tokens().border_focus))
-        .into_element()
-    }))
+    .child(when(
+      {
+        let focused = focused.clone();
+        move || focused() && multi_pane
+      },
+      || {
+        view()
+          .absolute()
+          .top_0()
+          .bottom_0()
+          .left_0()
+          .right_0()
+          .border_2()
+          .border_color(move || color(zhimaterm_ui::theme::tokens().border_focus))
+          .into_element()
+      },
+    ))
     .child(when(
       {
         let state = search_state.clone();
-        move || state.search_open.get() && focused
+        let focused = focused.clone();
+        move || state.search_open.get() && focused()
       },
       {
         let state = search_state.clone();

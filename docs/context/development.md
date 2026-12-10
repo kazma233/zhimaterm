@@ -257,9 +257,9 @@ terminal_input.rs          终端按键接管表：nsh 编不对的键转成 Key
 icons.rs                   `assets/icons` 单色 SVG 的 include 入口（currentColor 随主题）
 sidebar.rs                 会话 / 运行 / SFTP 三段与本地 SFTP 浏览
 title_bar.rs               自绘窗口顶栏（隐藏系统标题栏，ADR-057）
-modals.rs                  设置、SSH 连接、WSL 管理、SFTP 模态、快捷键、信任/密码、
-                           操作记录、转发表单与关闭确认
-settings/                  设置模型、校验与原子落盘（界面在 modals.rs）
+modals/                    模态层按域拆分的子模块（分发与共享 helper 在 mod.rs）：
+                           settings/ 连接/ WSL/ SFTP/ 转发表单/ 快捷键·主题·历史·确认
+settings/                  设置模型、校验与原子落盘（界面在 modals/settings.rs）
 workspace.rs               工作区持久化：本地标签与分屏布局（ADR-037/039）
 ui_theme.rs                设置字体/主题名 → `zhimaterm-ui` 的适配
 ```

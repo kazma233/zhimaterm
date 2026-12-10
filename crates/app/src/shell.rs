@@ -281,15 +281,15 @@ pub fn search_overlay(
 fn render_layout(spec: &LayoutSpec, tab: &Rc<crate::state::Tab>) -> AnyElement {
   match spec {
     LayoutSpec::Leaf(pane) => {
-      let focused = tab.focused_pane() == *pane;
       let Some(entry) = tab.entry(*pane) else {
         return view().flex_1().into_element();
       };
+      // 格焦点在 TerminalPane 内部按 focus_rev 响应式求值；这里不传
+      // 构建期 bool，焦点切换不再重建分屏树。
       terminal_pane()
         .entry_id(entry.id)
         .tab(tab.id)
         .pane(*pane)
-        .focused(focused)
         .into_element()
     }
     LayoutSpec::Split {

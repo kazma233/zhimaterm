@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 
+use nsh_core::element::ImageSrc;
 use nsh_core::element::desktop::{MenuItem, popup_menu_at};
 use nsh_core::{
   file_dialog::{OpenDialog, SaveDialog},
@@ -116,6 +117,8 @@ pub fn Sidebar() -> impl IntoElement {
       move || {
         let _ = state.active.get();
         let _ = state.layout_rev.get();
+        // 运行段/SFTP 段展示聚焦格的会话：格焦点切换也要刷新。
+        let _ = state.focus_rev.get();
         match state.sidebar.get() {
           SidebarSegment::Sessions => sessions(&state),
           SidebarSegment::Run => run_panel(&state),
@@ -1717,11 +1720,25 @@ impl SftpBrowser {
                         let _answer = popup_menu_at(items, event.page_position);
                       }
                     })
-                    .child(
-                      text(if is_dir { "▸" } else { "·" })
+                    .child(if row.is_dir {
+                      text("▸")
                         .text_size(ui_text(11.0))
-                        .text_color(move || color(zhimaterm_ui::theme::tokens().fg_muted)),
-                    )
+                        .text_color(move || color(zhimaterm_ui::theme::tokens().fg_muted))
+                        .into_element()
+                    } else if row.is_symlink {
+                      // 符号链接指向别处：行首用「拐角箭头」小图标（GPUI
+                      // 基线的 ⇱ 换 SVG，currentColor 随主题）。
+                      svg(ImageSrc::svg_markup(icons::SYMLINK))
+                        .size(px(10.0))
+                        .pointer_events(PointerEvents::None)
+                        .text_color(move || color(zhimaterm_ui::theme::tokens().fg_muted))
+                        .into_element()
+                    } else {
+                      text("·")
+                        .text_size(ui_text(11.0))
+                        .text_color(move || color(zhimaterm_ui::theme::tokens().fg_muted))
+                        .into_element()
+                    })
                     .child({
                       // compact_row 选中底是 bg_accent：文件名跟选中态走
                       // readable_on，避免深字叠亮底。
@@ -1998,6 +2015,7 @@ fn row_of(entry: RemoteEntry) -> RemoteRow {
     name: entry.name,
     path: entry.path,
     is_dir: entry.file_type == zhimaterm_session::sftp::RemoteFileType::Dir,
+    is_symlink: entry.file_type == zhimaterm_session::sftp::RemoteFileType::Symlink,
     size: entry.size,
   }
 }

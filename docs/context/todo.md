@@ -240,6 +240,9 @@ APP_KEYPAD 编码（GPUI 不区分小键盘按键，缺能力；自 alacritty-le
 
 ## 明确不做 / 后置 / 不管
 
+- **后置（受 nsh 0.9 能力限制，2026-12-10）**：窗口最小尺寸（GPUI 基线
+  ADR-057 修订的 640×320）。nsh 的 `WindowAttributes` 只暴露
+  x/y/width/height/animated，没有 min-size 字段；上游暴露后按基线数值接线。
 - **后置（确知当前做不了）**：SFTP 覆盖上传的原子提交。vendored libssh2 1.11 不分发
   posix-rename@openssh.com 扩展，`OVERWRITE|NATIVE` 仅 SFTP v5+ 生效；OpenSSH 等 v3
   服务端上覆盖上传总是回退直写（requirements §6 已按此口径改写，2026-10-21）。

@@ -76,7 +76,7 @@ fn shell_root() -> AnyElement {
 }
 
 fn bind_shortcuts(state: &Rc<AppState>) {
-  fn bind(state: &Rc<AppState>, mac: &'static str, other: &'static str, action: impl Fn(&AppState) + 'static) {
+  fn bind(state: &Rc<AppState>, mac: &'static str, other: &'static str, action: impl Fn(&Rc<AppState>) + 'static) {
     let state = state.clone();
     on_key(&key(mac, other), move |_| {
       if state.modal.get().is_none() {

@@ -558,10 +558,10 @@ pub fn banner(message: impl IntoReactive<SharedString>, danger: bool) -> impl In
     }))
 }
 
-/// 输入框的统一外观。
+/// 输入框的统一外观：h30 与下拉触发器同高，控件族只有这一档。
 pub fn text_input(placeholder: impl IntoReactive<String>) -> Input {
   input()
-    .h(px(28.0))
+    .h(px(30.0))
     .px_2()
     .rounded(px(5.0))
     .border_1()

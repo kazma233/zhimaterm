@@ -17,6 +17,7 @@ pub const UPLOAD: &str = include_str!("../assets/icons/upload.svg");
 pub const FOLDER_UP: &str = include_str!("../assets/icons/folder-up.svg");
 pub const CHEVRON_DOWN: &str = include_str!("../assets/icons/chevron-down.svg");
 pub const CHEVRON_UP: &str = include_str!("../assets/icons/chevron-up.svg");
+pub const SYMLINK: &str = include_str!("../assets/icons/symlink.svg");
 
 /// 终端核心品牌图是彩色整图（带渐变/描边），按原色绘制，不做单色染色。
 pub const ALACRITTY: &str = include_str!("../assets/icons/alacritty.svg");
