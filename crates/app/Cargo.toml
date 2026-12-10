@@ -19,8 +19,8 @@ chrono = "0.4"
 # kitty 图像纹理构造（ADR-065）：Frame/RgbaImage 与 gpui 内部解码共用同一
 # 版本面（0.25 / smallvec 1.6），渲染器按 BGRA 消费
 image = "0.25"
-gpui = { package = "gpui-pre", version = "=0.3.12" }
-gpui_platform = { package = "gpui-pre-platform", version = "=0.3.12", features = ["font-kit", "runtime_shaders", "wayland", "x11"] }
+gpui = { version = "=0.3.0" }
+gpui_platform = { version = "=0.3.0", features = ["font-kit", "runtime_shaders", "wayland", "x11"] }
 log = "0.4"
 regex = "1"
 serde = { version = "=1.0.229", features = ["derive"] }
@@ -44,7 +44,7 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
 rfd = "0.15"
 
 [dev-dependencies]
-gpui = { package = "gpui-pre", version = "=0.3.12", features = ["test-support"] }
+gpui = { version = "=0.3.0", features = ["test-support"] }
 
 [[bin]]
 name = "zhimaterm"

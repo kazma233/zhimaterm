@@ -9,4 +9,4 @@ description = "ZhimaTerm 会话留痕域：任务/操作历史"
 [dependencies]
 zhimaterm-base = { path = "../base" }
 chrono = "0.4"
-gpui = { package = "gpui-pre", version = "=0.3.12" }
+gpui = { version = "=0.3.0" }

@@ -85,40 +85,47 @@ fn main() {
       Some(bounds) => bounds,
       None => WindowBounds::Windowed(bounds),
     };
-    let main_window = cx
-      .open_window(
-        WindowOptions {
-          window_bounds: Some(window_bounds),
-          // 顶栏固定占位约 180px、侧栏默认 340px：再窄就只剩挤压与裁剪。
-          // 下限按「顶栏 + 侧栏 + 一列可用终端」定，不跟随界面字号缩放
-          // （ADR-067 将下限从 480 提到 640）。
-          window_min_size: Some(size(px(640.), px(320.))),
-          titlebar: Some(gpui::TitlebarOptions {
-            title: Some("ZhimaTerm".into()),
-            // 自绘顶栏（ADR-057）：系统标题栏退场，顶栏由 views::title_bar 画
-            appears_transparent: true,
-            // 红绿灯挪进顶栏高度内（仅 macOS 生效，其余平台忽略该字段）
-            traffic_light_position: Some(point(px(12.), px(12.))),
-          }),
-          // macOS：AppKit 让出标题栏区域的拖拽与双击判定，顶栏按钮才能收到
-          // 点击，拖拽由 views::title_bar 的状态机驱动（start_window_move）；
-          // Windows 的拖拽走 HTCAPTION 原生命中，无此语义
-          #[cfg(target_os = "macos")]
-          app_owns_titlebar_drag: true,
-          // Linux 请求 CSD：compositor 可协商回 Server 装饰，运行时以
-          // window.window_decorations() 为准（顶栏据此决定画不画控制按钮）；
-          // macOS/Windows 的装饰由 appears_transparent 承担，该请求被忽略
-          #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-          window_decorations: Some(gpui::WindowDecorations::Client),
-          ..Default::default()
-        },
-        move |window, cx| cx.new(|cx| ZhimaTermApp::new(window, workspace, workspace_error, cx)),
-      )
-      .expect("打开 ZhimaTerm 窗口失败");
-    let main_window_id = gpui::AnyWindowHandle::from(main_window).window_id();
-    cx.on_window_closed(move |cx, _| {
-      if !cx.windows().iter().any(|window| window.window_id() == main_window_id) {
+    // 官方 gpui 0.3 的 `open_window` 改为异步 `Task`：窗口在事件循环启动后
+    // 才创建。失败时显式退出，避免应用无窗口空转；退出时机改为最后一个窗口
+    // 关闭（当前只有主窗口，与原先按主窗口判定等价）。
+    let open_window = cx.open_window(
+      WindowOptions {
+        window_bounds: Some(window_bounds),
+        // 顶栏固定占位约 180px、侧栏默认 340px：再窄就只剩挤压与裁剪。
+        // 下限按「顶栏 + 侧栏 + 一列可用终端」定，不跟随界面字号缩放
+        // （ADR-067 将下限从 480 提到 640）。
+        window_min_size: Some(size(px(640.), px(320.))),
+        titlebar: Some(gpui::TitlebarOptions {
+          title: Some("ZhimaTerm".into()),
+          // 自绘顶栏（ADR-057）：系统标题栏退场，顶栏由 views::title_bar 画
+          appears_transparent: true,
+          // 红绿灯挪进顶栏高度内（仅 macOS 生效，其余平台忽略该字段）
+          traffic_light_position: Some(point(px(12.), px(12.))),
+        }),
+        // macOS：AppKit 让出标题栏区域的拖拽与双击判定，顶栏按钮才能收到
+        // 点击，拖拽由 views::title_bar 的状态机驱动（start_window_move）；
+        // Windows 的拖拽走 HTCAPTION 原生命中，无此语义
+        #[cfg(target_os = "macos")]
+        app_owns_titlebar_drag: true,
+        // Linux 请求 CSD：compositor 可协商回 Server 装饰，运行时以
+        // window.window_decorations() 为准（顶栏据此决定画不画控制按钮）；
+        // macOS/Windows 的装饰由 appears_transparent 承担，该请求被忽略
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        window_decorations: Some(gpui::WindowDecorations::Client),
+        ..Default::default()
+      },
+      move |window, cx| cx.new(|cx| ZhimaTermApp::new(window, workspace, workspace_error, cx)),
+    );
+    cx.on_window_closed(|cx, _| {
+      if cx.windows().is_empty() {
         cx.quit();
+      }
+    })
+    .detach();
+    cx.spawn(async move |cx| {
+      if let Err(error) = open_window.await {
+        log::error!(target: "zhimaterm_app", "打开 ZhimaTerm 窗口失败: {error:#}");
+        cx.update(|cx| cx.quit());
       }
     })
     .detach();

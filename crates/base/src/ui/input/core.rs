@@ -1703,14 +1703,8 @@ pub(crate) struct PrepaintState {
   pub(crate) content_width: Pixels,
 }
 
-impl<E: TextWidget> IntoElement for TextElement<E> {
-  type Element = Self;
-
-  fn into_element(self) -> Self::Element {
-    self
-  }
-}
-
+// gpui 0.3 起 `Element: Sized`，且对 `T: Element` 提供 `IntoElement` 的
+// blanket impl；这里再手写会与其冲突（E0119），只保留 `Element` 实现。
 impl<E: TextWidget> Element for TextElement<E> {
   type RequestLayoutState = ();
   type PrepaintState = PrepaintState;
