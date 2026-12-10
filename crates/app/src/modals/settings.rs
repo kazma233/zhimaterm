@@ -4,7 +4,7 @@
 use crate::icons;
 use crate::settings::{self, SettingsValues};
 use crate::state::{AppState, Modal};
-use nsh_base::{SelectEntry, SelectEvent, SelectItem, select};
+use nsh_base::{OpenChangeReason, SelectEntry, SelectEvent, SelectItem, select};
 use nsh_core::element::ImageSrc;
 use nsh_core::prelude::*;
 use std::rc::Rc;
@@ -13,8 +13,8 @@ use zhimaterm_session::agent_hook_install::{self, HookInstallState, HookIntegrat
 use zhimaterm_terminal::backend::BackendKind;
 use zhimaterm_ui::scale::ui_text;
 use zhimaterm_ui::widgets::{
-  SELECT_ITEM_CLASS, banner, chip_button, color, error_text, info_hint, note, primary_button, secondary_button,
-  select_popup_style, text_input,
+  SELECT_ITEM_CLASS, SELECT_LIST_CLASS, banner, chip_button, color, error_text, info_hint, note, primary_button,
+  secondary_button, select_popup_style, text_input,
 };
 
 use super::{check_row_hint, field_label, half, overlay, stacked, stacked_hint};
@@ -60,6 +60,7 @@ enum SettingsSelect {
 pub(super) fn select_trigger(label: impl Fn() -> String + 'static) -> View {
   view()
     .w_full()
+    .h(px(30.0))
     .px_2()
     .flex_row()
     .items_center()
@@ -117,14 +118,18 @@ fn settings_select(
     .placeholder(placeholder)
     .disabled(empty)
     .popup_style(select_popup_style)
+    .list_class(SELECT_LIST_CLASS)
     .item_class(SELECT_ITEM_CLASS)
     .items(items)
     .value(move || Some(SharedString::from(selected.get().to_string())))
     .open(move || Some(open.get() == Some(kind)))
     .on_open_change(move |event: &SelectEvent| {
-      if let SelectEvent::OpenChange(next, _) = event {
+      if let SelectEvent::OpenChange(next, reason) = event {
         open.set(next.then_some(kind));
         close_app.settings_dropdown_open.set(*next);
+        if !*next && matches!(reason, OpenChangeReason::PressOutside) {
+          close_app.note_settings_press_outside();
+        }
       }
     })
     .on_change(move |value: &Option<SharedString>| {
@@ -817,7 +822,14 @@ pub(super) fn SettingsModal() -> impl IntoElement {
   overlay(
     {
       let state = state.clone();
-      move || state.modal.set(Modal::None)
+      move || {
+        // 下拉展开时，点遮罩只收下拉（nsh 弹层自己的 press-outside），
+        // 不把设置模态一起关掉；同一击可能在按下收下拉、抬起才到遮罩。
+        if !state.settings_backdrop_closes() {
+          return;
+        }
+        state.modal.set(Modal::None);
+      }
     },
     view()
       .test_id("settings-card")

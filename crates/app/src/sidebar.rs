@@ -9,7 +9,6 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use nsh_core::element::ImageSrc;
-use nsh_core::element::desktop::{MenuItem, popup_menu_at};
 use nsh_core::{
   file_dialog::{OpenDialog, SaveDialog},
   prelude::*,
@@ -17,14 +16,16 @@ use nsh_core::{
 use zhimaterm_base::format::{file_size, human_bytes, human_rate};
 use zhimaterm_session::sftp::RemoteEntry;
 use zhimaterm_ui::scale::ui_text;
+#[cfg(windows)]
+use zhimaterm_ui::widgets::header_icon_svg_accent;
 use zhimaterm_ui::widgets::{
-  color, compact_row, danger_button, empty_state_panel, error_text, floating_card, header_icon_svg,
-  header_icon_svg_accent, icon_svg, primary_button, row_surface, secondary_button, section_label, segment, segment_bar,
-  segment_with_badge, text_action, text_input,
+  ContextMenuPart, color, compact_row, context_menu, empty_state_panel, error_text, header_icon_svg, icon_svg,
+  row_surface, secondary_button, section_label, segment, segment_bar, segment_with_badge, text_action, text_input,
+  tooltip_bubble,
 };
 
 use crate::icons;
-use crate::state::{AppState, Modal, RemoteRow, SidebarSegment, Tab};
+use crate::state::{AppState, ContextMenu, Modal, RemoteRow, SidebarSegment, Tab};
 
 #[component]
 pub fn Sidebar() -> impl IntoElement {
@@ -169,52 +170,196 @@ pub fn Sidebar() -> impl IntoElement {
           .into_element()
       }
     }))
-    // 右键锚定菜单（ADR-074 §3）：遮罩盖全窗、点遮罩只收菜单；菜单卡片吃掉
-    // 自己上的按下（on_press 空实现），点条目收菜单并开重命名模态。
+    // 右键菜单统一在这里渲染：会话行与 SFTP 行共用同一张卡片。
     .child(dynamic({
       let state = state.clone();
-      move || {
-        let Some((tab_id, x, y)) = state.sidebar_menu.get() else {
-          return view().into_element();
-        };
-        let mask_state = state.clone();
-        let item_state = state.clone();
-        nsh_core::element::overlay()
-          .inset_0()
-          .test_id("sidebar-context-menu")
-          .on_press(move || mask_state.sidebar_menu.set(None))
-          .child(
-            floating_card()
-              .absolute()
-              .left(px(x))
-              .top(px(y))
-              .w(px(120.0))
-              .p(px(4.0))
-              .on_press(|| {})
-              .child(
-                view()
-                  .test_id("sidebar-menu-rename")
-                  .h(px(26.0))
-                  .px(px(8.0))
-                  .items_center()
-                  .rounded(px(4.0))
-                  .role(nsh_core::AccessibilityRole::Button)
-                  .hover(|s| s.bg(move || color(zhimaterm_ui::theme::tokens().bg_hover)))
-                  .active(|s| s.opacity(0.75))
-                  .on_press(move || {
-                    item_state.sidebar_menu.set(None);
-                    item_state.modal.set(crate::state::Modal::RenameTab(tab_id));
-                  })
-                  .child(
-                    text("重命名")
-                      .text_size(ui_text(11.0))
-                      .text_color(move || color(zhimaterm_ui::theme::tokens().fg)),
-                  ),
-              ),
-          )
-          .into_element()
-      }
+      move || context_menu_overlay(&state)
     }))
+}
+
+fn context_menu_overlay(state: &Rc<AppState>) -> AnyElement {
+  let Some(menu) = state.context_menu.get() else {
+    return view().into_element();
+  };
+  let (x, y) = match &menu {
+    ContextMenu::SessionRename { x, y, .. }
+    | ContextMenu::SftpEntry { x, y, .. }
+    | ContextMenu::SftpUpload { x, y, .. } => (*x, *y),
+  };
+  let close_state = state.clone();
+  nsh_core::element::overlay()
+    .inset_0()
+    .test_id("sidebar-context-menu")
+    .on_press(move || close_state.context_menu.set(None))
+    .child(context_menu(x, y, context_menu_parts(state, &menu)))
+    .into_element()
+}
+
+fn context_menu_parts(state: &Rc<AppState>, menu: &ContextMenu) -> Vec<ContextMenuPart> {
+  match menu {
+    ContextMenu::SessionRename { tab, .. } => {
+      let tab = *tab;
+      let state = state.clone();
+      vec![ContextMenuPart::action("重命名", move || {
+        state.context_menu.set(None);
+        state.modal.set(Modal::RenameTab(tab));
+      })]
+    }
+    ContextMenu::SftpUpload { entry, .. } => {
+      let entry = *entry;
+      let file_state = state.clone();
+      let file = ContextMenuPart::action("上传文件", move || {
+        file_state.context_menu.set(None);
+        pick_uploads(file_state.clone(), entry, false);
+      });
+      let folder_state = state.clone();
+      let folder = ContextMenuPart::action("上传文件夹", move || {
+        folder_state.context_menu.set(None);
+        pick_uploads(folder_state.clone(), entry, true);
+      });
+      vec![file, folder]
+    }
+    ContextMenu::SftpEntry { entry, row, .. } => {
+      let entry = *entry;
+      let view = state.sftp_view(entry);
+      let transfers = view.transfers;
+      let error = view.error;
+      let row = row.clone();
+
+      let download_state = state.clone();
+      let download_row = row.clone();
+      let download = ContextMenuPart::action("下载", move || {
+        download_state.context_menu.set(None);
+        let modal_state = download_state.clone();
+        let remote = download_row.path.clone();
+        let name = download_row.name.clone();
+        // 文件走「存储为」，目录选目标父目录后整棵下载
+        // （GPUI 基线：一个入口按条目类型分派）。
+        if download_row.is_dir {
+          let picked = pick_paths(OpenDialog::folders().multiple(false));
+          spawn(async move {
+            match picked.await {
+              Ok(Some(parents)) => {
+                for parent in parents {
+                  let local = parent.join(&name);
+                  enqueue_download(remote.clone(), local, true, transfers);
+                }
+                if !transfers.get().is_empty() {
+                  modal_state.modal.set(Modal::SftpTransfer { entry });
+                }
+              }
+              Ok(None) => {}
+              Err(message) => error.set(Some(message)),
+            }
+          });
+        } else {
+          let picked = pick_save_path(SaveDialog::new().file_name(name));
+          spawn(async move {
+            match picked.await {
+              Ok(Some(local)) => {
+                enqueue_download(remote, local, false, transfers);
+                if !transfers.get().is_empty() {
+                  modal_state.modal.set(Modal::SftpTransfer { entry });
+                }
+              }
+              Ok(None) => {}
+              Err(message) => error.set(Some(message)),
+            }
+          });
+        }
+      });
+
+      let rename_state = state.clone();
+      let rename_row = row.clone();
+      let rename = ContextMenuPart::action("重命名", move || {
+        rename_state.context_menu.set(None);
+        rename_state.modal.set(Modal::SftpRename {
+          entry,
+          row: rename_row.clone(),
+        });
+      });
+
+      let delete_state = state.clone();
+      let delete_row = row;
+      let remove = ContextMenuPart::danger("删除", move || {
+        delete_state.context_menu.set(None);
+        delete_state.modal.set(Modal::SftpDelete {
+          entry,
+          row: delete_row.clone(),
+        });
+      });
+
+      // 删除是销毁性动作：分隔线隔开，误触代价与上面两项不对称
+      // （GPUI 基线同款分组）。
+      vec![download, rename, ContextMenuPart::separator(), remove]
+    }
+  }
+}
+
+/// 统一上传入口：文件与文件夹共用按钮，弹出同一张菜单卡片。
+fn sftp_upload_button(state: Rc<AppState>, entry: usize) -> AnyElement {
+  view()
+    .size(px(28.0))
+    .items_center()
+    .justify_center()
+    .rounded(px(5.0))
+    .hover(|s| s.bg(move || color(zhimaterm_ui::theme::tokens().bg_hover)))
+    .active(|s| s.opacity(0.7))
+    .role(nsh_core::AccessibilityRole::Button)
+    .label("上传")
+    .tooltip(tooltip_bubble("上传文件 / 文件夹"))
+    .on_press(move |event: &PressEvent| {
+      state.context_menu.set(Some(ContextMenu::SftpUpload {
+        entry,
+        x: event.page_position.x.0,
+        y: event.page_position.y.0,
+      }));
+    })
+    .child(
+      svg(ImageSrc::svg_markup(icons::UPLOAD))
+        .size(px(15.0))
+        .pointer_events(PointerEvents::None)
+        .text_color(move || color(zhimaterm_ui::theme::tokens().fg_secondary)),
+    )
+    .into_element()
+}
+
+/// 打开文件/文件夹选择器，把选中项逐个排进待确认队列，再呼出确认模态。
+fn pick_uploads(state: Rc<AppState>, entry: usize, folder: bool) {
+  let view = state.sftp_view(entry);
+  let Some(sftp) = state.entry_by_id(entry).and_then(|entry| {
+    entry.sftp_ready.get();
+    entry.sftp()
+  }) else {
+    return;
+  };
+  let directory = view.path.get();
+  let transfers = view.transfers;
+  let error = view.error;
+  let picked = if folder {
+    pick_paths(OpenDialog::folders().multiple(false))
+  } else {
+    pick_paths(OpenDialog::files().multiple(true))
+  };
+  let state = state.clone();
+  spawn(async move {
+    match picked.await {
+      Ok(Some(paths)) => {
+        for local in paths {
+          let Some(name) = local.file_name().map(|name| name.to_string_lossy().into_owned()) else {
+            continue;
+          };
+          let remote = zhimaterm_session::sftp::remote_join(&directory, &name);
+          enqueue_upload(sftp.clone(), local, remote, folder, transfers).await;
+        }
+        if !transfers.get().is_empty() {
+          state.modal.set(Modal::SftpTransfer { entry });
+        }
+      }
+      Ok(None) => {}
+      Err(message) => error.set(Some(message)),
+    }
+  });
 }
 
 #[cfg(windows)]
@@ -458,9 +603,11 @@ fn session_row(state: Rc<AppState>, tab: Rc<Tab>, index: usize, count: usize, or
       let menu_state = menu_state.clone();
       let menu_tab = menu_tab.clone();
       move |event: &ContextMenuEvent| {
-        menu_state
-          .sidebar_menu
-          .set(Some((menu_tab.id, event.page_position.x.0, event.page_position.y.0)));
+        menu_state.context_menu.set(Some(ContextMenu::SessionRename {
+          tab: menu_tab.id,
+          x: event.page_position.x.0,
+          y: event.page_position.y.0,
+        }));
       }
     })
     // 自绘拖拽排序：移动超过阈值才接管手势，短按仍只激活会话。目标行
@@ -550,7 +697,7 @@ fn session_row(state: Rc<AppState>, tab: Rc<Tab>, index: usize, count: usize, or
         ),
     )
     // 悬停出完整标题：截断的路径要能看全（GPUI 基线的行 tooltip）。
-    .tooltip(text(move || tooltip_tab.title()))
+    .tooltip(tooltip_bubble(move || tooltip_tab.title()))
     .child(header_icon_svg(icons::CLOSE, "关闭会话", move || {
       // 在点击时实时判断：渲染后进入 vim/前台进程时也要弹确认。
       if close_tab.needs_confirmation(None) {
@@ -664,6 +811,7 @@ fn run_panel(state: &Rc<AppState>) -> AnyElement {
   if matches!(entry.kind, crate::state::SessionKind::Wsl { .. }) {
     return sidebar_empty("WSL 会话没有运行面板", "进程树在 Linux 子系统里，宿主侧枚举不到");
   }
+  let entry_id = entry.id;
   let rows = entry.probe_rows.get();
   let port_names: HashMap<u32, String> = rows.iter().map(|row| (row.pid, row.name.clone())).collect();
   let ports = entry.probe_ports.get();
@@ -705,6 +853,7 @@ fn run_panel(state: &Rc<AppState>) -> AnyElement {
               .or_else(|| row.exe_path.clone())
               .filter(|detail| detail != &row.name);
             let selected_row = state.probe_selected;
+            let open_state = state.clone();
             view()
               .w_full()
               .flex_row()
@@ -714,6 +863,7 @@ fn run_panel(state: &Rc<AppState>) -> AnyElement {
               .pr(px(10.0))
               .py(px(2.0))
               .rounded(px(4.0))
+              .test_id(&format!("process-row:{pid}"))
               .hover(|s| s.bg(move || color(zhimaterm_ui::theme::tokens().bg_hover)))
               .bg(move || {
                 if selected_row.get().is_some_and(|selected| selected.pid == pid) {
@@ -722,7 +872,7 @@ fn run_panel(state: &Rc<AppState>) -> AnyElement {
                   AdaptiveColor::TRANSPARENT
                 }
               })
-              .on_press(move || selected.set(Some(row_for_click.clone())))
+              .on_press(move || open_state.open_process_detail(entry_id, row_for_click.clone()))
               .when(depth > 0, |row| {
                 row.child(
                   text("└")
@@ -890,7 +1040,6 @@ fn run_panel(state: &Rc<AppState>) -> AnyElement {
         ),
     )
     .child(body)
-    .child(process_detail(state, entry))
     .into_element()
 }
 
@@ -913,16 +1062,17 @@ fn run_panel_ssh(state: &Rc<AppState>, entry: Rc<crate::state::SessionEntry>) ->
   let lang = entry.lang;
   let _ = state;
   // 身份行固定，监控/语言/转发进滚动区（与本地进程段同构）：长路径与多条
-  // 转发规则不会把后段推出侧栏可视区。
+  // 转发规则不会把后段推出侧栏可视区。滚动区贴面板右缘，内边距放在内容
+  // 层，避免滚动条缩在页面 padding 的内侧。
   view()
-    .p_3()
-    .gap_3()
     .flex_col()
     .flex_1()
     .min_h(px(0.0))
     // 会话身份行：accent 圆点 + 来源（GPUI 基线的监控页首行）。
     .child(
       view()
+        .px(px(12.0))
+        .pt(px(12.0))
         .flex_row()
         .items_center()
         .gap(px(6.0))
@@ -948,11 +1098,13 @@ fn run_panel_ssh(state: &Rc<AppState>, entry: Rc<crate::state::SessionEntry>) ->
           .w_full()
           .flex_col()
           .gap_3()
-          .child(info_row("目录", move || {
-            cwd
-              .get()
-              .map(|path| path.display().to_string())
-              .unwrap_or_else(|| "—".to_owned())
+          .px(px(12.0))
+          .py(px(12.0))
+          // 「当前目录」只在 shell 上报过 cwd 时出现（本地格/OSC 7）；
+          // SSH 监控通道没有目录字段，不再常驻一行「—」。
+          .child(dynamic(move || match cwd.get() {
+            Some(path) => info_row("当前目录", move || path.display().to_string()).into_element(),
+            None => view().into_element(),
           }))
           .child(dynamic(move || {
             if let Some(sample) = monitor.get() {
@@ -995,19 +1147,20 @@ fn run_panel_ssh(state: &Rc<AppState>, entry: Rc<crate::state::SessionEntry>) ->
             }
           }))
           .children(lang.get().map(|lang| {
+            let applied = lang.applied;
+            // 与 CPU/MEM/DISK/NET 同列：标签宽 34，值紧跟在标签后；
+            // 生效状态由 LANG 值本身的颜色表达，不再追加文字。
             view()
               .flex_row()
               .items_center()
-              .gap_2()
-              .child(view().size(px(6.0)).rounded(px(3.0)).bg(move || {
-                if lang.applied {
-                  color(zhimaterm_ui::theme::tokens().success)
+              .gap(px(6.0))
+              .child(run_label("LANG"))
+              .child(text(lang.lang).text_size(ui_text(11.0)).text_color(move || {
+                color(if applied {
+                  zhimaterm_ui::theme::tokens().success
                 } else {
-                  color(zhimaterm_ui::theme::tokens().danger)
-                }
-              }))
-              .child(info_row("LANG", move || {
-                format!("{} {}", lang.lang, if lang.applied { "已生效" } else { "未生效" })
+                  zhimaterm_ui::theme::tokens().danger
+                })
               }))
               .into_element()
           }))
@@ -1148,170 +1301,13 @@ fn run_label(name: &'static str) -> impl IntoElement {
     .text_color(move || color(zhimaterm_ui::theme::tokens().fg_muted))
 }
 
-fn process_detail(state: &Rc<AppState>, entry: Rc<crate::state::SessionEntry>) -> AnyElement {
-  let Some(row) = state.probe_selected.get() else {
-    return view().into_element();
-  };
-  let close_state = state.clone();
-  let close_button_state = state.clone();
-  let pid = row.pid;
-  let exe_path = row.exe_path.clone();
-  nsh_core::element::overlay()
-    .inset_0()
-    .child(
-      view()
-        .absolute()
-        .top_0()
-        .bottom_0()
-        .left_0()
-        .right_0()
-        .on_press(move || close_state.probe_selected.set(None)),
-    )
-    .child(
-      view()
-        .absolute()
-        .left(px(8.0))
-        .top(px(80.0))
-        .w(px(280.0))
-        .max_w(Percentage(94.0))
-        .max_h(Percentage(80.0))
-        .flex_col()
-        .rounded(px(8.0))
-        .border_1()
-        .border_color(move || color(zhimaterm_ui::theme::tokens().border_default))
-        .bg(move || color(zhimaterm_ui::theme::tokens().bg_panel))
-        .child(
-          view()
-            .px_3()
-            .py_2()
-            .border_b_1()
-            .border_color(move || color(zhimaterm_ui::theme::tokens().border_subtle))
-            .child(
-              text(row.name.clone())
-                .text_size(ui_text(12.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(move || color(zhimaterm_ui::theme::tokens().fg)),
-            ),
-        )
-        .child(
-          view()
-            .p_3()
-            .gap_2()
-            .flex_col()
-            .child(detail_row("进程 ID", row.pid.to_string()))
-            .child(detail_row("父进程 ID", row.ppid.to_string()))
-            .child(detail_row(
-              "驻留内存",
-              row.rss_bytes.map(human_bytes).unwrap_or_else(|| "—".to_owned()),
-            ))
-            .child(detail_row(
-              "可执行路径",
-              row.exe_path.clone().unwrap_or_else(|| "—".to_owned()),
-            ))
-            .child(detail_row(
-              "启动命令",
-              row.command.clone().unwrap_or_else(|| "—".to_owned()),
-            )),
-        )
-        .child(
-          view()
-            .px_3()
-            .py_2()
-            .gap_2()
-            .flex_row()
-            .items_center()
-            .border_t_1()
-            .border_color(move || color(zhimaterm_ui::theme::tokens().border_subtle))
-            .children(if row.depth == 0 {
-              Some(
-                text("会话 shell 自身不能结束")
-                  .text_size(ui_text(10.0))
-                  .text_color(move || color(zhimaterm_ui::theme::tokens().fg_muted))
-                  .into_element(),
-              )
-            } else {
-              Some(dynamic({
-                let confirm_state = state.clone();
-                let confirm_entry = entry.clone();
-                let entry_id = entry.id;
-                move || {
-                  let confirming = confirm_state
-                    .probe_kill_confirm
-                    .get()
-                    .is_some_and(|(id, pending, _)| id == entry_id && pending == pid);
-                  if confirming {
-                    view()
-                      .flex_row()
-                      .items_center()
-                      .gap_1()
-                      .child(
-                        text("确认结束该进程？")
-                          .text_size(ui_text(10.0))
-                          .text_color(move || color(zhimaterm_ui::theme::tokens().danger_text)),
-                      )
-                      .child(danger_button("结束", {
-                        let kill_state = confirm_state.clone();
-                        let kill_entry = confirm_entry.clone();
-                        let exe_path = exe_path.clone();
-                        move || {
-                          let current = kill_entry.probe_rows.get();
-                          let still_there = current.iter().any(|row| row.pid == pid);
-                          if !still_there {
-                            kill_state.probe_kill_confirm.set(None);
-                            kill_state.probe_selected.set(None);
-                            kill_state.set_toast("进程已退出");
-                            return;
-                          }
-                          match kill_entry.kill_probe_process(pid, exe_path.as_deref()) {
-                            Ok(()) => {
-                              kill_state.probe_kill_confirm.set(None);
-                              kill_state.set_toast("已发送结束信号，等待进程退出…");
-                            }
-                            Err(message) => kill_state.set_toast(message),
-                          }
-                        }
-                      }))
-                      .child(secondary_button("取消", {
-                        let cancel_state = confirm_state.clone();
-                        move || cancel_state.probe_kill_confirm.set(None)
-                      }))
-                      .into_element()
-                  } else {
-                    let request_state = confirm_state.clone();
-                    let exe_path = exe_path.clone();
-                    danger_button("结束进程", move || {
-                      request_state
-                        .probe_kill_confirm
-                        .set(Some((entry_id, pid, exe_path.clone())));
-                    })
-                    .into_element()
-                  }
-                }
-              }))
-            })
-            .child(secondary_button("关闭", move || {
-              close_button_state.probe_selected.set(None)
-            })),
-        ),
-    )
-    .into_element()
-}
-
-fn detail_row(label: &'static str, value: String) -> AnyElement {
-  view()
-    .gap_1()
-    .flex_col()
-    .child(
-      text(label)
-        .text_size(ui_text(10.0))
-        .text_color(move || color(zhimaterm_ui::theme::tokens().fg_muted)),
-    )
-    .child(
-      text(value)
-        .text_size(ui_text(10.0))
-        .text_color(move || color(zhimaterm_ui::theme::tokens().fg_secondary)),
-    )
-    .into_element()
+/// SFTP 工具条是否可用：只有 SSH 会话、未结束且 SFTP 已就绪才响应。
+fn sftp_toolbar_enabled(entry: Option<&Rc<crate::state::SessionEntry>>) -> bool {
+  entry.is_some_and(|entry| {
+    matches!(entry.kind, crate::state::SessionKind::Ssh { .. })
+      && !entry.status.get().is_over()
+      && entry.sftp_ready.get() > 0
+  })
 }
 
 fn sftp_panel() -> AnyElement {
@@ -1326,7 +1322,6 @@ struct SftpBrowser {
   error: Signal<Option<String>>,
   loading: Signal<bool>,
   refresh: Signal<u64>,
-  transfers: Signal<Vec<crate::state::PendingTransfer>>,
   /// 键盘选中的行下标（ADR-061 §2）：↑↓ 移动，点击不设选中。
   selected: Signal<Option<usize>>,
   /// 列表容器是否持焦：键表只在持焦时挂载。
@@ -1347,7 +1342,6 @@ impl SftpBrowser {
     let error = view.error;
     let loading = view.loading;
     let refresh = view.refresh;
-    let transfers = view.transfers;
     let selected = view.selected;
     let load_rev = view.load_rev;
     let list_focused = signal(false);
@@ -1436,7 +1430,6 @@ impl SftpBrowser {
       error,
       loading,
       refresh,
-      transfers,
       selected,
       list_focused,
       row_refs,
@@ -1450,7 +1443,6 @@ impl SftpBrowser {
     let error = self.error;
     let loading = self.loading;
     let resolved = self.resolved;
-    let transfers = self.transfers;
     let selected = self.selected;
     let row_refs = self.row_refs.clone();
     let list_focused = self.list_focused;
@@ -1466,22 +1458,25 @@ impl SftpBrowser {
     let state = self.state.clone();
     let up_path = path;
     let refresh = self.refresh;
-    let upload_state = self.state.clone();
-    let upload_path = path;
-    let upload_error = error;
-    let folder_state = self.state.clone();
-    let folder_path = path;
-    let folder_transfers = transfers;
+    let toolbar_entry = self.state.active_entry();
+    let sftp_available = Rc::new(move || sftp_toolbar_enabled(toolbar_entry.as_ref()));
+    let toolbar_opacity = sftp_available.clone();
+    let toolbar_blocker = sftp_available;
     view()
       .h_full()
-      .p_2()
-      .gap_2()
       .flex_col()
       .child(
         view()
           .flex_row()
+          .relative()
           .items_center()
           .gap_1()
+          .px(px(8.0))
+          .pt(px(8.0))
+          .pb(px(4.0))
+          // 非 SSH 会话（或 SFTP 未就绪/会话已结束）没有可操作内容：
+          // 工具条整体降透明度，并用透明层挡住指针，只保留说明性空态。
+          .opacity(move || if toolbar_opacity() { 1.0f32 } else { 0.45f32 })
           .child(icon_svg(icons::ARROW_UP, "上级目录", move || {
             let current = up_path.get();
             if let Some(parent) = current.parent() {
@@ -1514,55 +1509,20 @@ impl SftpBrowser {
                 .set(crate::state::Modal::SftpMkdir { entry: keys_entry });
             }
           }))
-          .child(icon_svg(icons::UPLOAD, "上传文件", move || {
-            let Some(sftp) = upload_state.active_entry().and_then(|entry| {
-              entry.sftp_ready.get();
-              entry.sftp()
-            }) else {
-              return;
-            };
-            let directory = upload_path.get();
-            let picked = pick_paths(OpenDialog::files().multiple(true));
-            spawn(async move {
-              match picked.await {
-                Ok(Some(paths)) => {
-                  for local in paths {
-                    let Some(name) = local.file_name().map(|name| name.to_string_lossy().into_owned()) else {
-                      continue;
-                    };
-                    let remote = zhimaterm_session::sftp::remote_join(&directory, &name);
-                    enqueue_upload(sftp.clone(), local, remote, false, transfers).await;
-                  }
-                }
-                Ok(None) => {}
-                Err(message) => upload_error.set(Some(message)),
+          .child(sftp_upload_button(state.clone(), keys_entry))
+          .child(dynamic({
+            let available = toolbar_blocker;
+            move || {
+              if available() {
+                return view().into_element();
               }
-            });
-          }))
-          .child(icon_svg(icons::FOLDER_UP, "上传文件夹", move || {
-            let Some(sftp) = folder_state.active_entry().and_then(|entry| {
-              entry.sftp_ready.get();
-              entry.sftp()
-            }) else {
-              return;
-            };
-            let directory = folder_path.get();
-            let picked = pick_paths(OpenDialog::folders().multiple(false));
-            spawn(async move {
-              match picked.await {
-                Ok(Some(paths)) => {
-                  for local in paths {
-                    let Some(name) = local.file_name().map(|name| name.to_string_lossy().into_owned()) else {
-                      continue;
-                    };
-                    let remote = zhimaterm_session::sftp::remote_join(&directory, &name);
-                    enqueue_upload(sftp.clone(), local, remote, true, folder_transfers).await;
-                  }
-                }
-                Ok(None) => {}
-                Err(message) => upload_error.set(Some(message)),
-              }
-            });
+              view()
+                .absolute()
+                .inset_0()
+                .pointer_events(PointerEvents::Auto)
+                .on_press(|| {})
+                .into_element()
+            }
           })),
       )
       .child(
@@ -1644,80 +1604,21 @@ impl SftpBrowser {
                       },
                     )
                     .element_ref(&row_ref)
-                    // 条目右键菜单（ADR-023）：下载/重命名/—/删除，作用于右键
-                    // 选中的条目；右键先置键盘选中。确认链路与操作按钮同源
-                    // （ADR-002）。
+                    // 条目右键菜单（ADR-023）：动作与分隔线由统一菜单层渲染；
+                    // 右键先置键盘选中。
                     .on_context_menu({
+                      let menu_state = state.clone();
                       let menu_row = row.clone();
                       let menu_selected = selected;
-                      let menu_transfers = transfers;
-                      let menu_error = error;
                       let menu_entry = state.active_entry().map(|entry| entry.id).unwrap_or(0);
-                      let menu_modal = state.modal;
                       move |event: &ContextMenuEvent| {
                         menu_selected.set(Some(index));
-                        let row = menu_row.clone();
-                        let download = {
-                          let row = row.clone();
-                          let transfers = menu_transfers;
-                          let error = menu_error;
-                          MenuItem::new("下载").on_select(move || {
-                            let remote = row.path.clone();
-                            let name = row.name.clone();
-                            // 文件走「存储为」，目录选目标父目录后整棵下载
-                            // （GPUI 基线：一个入口按条目类型分派）。
-                            if row.is_dir {
-                              let picked = pick_paths(OpenDialog::folders().multiple(false));
-                              spawn(async move {
-                                match picked.await {
-                                  Ok(Some(parents)) => {
-                                    for parent in parents {
-                                      let local = parent.join(&name);
-                                      enqueue_download(remote.clone(), local, true, transfers);
-                                    }
-                                  }
-                                  Ok(None) => {}
-                                  Err(message) => error.set(Some(message)),
-                                }
-                              });
-                            } else {
-                              let picked = pick_save_path(SaveDialog::new().file_name(name));
-                              spawn(async move {
-                                match picked.await {
-                                  Ok(Some(local)) => enqueue_download(remote, local, false, transfers),
-                                  Ok(None) => {}
-                                  Err(message) => error.set(Some(message)),
-                                }
-                              });
-                            }
-                          })
-                        };
-                        let rename = {
-                          let row = row.clone();
-                          let modal = menu_modal;
-                          let entry = menu_entry;
-                          MenuItem::new("重命名").on_select(move || {
-                            modal.set(Modal::SftpRename {
-                              entry,
-                              row: row.clone(),
-                            });
-                          })
-                        };
-                        let remove = {
-                          let row = row.clone();
-                          let modal = menu_modal;
-                          let entry = menu_entry;
-                          MenuItem::new("删除").on_select(move || {
-                            modal.set(Modal::SftpDelete {
-                              entry,
-                              row: row.clone(),
-                            });
-                          })
-                        };
-                        // 删除是销毁性动作：分隔线隔开，误触代价与上面两项
-                        // 不对称（GPUI 基线同款分组）。
-                        let items = vec![download, rename, MenuItem::separator(), remove];
-                        let _answer = popup_menu_at(items, event.page_position);
+                        menu_state.context_menu.set(Some(ContextMenu::SftpEntry {
+                          entry: menu_entry,
+                          row: menu_row.clone(),
+                          x: event.page_position.x.0,
+                          y: event.page_position.y.0,
+                        }));
                       }
                     })
                     .child(if row.is_dir {
@@ -1792,93 +1693,20 @@ impl SftpBrowser {
       )
       .child(dynamic({
         let state = self.state.clone();
-        let error = self.error;
-        let refresh = self.refresh;
-        move || {
-          let Some(pending) = transfers.get().first().cloned() else {
-            return view().into_element();
-          };
-          let confirm_state = state.clone();
-          let confirm_pending = pending.clone();
-          view()
-            .flex_col()
-            .gap_1()
-            .p_2()
-            .rounded(px(5.0))
-            .border_1()
-            // 表面卡不是控件：描边走 default 档（border_control 是控件描边）。
-            .border_color(move || color(zhimaterm_ui::theme::tokens().border_default))
-            .bg(move || color(zhimaterm_ui::theme::tokens().bg_row))
-            .child(
-              text(pending.message())
-                .text_size(ui_text(10.0))
-                .text_color(move || color(zhimaterm_ui::theme::tokens().fg)),
-            )
-            .child(
-              view()
-                .flex_row()
-                .gap_1()
-                .child(secondary_button("取消", {
-                  move || {
-                    transfers.update(|queue| {
-                      queue.remove(0);
-                    })
-                  }
-                }))
-                .child(primary_button("开始传输", move || {
-                  let Some(sftp) = confirm_state.active_entry().and_then(|entry| {
-                    entry.sftp_ready.get();
-                    entry.sftp()
-                  }) else {
-                    return;
-                  };
-                  let pending = confirm_pending.clone();
-                  spawn(async move {
-                    let result = if pending.upload {
-                      if pending.tree {
-                        sftp.start_upload_tree(pending.local, pending.remote).await.map(|_| ())
-                      } else {
-                        sftp
-                          .start_upload(pending.local, pending.remote, pending.overwrite)
-                          .await
-                          .map(|_| ())
-                      }
-                    } else if pending.tree {
-                      sftp
-                        .start_download_tree(pending.remote, pending.local, pending.overwrite)
-                        .await
-                        .map(|_| ())
-                    } else {
-                      sftp
-                        .start_download(pending.remote, pending.local, pending.overwrite)
-                        .await
-                        .map(|_| ())
-                    };
-                    match result {
-                      Ok(()) => transfers.update(|queue| {
-                        queue.remove(0);
-                      }),
-                      Err(message) => error.set(Some(message)),
-                    }
-                    refresh.update(|tick| *tick += 1);
-                  });
-                })),
-            )
-            .into_element()
-        }
-      }))
-      .child(dynamic({
-        let state = self.state.clone();
         move || {
           let entry = state.active_entry();
           let progress = entry
             .as_ref()
             .map(|entry| entry.sftp_progress.get())
             .unwrap_or_default();
-          let tasks = entry.as_ref().map(|entry| entry.sftp_tasks.get()).unwrap_or_default();
+          if progress.is_empty() {
+            return view().into_element();
+          }
           view()
             .flex_col()
             .gap_1()
+            .px(px(8.0))
+            .pb(px(8.0))
             .children(progress.into_iter().map(|row| {
               let cancel_state = state.clone();
               let label = match row.total {
@@ -1907,12 +1735,6 @@ impl SftpBrowser {
                     sftp.cancel_task(row.task);
                   }
                 }))
-                .into_element()
-            }))
-            .children(tasks.into_iter().rev().take(5).map(|task| {
-              text(task)
-                .text_size(ui_text(10.0))
-                .text_color(move || color(zhimaterm_ui::theme::tokens().fg_muted))
                 .into_element()
             }))
             .into_element()

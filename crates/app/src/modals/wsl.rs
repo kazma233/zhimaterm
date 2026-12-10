@@ -1,5 +1,5 @@
 //! WSL 管理弹窗：列表/安装/分发版设置三视图换页、wsl.conf GUI、在线安装。
-//! 全部入口 Windows-only；非 Windows 平台是空实现。
+//! 模块只在 Windows 编译（见 `modals/mod.rs`），WSL 域在其他平台不存在。
 
 use crate::state::{AppState, Modal, WslView};
 use nsh_base::{SelectEvent, SelectItem, select};
@@ -10,8 +10,8 @@ use zhimaterm_base::format::human_bytes;
 use zhimaterm_local::wsl::WslConfSettings;
 use zhimaterm_ui::scale::ui_text;
 use zhimaterm_ui::widgets::{
-  SELECT_ITEM_CLASS, banner, color, h_divider, kv_row, modal_card_sized, secondary_button, select_popup_style,
-  text_input, v_divider,
+  SELECT_ITEM_CLASS, SELECT_LIST_CLASS, banner, color, h_divider, kv_row, modal_card_sized, secondary_button,
+  select_popup_style, text_input, v_divider,
 };
 
 use super::settings::select_trigger;
@@ -736,6 +736,7 @@ pub(super) fn WslManagerModal() -> impl IntoElement {
               .placeholder("点击选择 Distribution")
               .disabled(!ready)
               .popup_style(select_popup_style)
+              .list_class(SELECT_LIST_CLASS)
               .item_class(SELECT_ITEM_CLASS)
               .items(items)
               .value(move || {
@@ -1985,11 +1986,6 @@ fn wsl_version_summary(output: &str) -> Option<(String, Option<String>)> {
   let first: String = (*lines.first()?).to_owned();
   let kernel = lines.get(1).map(|line| (*line).to_owned());
   Some((first, kernel))
-}
-
-#[cfg(not(windows))]
-pub(super) fn wsl_manager_modal() -> impl IntoElement {
-  view()
 }
 
 #[cfg(all(test, windows))]

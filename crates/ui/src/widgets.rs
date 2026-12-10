@@ -3,6 +3,8 @@
 //! 这些组件只认 [`super::theme`] 的 token，不认识任何业务类型（ADR-072）；
 //! 业务视图在 `crates/app` 里组合它们。
 
+use std::rc::Rc;
+
 use nsh_base::hover_card;
 use nsh_core::{
   element::{AccessibilityRole, AnyElement, ImageSrc, input},
@@ -297,6 +299,25 @@ pub fn h_divider() -> impl IntoElement {
     .into_element()
 }
 
+/// 悬浮提示气泡：nsh 的 `.tooltip(..)` 只把内容原样画出来，不给底色；
+/// 这里统一用面板底 + 前景色 + 描边，避免黑底黑字。
+pub fn tooltip_bubble(label: impl IntoReactive<SharedString>) -> AnyElement {
+  view()
+    .px(px(8.0))
+    .py(px(4.0))
+    .rounded(px(5.0))
+    .border_1()
+    .border_color(move || color(tokens().border_default))
+    .bg(move || color(tokens().bg_panel))
+    .shadow_md()
+    .child(
+      text(label)
+        .text_size(ui_text(10.0))
+        .text_color(move || color(tokens().fg)),
+    )
+    .into_element()
+}
+
 /// 28×28 SVG 图标按钮：工具栏动作（SFTP 的上级/刷新/历史/传输），外框与
 /// [`icon_button`] 相同，图标用 `currentColor` 跟随主题。
 pub fn icon_svg(markup: &'static str, label: &'static str, on_press: impl Fn() + 'static) -> impl IntoElement {
@@ -309,7 +330,7 @@ pub fn icon_svg(markup: &'static str, label: &'static str, on_press: impl Fn() +
     .active(|s| s.opacity(0.7))
     .role(AccessibilityRole::Button)
     .label(label)
-    .tooltip(text(label))
+    .tooltip(tooltip_bubble(label))
     .on_press(on_press)
     .child(
       svg(ImageSrc::svg_markup(markup))
@@ -317,6 +338,109 @@ pub fn icon_svg(markup: &'static str, label: &'static str, on_press: impl Fn() +
         .pointer_events(PointerEvents::None)
         .text_color(move || color(tokens().fg_secondary)),
     )
+}
+
+/// 右键菜单的一项：动作或分隔线。动作回调自行负责收菜单与派发业务。
+pub enum ContextMenuPart {
+  Action {
+    label: SharedString,
+    danger: bool,
+    on_press: Rc<dyn Fn()>,
+  },
+  Separator,
+}
+
+impl ContextMenuPart {
+  pub fn action(label: impl Into<SharedString>, on_press: impl Fn() + 'static) -> Self {
+    Self::Action {
+      label: label.into(),
+      danger: false,
+      on_press: Rc::new(on_press),
+    }
+  }
+
+  pub fn danger(label: impl Into<SharedString>, on_press: impl Fn() + 'static) -> Self {
+    Self::Action {
+      label: label.into(),
+      danger: true,
+      on_press: Rc::new(on_press),
+    }
+  }
+
+  pub fn separator() -> Self {
+    Self::Separator
+  }
+}
+
+/// 指针处锚定的右键菜单卡片：调用方放进全窗遮罩并按指针位置摆位。
+/// 条目强制单行居中，避免文字落在行顶；卡片自己吃掉按压，点空白不关菜单。
+pub fn context_menu(x: f32, y: f32, parts: Vec<ContextMenuPart>) -> AnyElement {
+  // 指针靠近窗口边缘时向内收，菜单不能被窗口裁掉（尤其底边的删除项）。
+  const MENU_WIDTH: f32 = 120.0;
+  const MENU_MARGIN: f32 = 6.0;
+  let menu_height = 8.0
+    + parts
+      .iter()
+      .map(|part| match part {
+        ContextMenuPart::Action { .. } => 26.0,
+        ContextMenuPart::Separator => 9.0,
+      })
+      .sum::<f32>()
+    + 2.0;
+  let surface = window();
+  let x = x.clamp(
+    MENU_MARGIN,
+    (surface.width.0 - MENU_WIDTH - MENU_MARGIN).max(MENU_MARGIN),
+  );
+  let y = y.clamp(
+    MENU_MARGIN,
+    (surface.height.0 - menu_height - MENU_MARGIN).max(MENU_MARGIN),
+  );
+  view()
+    .test_id("context-menu")
+    .absolute()
+    .left(px(x))
+    .top(px(y))
+    .w(px(MENU_WIDTH))
+    .p(px(4.0))
+    .flex_col()
+    .rounded(px(8.0))
+    .border_1()
+    .border_color(move || color(tokens().border_default))
+    .bg(move || color(tokens().bg_panel))
+    .shadow_md()
+    .on_press(|| {})
+    .children(parts.into_iter().map(|part| {
+      match part {
+        ContextMenuPart::Separator => view()
+          .h(px(1.0))
+          .mx(px(4.0))
+          .my(px(4.0))
+          .bg(move || color(tokens().border_subtle))
+          .into_element(),
+        ContextMenuPart::Action {
+          label,
+          danger,
+          on_press,
+        } => view()
+          .h(px(26.0))
+          .px(px(8.0))
+          .flex_row()
+          .items_center()
+          .rounded(px(4.0))
+          .role(AccessibilityRole::Button)
+          .hover(|s| s.bg(move || color(tokens().bg_hover)))
+          .active(|s| s.opacity(0.75))
+          .on_press(move || on_press())
+          .child(
+            text(label)
+              .text_size(ui_text(11.0))
+              .text_color(move || color(if danger { tokens().danger_text } else { tokens().fg })),
+          )
+          .into_element(),
+      }
+    }))
+    .into_element()
 }
 
 /// 浮动卡片基座：锚定浮层（搜索条、toast、转发浮层、进程详情、主题面板）
@@ -343,6 +467,10 @@ pub fn select_popup_style<S: Styled>(s: S) -> S {
 /// （浮层 rounded 6 − 边框 1 − 内衬 4 ≈ 2px）。
 pub const SELECT_ITEM_CLASS: &str = "px-2 py-1 rounded-xs focus:bg-accent selected:bg-accent";
 
+/// [`select_popup_style`] 配套的列表高度：nsh 的下拉只受窗口可用空间约束，
+/// 字体这类长列表会铺满整窗；这里按常规菜单高度封顶，其余行走列表滚动。
+pub const SELECT_LIST_CLASS: &str = "max-h-80";
+
 /// 图标按钮：方形、无文字，悬停有底色。
 pub fn icon_button(glyph: &'static str, label: &'static str, on_press: impl Fn() + 'static) -> impl IntoElement {
   view()
@@ -354,7 +482,7 @@ pub fn icon_button(glyph: &'static str, label: &'static str, on_press: impl Fn()
     .active(|s| s.opacity(0.7))
     .role(AccessibilityRole::Button)
     .label(label)
-    .tooltip(text(label))
+    .tooltip(tooltip_bubble(label))
     .on_press(on_press)
     .child(
       text(glyph)
@@ -375,7 +503,7 @@ pub fn header_icon_button(glyph: &'static str, label: &'static str, on_press: im
     .active(|s| s.opacity(0.7))
     .role(AccessibilityRole::Button)
     .label(label)
-    .tooltip(text(label))
+    .tooltip(tooltip_bubble(label))
     .on_press(on_press)
     .child(
       text(glyph)
@@ -416,7 +544,7 @@ fn header_icon_svg_impl(
     .active(|s| s.opacity(0.7))
     .role(AccessibilityRole::Button)
     .label(label)
-    .tooltip(text(label))
+    .tooltip(tooltip_bubble(label))
     .on_press(on_press)
     .child(
       svg(ImageSrc::svg_markup(markup))
@@ -640,10 +768,11 @@ pub fn modal_card_sized(
     )
 }
 
-/// 全屏遮罩 + 居中内容；点遮罩触发 `on_press`（通常是关闭）。内容层与
-/// 遮罩并列，点卡片不会穿透。
+/// 全屏遮罩 + 居中内容；点遮罩触发 `on_press`（通常是关闭）。内容层单独
+/// 消费按压，卡片里的空白处不会冒泡到遮罩——只有点卡片外才关闭。
 pub fn backdrop(on_press: impl Fn() + 'static, content: impl IntoElement) -> impl IntoElement {
   view()
+    .test_id("modal-backdrop")
     .absolute()
     .top_0()
     .bottom_0()
@@ -653,7 +782,7 @@ pub fn backdrop(on_press: impl Fn() + 'static, content: impl IntoElement) -> imp
     .justify_center()
     .bg(move || alpha(tokens().overlay))
     .on_press(on_press)
-    .child(content)
+    .child(view().on_press(|| {}).child(content))
 }
 
 /// 一行列表项的外层样式（选中/悬停/按下）。

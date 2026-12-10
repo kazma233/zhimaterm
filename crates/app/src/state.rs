@@ -10,6 +10,7 @@ use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use nsh_base::{Terminal, TerminalApi};
 use nsh_core::element::ElementRef;
@@ -55,6 +56,9 @@ pub enum Modal {
   History(usize),
   Trust(usize),
   Password(usize),
+  /// 运行段的进程详情（entry id）：行数据在 `probe_selected`，与列表高亮同源。
+  ProcessDetail(usize),
+  #[cfg(windows)]
   WslManager,
   /// 给指定会话新增一条运行中转发规则。
   ForwardForm(usize),
@@ -72,6 +76,10 @@ pub enum Modal {
   SftpDelete {
     entry: usize,
     row: RemoteRow,
+  },
+  /// 传输确认：队首的待确认上传/下载，确认后逐个放行。
+  SftpTransfer {
+    entry: usize,
   },
   ConfirmClose {
     tab: usize,
@@ -99,6 +107,7 @@ pub enum ConnectView {
 /// 设置是管理页内叠起的子层。放外壳状态同 ConnectView 的理由：全局 Esc
 /// 子层「退一层」回列表而不是直接关掉整个弹窗；nsh 没有 GPUI 的浮层栈，
 /// 子模态在此用同一张卡片换页实现（ADR-073 修订）。
+#[cfg(windows)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum WslView {
   #[default]
@@ -178,6 +187,29 @@ pub struct RemoteRow {
   /// 符号链接：行首画「指向别处」的小箭头（GPUI 基线的 ⇱ 换 SVG）。
   pub is_symlink: bool,
   pub size: Option<u64>,
+}
+
+/// 侧栏右键菜单：会话行只有重命名；SFTP 行是下载/重命名/删除。
+/// 位置是指针在窗口里的页面坐标，渲染由侧栏根部的统一菜单层消费。
+#[derive(Clone, Debug, PartialEq)]
+pub enum ContextMenu {
+  SessionRename {
+    tab: usize,
+    x: f32,
+    y: f32,
+  },
+  SftpEntry {
+    entry: usize,
+    row: RemoteRow,
+    x: f32,
+    y: f32,
+  },
+  /// SFTP 顶栏的统一上传入口：文件/文件夹两种选择共用一个按钮。
+  SftpUpload {
+    entry: usize,
+    x: f32,
+    y: f32,
+  },
 }
 
 /// 每个 SSH 会话各自的 SFTP 浏览状态：路径、列表与确认层都按会话隔离。
@@ -301,7 +333,6 @@ pub struct SessionEntry {
   pub foreground: RefCell<Option<Rc<zhimaterm_local::pty::ForegroundProbe>>>,
   pub sftp_ready: Signal<u64>,
   pub sftp_progress: Signal<Vec<TransferRow>>,
-  pub sftp_tasks: Signal<Vec<String>>,
   pub monitor: Signal<Option<MonitorSample>>,
   pub monitor_error: Signal<Option<String>>,
   /// SSH 监控的 CPU/MEM 历史（30 槽，ADR-074 §6）：迷你曲线按拍推进。
@@ -364,6 +395,12 @@ impl SessionEntry {
   /// 运行段是否需要提示：转发规则下发失败（含 agent 转发失败，ADR-067）。
   pub fn forward_attention(&self) -> bool {
     self.forward_agent_error.get().is_some() || self.forward_rules.get().iter().any(|view| view.failed.is_some())
+  }
+
+  /// 已结束的 SFTP 操作落入操作记录：任务事件与直接删除共用这一条写入路径。
+  pub fn record_history(&self, item: TaskItem) {
+    self.history.borrow_mut().record(item);
+    self.history_rev.update(|rev| *rev += 1);
   }
 
   /// 监控样本进历史：容量 30 槽（2s×30 = 最近 1 分钟，GPUI 基线同款）。
@@ -646,8 +683,10 @@ pub struct AppState {
   /// SSH 连接弹窗当前视图；Esc 的「退一层」语义依赖它（见 [`ConnectView`]）。
   pub connect_view: Signal<ConnectView>,
   /// WSL 管理弹窗当前视图（见 [`WslView`]）。
+  #[cfg(windows)]
   pub wsl_view: Signal<WslView>,
   /// WSL 安装镜像下拉展开时为真：Esc 先收下拉，与设置下拉同一让位口径。
+  #[cfg(windows)]
   pub wsl_dropdown_open: Signal<bool>,
   pub search_open: Signal<bool>,
   pub search_query: Signal<String>,
@@ -657,6 +696,9 @@ pub struct AppState {
   pub settings_error: Signal<Option<String>>,
   /// 设置页有下拉展开：全局 Esc/Enter 要让给下拉，不能直接关模态或提交。
   pub settings_dropdown_open: Signal<bool>,
+  /// 下拉刚被「点外部」收起的时间：nsh 在按下时先收下拉，同一击的抬起
+  /// 仍会到模态遮罩，不能让它把设置模态一起关掉（只吞这一击）。
+  settings_press_outside_at: Cell<Option<Instant>>,
   /// 侧栏会话行拖拽排序的临时状态（手势结束即清空）。
   pub tab_drag: Signal<Option<TabDragState>>,
   /// 格焦点变化代数：终端格 focused 闭包与焦点 effect 的唯一订阅源。焦点
@@ -666,9 +708,9 @@ pub struct AppState {
   /// 会话列表聚焦请求代数：⌘⇧E 切段后列表下一帧才挂载，根层 effect 按代数
   /// 重试（与 SFTP 列表聚焦同一模式）。
   pub session_list_focus_request: Signal<u64>,
-  /// 侧栏会话行的右键锚定菜单：`Some((tab_id, x, y))` 时在应用根部 overlay
-  /// 画「遮罩 + 指针处菜单」（ADR-074 §3）；开任何模态即收。
-  pub sidebar_menu: Signal<Option<(usize, f32, f32)>>,
+  /// 侧栏右键锚定菜单：在应用根部 overlay 画「遮罩 + 指针处菜单」
+  /// （ADR-074 §3）；开任何模态即收。
+  pub context_menu: Signal<Option<ContextMenu>>,
   /// 会话列表容器是否持有键盘焦点（列表自身 on_focus/on_blur，非 focus-within）:
   /// 为真时终端格的自动对焦 effect 跳过，方向键切换会话焦点留在列表（ADR-061）。
   pub session_list_focused: Signal<bool>,
@@ -727,7 +769,9 @@ impl AppState {
       filter: signal(String::new()),
       modal: signal(Modal::None),
       connect_view: signal(ConnectView::List),
+      #[cfg(windows)]
       wsl_view: signal(WslView::List),
+      #[cfg(windows)]
       wsl_dropdown_open: signal(false),
       search_open: signal(false),
       search_query: signal(String::new()),
@@ -736,10 +780,11 @@ impl AppState {
       settings: RefCell::new(store),
       settings_error: signal(settings_error),
       settings_dropdown_open: signal(false),
+      settings_press_outside_at: Cell::new(None),
       tab_drag: signal(None),
       focus_rev: signal(0),
       session_list_focus_request: signal(0),
-      sidebar_menu: signal(None),
+      context_menu: signal(None),
       session_list_focused: signal(false),
       session_list_ref: RefCell::new(None),
       terminal_refs: RefCell::new(HashMap::new()),
@@ -916,6 +961,7 @@ impl AppState {
         return;
       }
       // WSL 子层（新增安装/分发版设置）同理退一层；镜像下拉展开时先收下拉
+      #[cfg(windows)]
       Modal::WslManager => {
         if self.wsl_dropdown_open.get() {
           return;
@@ -935,10 +981,14 @@ impl AppState {
           entry.answer_password(None);
         }
       }
+      Modal::ProcessDetail(_) => self.close_process_detail(),
+      Modal::SftpTransfer { entry } => {
+        self.sftp_view(entry).transfers.update(|queue| queue.clear());
+      }
       _ => {}
     }
     // 右键菜单与模态互斥（ADR-074 §3）：模态关闭路径顺带收菜单。
-    self.sidebar_menu.set(None);
+    self.context_menu.set(None);
     self.modal.set(Modal::None);
   }
 
@@ -1046,7 +1096,8 @@ impl AppState {
       }
       self.probe_entry.set(wanted_id);
       self.probe_wanted.set(wanted_id);
-      self.probe_selected.set(None);
+      // 采样目标换了，详情里的行与结束确认都已失效；模态若开着随之关闭。
+      self.close_process_detail();
     }
     if let Some(entry) = wanted {
       entry.start_probe();
@@ -1446,7 +1497,6 @@ impl AppState {
         foreground: RefCell::new(None),
         sftp_ready: signal(0),
         sftp_progress: signal(Vec::new()),
-        sftp_tasks: signal(Vec::new()),
         monitor: signal(None),
         monitor_error: signal(None),
         monitor_cpu_history: RefCell::new(VecDeque::new()),
@@ -1489,6 +1539,7 @@ impl AppState {
     let probe_run = self.sidebar;
     let probe_wanted = self.probe_wanted;
     let entry_id = entry.id;
+    let sftp_refresh = self.sftp_view(entry_id).refresh;
     let credential_id = entry.credential_id.clone();
     spawn(async move {
       while let Some(event) = events.recv().await {
@@ -1537,7 +1588,6 @@ impl AppState {
             ControlEvent::SftpReady(handle, sftp_events) => {
               *entry.sftp.borrow_mut() = Some(handle);
               entry.sftp_ready.update(|ready| *ready += 1);
-              let tasks = entry.sftp_tasks;
               let progress = entry.sftp_progress;
               let history_entry = entry.clone();
               spawn(async move {
@@ -1570,13 +1620,15 @@ impl AppState {
                         (text.clone(), TaskState::Cancelled(text))
                       }
                     };
-                    tasks.update(|list| {
-                      list.push(text.clone());
-                      if list.len() > 20 {
-                        list.remove(0);
-                      }
-                    });
-                    history_entry.history.borrow_mut().record(TaskItem {
+                    // 失败才弹全局提示；成功留给列表刷新与操作记录，不再在
+                    // 面板底部堆「已上传 …」这类成功回执。
+                    if matches!(&state, TaskState::Failed(_)) {
+                      set_timed_toast(toast, text.clone());
+                    }
+                    if matches!(&state, TaskState::Completed(_)) {
+                      sftp_refresh.update(|tick| *tick += 1);
+                    }
+                    history_entry.record_history(TaskItem {
                       id: task,
                       label: text,
                       unit: ProgressUnit::Bytes,
@@ -1586,7 +1638,6 @@ impl AppState {
                       state,
                       finished_at: Some(chrono::Local::now()),
                     });
-                    history_entry.history_rev.update(|rev| *rev += 1);
                   }
                 }
               });
@@ -1846,7 +1897,45 @@ impl AppState {
     self.modal.set(Modal::Connect);
   }
 
+  /// 下拉被点外部收起：记下这一击，供遮罩在随后的抬起里让位。
+  pub fn note_settings_press_outside(&self) {
+    self.settings_press_outside_at.set(Some(Instant::now()));
+  }
+
+  /// 点遮罩是否应关闭设置模态：下拉展开中或刚被同一击收起时都不关。
+  pub fn settings_backdrop_closes(&self) -> bool {
+    if self.settings_dropdown_open.get() {
+      return false;
+    }
+    let from_dropdown_press = self
+      .settings_press_outside_at
+      .get()
+      .is_some_and(|at| at.elapsed() < Duration::from_millis(300));
+    if from_dropdown_press {
+      self.settings_press_outside_at.set(None);
+      return false;
+    }
+    true
+  }
+
+  /// 打开进程详情模态：行来自运行段列表，选择信号与列表高亮共用。
+  pub fn open_process_detail(&self, entry: usize, row: ProcessRow) {
+    self.probe_kill_confirm.set(None);
+    self.probe_selected.set(Some(row));
+    self.modal.set(Modal::ProcessDetail(entry));
+  }
+
+  /// 关闭进程详情：选择、结束确认与模态一起收掉，避免留下孤儿状态。
+  pub fn close_process_detail(&self) {
+    self.probe_selected.set(None);
+    self.probe_kill_confirm.set(None);
+    if matches!(self.modal.get(), Modal::ProcessDetail(_)) {
+      self.modal.set(Modal::None);
+    }
+  }
+
   /// 打开 WSL 管理弹窗：恒落在分发版列表（ADR-056）。
+  #[cfg(windows)]
   pub fn open_wsl_manager(&self) {
     self.wsl_view.set(WslView::List);
     self.wsl_dropdown_open.set(false);

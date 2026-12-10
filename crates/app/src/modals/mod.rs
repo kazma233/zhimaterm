@@ -16,13 +16,15 @@ mod forward;
 mod misc;
 mod settings;
 mod sftp;
+#[cfg(windows)]
 mod wsl;
 
 use connect::{connect_modal, password_modal, trust_modal};
 use forward::forward_form_modal;
-use misc::{confirm_close, history_modal, rename_tab_modal, shortcuts_modal, theme_modal};
+use misc::{confirm_close, history_modal, process_detail_modal, rename_tab_modal, shortcuts_modal, theme_modal};
 use settings::settings_modal;
-use sftp::{sftp_delete_modal, sftp_mkdir_modal, sftp_rename_modal};
+use sftp::{sftp_delete_modal, sftp_mkdir_modal, sftp_rename_modal, sftp_transfer_modal};
+#[cfg(windows)]
 use wsl::wsl_manager_modal;
 
 #[component]
@@ -37,12 +39,19 @@ pub fn ModalLayer() -> impl IntoElement {
     Modal::History(id) => history_modal(state.clone(), id),
     Modal::Trust(id) => trust_modal(state.clone(), id),
     Modal::Password(id) => password_modal(state.clone(), id),
+    Modal::ProcessDetail(id) => process_detail_modal(state.clone(), id),
+    #[cfg(windows)]
     Modal::WslManager => wsl_manager_modal().into_element(),
     Modal::ForwardForm(entry) => forward_form_modal().entry(entry).into_element(),
     Modal::RenameTab(tab) => rename_tab_modal().tab(tab).into_element(),
     Modal::SftpRename { entry, row } => sftp_rename_modal(state.clone(), entry, row),
     Modal::SftpMkdir { entry } => sftp_mkdir_modal(state.clone(), entry),
     Modal::SftpDelete { entry, row } => sftp_delete_modal(state.clone(), entry, row),
+    Modal::SftpTransfer { entry } => {
+      // 队列变化要重建模态：确认一个后队首换成下一条，模态本身不变。
+      let _ = state.sftp_view(entry).transfers.get();
+      sftp_transfer_modal(state.clone(), entry)
+    }
     Modal::ConfirmClose { tab, pane } => confirm_close(state.clone(), tab, pane),
   })
 }

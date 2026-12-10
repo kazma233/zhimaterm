@@ -131,14 +131,23 @@ fn app_mounts_and_switches_theme() {
   app.press("SSH 会话").unwrap();
   app.wait_for("新建连接").unwrap();
   app.wait_for("server-00").unwrap();
-  let list_height = app
-    .screen()
-    .layout_nodes()
-    .into_iter()
+  let nodes = app.screen().layout_nodes();
+  let card = nodes
+    .iter()
+    .find(|node| node.test_id.as_deref() == Some("connect-card"))
+    .expect("连接模态卡片");
+  let list = nodes
+    .iter()
     .find(|node| node.test_id.as_deref() == Some("connect-list"))
-    .map(|node| f32::from(node.bounds.size.height))
-    .unwrap_or(0.0);
+    .expect("连接列表滚动区");
+  let list_height = f32::from(list.bounds.size.height);
   assert!(list_height > 300.0, "24 条保存的连接应把列表撑到封顶后内部滚动");
+  let card_right = f32::from(card.bounds.origin.x) + f32::from(card.bounds.size.width);
+  let list_right = f32::from(list.bounds.origin.x) + f32::from(list.bounds.size.width);
+  assert!(
+    (card_right - list_right).abs() < 2.0,
+    "列表滚动条贴卡片右缘：card={card_right} list={list_right}"
+  );
   app.press("新建连接").unwrap();
   for text in [
     "目标",

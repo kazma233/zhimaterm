@@ -14,7 +14,6 @@ pub const REFRESH: &str = include_str!("../assets/icons/refresh.svg");
 pub const HISTORY: &str = include_str!("../assets/icons/history.svg");
 pub const PLUS: &str = include_str!("../assets/icons/plus.svg");
 pub const UPLOAD: &str = include_str!("../assets/icons/upload.svg");
-pub const FOLDER_UP: &str = include_str!("../assets/icons/folder-up.svg");
 pub const CHEVRON_DOWN: &str = include_str!("../assets/icons/chevron-down.svg");
 pub const CHEVRON_UP: &str = include_str!("../assets/icons/chevron-up.svg");
 pub const SYMLINK: &str = include_str!("../assets/icons/symlink.svg");

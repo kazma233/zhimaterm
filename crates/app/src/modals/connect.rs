@@ -1166,7 +1166,15 @@ fn connect_list_body(state: Rc<AppState>, fields: ConnectFields, owner: Rc<Owner
     .w_full()
     .flex_1()
     .min_h(px(0.0))
-    .child(scroll().test_id("connect-list").h_full().child(body))
+    // 卡片内容区自带 px_4 内边距；列表用负边距铺到卡片右缘，把 16px
+    // 内边距留给内容层——滚动条贴卡片边缘，不再悬在行动作文字旁。
+    .child(
+      scroll()
+        .test_id("connect-list")
+        .h_full()
+        .mx(px(-16.0))
+        .child(view().px(px(16.0)).child(body)),
+    )
     .into_element()
 }
 
@@ -1232,7 +1240,8 @@ fn connect_edit_body(fields: ConnectFields, state: Rc<AppState>, owner: Rc<Owner
     .w_full()
     .flex_1()
     .min_h(px(0.0))
-    .child(scroll().h_full().child(form))
+    // 同列表：表单滚动区铺到卡片边缘，内边距在表单内容层。
+    .child(scroll().h_full().mx(px(-16.0)).child(view().px(px(16.0)).child(form)))
     .into_element()
 }
 
@@ -1333,6 +1342,7 @@ pub(super) fn ConnectModal() -> impl IntoElement {
       dynamic(content),
       dynamic(actions),
     )
+    .test_id("connect-card")
     .min_w(px(520.0))
     .max_w(px(720.0))
     .h(height),

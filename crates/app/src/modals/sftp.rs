@@ -2,12 +2,70 @@
 
 use crate::state::{AppState, Modal, RemoteRow};
 use nsh_core::prelude::*;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use zhimaterm_recording::history::{ProgressUnit, TaskItem, TaskState};
 use zhimaterm_ui::scale::ui_text;
 use zhimaterm_ui::widgets::{color, error_text, modal_card, primary_button, secondary_button, text_input};
 
 use super::overlay;
+
+/// 请求-响应型操作（单文件/空目录删除、新建目录）没有任务 id：历史行用
+/// 固定 id，不会与 pump 分配的任务 id 冲突。
+const REQUEST_OP_ID: u64 = u64::MAX;
+
+fn request_history_item(label: String, ok_text: String, fail_prefix: &str, result: &Result<(), String>) -> TaskItem {
+  let state = match result {
+    Ok(()) => TaskState::Completed(ok_text),
+    Err(error) => TaskState::Failed(format!("{fail_prefix}：{error}")),
+  };
+  TaskItem {
+    id: REQUEST_OP_ID,
+    label,
+    unit: ProgressUnit::Items,
+    done: u64::from(result.is_ok()),
+    total: Some(1),
+    current: None,
+    state,
+    finished_at: Some(chrono::Local::now()),
+  }
+}
+
+fn record_request_outcome(state: &Rc<AppState>, entry_id: usize, item: TaskItem) {
+  let Some(entry) = state.entry_by_id(entry_id) else {
+    return;
+  };
+  entry.record_history(item);
+}
+
+/// 直接删除的终态落操作记录：成功失败都记，失败原因可追溯（GPUI 基线）。
+fn record_delete_outcome(
+  state: &Rc<AppState>,
+  entry_id: usize,
+  label: String,
+  path: &Path,
+  result: &Result<(), String>,
+) {
+  record_request_outcome(
+    state,
+    entry_id,
+    request_history_item(label, format!("已删除 {}", path.display()), "删除失败", result),
+  );
+}
+
+/// 新建目录同属请求-响应型操作：成功失败都落操作记录。
+fn record_mkdir_outcome(state: &Rc<AppState>, entry_id: usize, path: &Path, result: &Result<(), String>) {
+  record_request_outcome(
+    state,
+    entry_id,
+    request_history_item(
+      format!("新建目录 {}", path.display()),
+      format!("已创建 {}", path.display()),
+      "新建失败",
+      result,
+    ),
+  );
+}
 
 /// 重命名远端条目（ADR-002 / GPUI 基线）：模态里「源 → 新名」都看得见；
 /// 目标已存在即报错（由引擎保证），这里只做名字合法性校验。
@@ -125,7 +183,9 @@ pub(super) fn sftp_mkdir_modal(state: Rc<AppState>, entry_id: usize) -> AnyEleme
     let state = state.clone();
     let error = error;
     spawn(async move {
-      match sftp.mkdir(to, 0o755).await {
+      let result = sftp.mkdir(to.clone(), 0o755).await;
+      record_mkdir_outcome(&state, entry_id, &to, &result);
+      match result {
         Ok(()) => {
           state.sftp_view(entry_id).refresh.update(|tick| *tick += 1);
           state.modal.set(Modal::None);
@@ -188,9 +248,9 @@ pub(super) fn sftp_mkdir_modal(state: Rc<AppState>, entry_id: usize) -> AnyEleme
 pub(super) fn sftp_delete_modal(state: Rc<AppState>, entry_id: usize, row: RemoteRow) -> AnyElement {
   let close_state = state.clone();
   let apply_state = state.clone();
-  let name = row.name.clone();
   let remote = row.path.display().to_string();
   let is_dir = row.is_dir;
+  let label = if is_dir { "删除目录" } else { "删除" }.to_owned();
   let error = signal(None::<String>);
   let warning = if is_dir {
     "目录及其全部内容将被递归删除，无法恢复。"
@@ -207,17 +267,22 @@ pub(super) fn sftp_delete_modal(state: Rc<AppState>, entry_id: usize, row: Remot
     let apply_state = apply_state.clone();
     let error = error;
     let remote = row.path.clone();
+    let label = label.clone();
     spawn(async move {
       let result = if is_dir {
         match sftp.list(remote.clone()).await {
           Ok(entries) if entries.iter().all(|entry| entry.name == "." || entry.name == "..") => {
-            sftp.remove_dir(remote.clone()).await
+            let outcome = sftp.remove_dir(remote.clone()).await;
+            record_delete_outcome(&apply_state, entry_id, label.clone(), &remote, &outcome);
+            outcome
           }
           Ok(_) => sftp.start_delete_tree(remote.clone()).await.map(|_| ()),
           Err(message) => Err(message),
         }
       } else {
-        sftp.remove_file(remote.clone()).await
+        let outcome = sftp.remove_file(remote.clone()).await;
+        record_delete_outcome(&apply_state, entry_id, label.clone(), &remote, &outcome);
+        outcome
       };
       match result {
         Ok(()) => {
@@ -241,14 +306,9 @@ pub(super) fn sftp_delete_modal(state: Rc<AppState>, entry_id: usize, row: Remot
         .flex_col()
         .gap_2()
         .child(
-          text(name)
+          text(remote)
             .text_size(ui_text(12.0))
             .text_color(move || color(zhimaterm_ui::theme::tokens().fg)),
-        )
-        .child(
-          text(remote)
-            .text_size(ui_text(10.0))
-            .text_color(move || color(zhimaterm_ui::theme::tokens().fg_muted)),
         )
         .child(
           text(warning)
@@ -268,4 +328,144 @@ pub(super) fn sftp_delete_modal(state: Rc<AppState>, entry_id: usize, row: Remot
         .child(primary_button("删除", apply)),
     ),
   )
+}
+
+/// 传输确认：队首的上传/下载在全局模态里确认，取消只丢弃队首、继续下一个；
+/// 点遮罩/Esc 丢弃整个待确认队列。成功开始后刷新列表，失败留在卡内可重试。
+pub(super) fn sftp_transfer_modal(state: Rc<AppState>, entry: usize) -> AnyElement {
+  let sftp_view = state.sftp_view(entry);
+  let transfers = sftp_view.transfers;
+  let refresh = sftp_view.refresh;
+  let Some(pending) = transfers.get().first().cloned() else {
+    return view().into_element();
+  };
+  let error = signal(None::<String>);
+  let start_state = state.clone();
+  let pending_start = pending.clone();
+  let start = move || {
+    let Some(sftp) = start_state.entry_by_id(entry).and_then(|entry| {
+      entry.sftp_ready.get();
+      entry.sftp()
+    }) else {
+      return;
+    };
+    let state = start_state.clone();
+    let pending = pending_start.clone();
+    let error = error;
+    spawn(async move {
+      let result = if pending.upload {
+        if pending.tree {
+          sftp.start_upload_tree(pending.local, pending.remote).await.map(|_| ())
+        } else {
+          sftp
+            .start_upload(pending.local, pending.remote, pending.overwrite)
+            .await
+            .map(|_| ())
+        }
+      } else if pending.tree {
+        sftp
+          .start_download_tree(pending.remote, pending.local, pending.overwrite)
+          .await
+          .map(|_| ())
+      } else {
+        sftp
+          .start_download(pending.remote, pending.local, pending.overwrite)
+          .await
+          .map(|_| ())
+      };
+      match result {
+        Ok(()) => {
+          transfers.update(|queue| {
+            if !queue.is_empty() {
+              queue.remove(0);
+            }
+          });
+          refresh.update(|tick| *tick += 1);
+          if transfers.get().is_empty() {
+            state.modal.set(Modal::None);
+          }
+        }
+        Err(message) => error.set(Some(message)),
+      }
+    });
+  };
+  let cancel_state = state.clone();
+  let cancel = move || {
+    transfers.update(|queue| {
+      if !queue.is_empty() {
+        queue.remove(0);
+      }
+    });
+    if transfers.get().is_empty() {
+      cancel_state.modal.set(Modal::None);
+    }
+  };
+  overlay(
+    {
+      let state = state.clone();
+      move || {
+        state.sftp_view(entry).transfers.update(|queue| queue.clear());
+        state.modal.set(Modal::None);
+      }
+    },
+    modal_card(
+      if pending.overwrite {
+        "覆盖确认"
+      } else {
+        "传输确认"
+      },
+      view()
+        .flex_col()
+        .gap_2()
+        .child(
+          text(pending.message())
+            .text_size(ui_text(11.0))
+            .text_color(move || color(zhimaterm_ui::theme::tokens().fg)),
+        )
+        .child(dynamic(move || match error.get() {
+          Some(message) => error_text(message).into_element(),
+          None => view().into_element(),
+        })),
+      view()
+        .flex_row()
+        .gap_2()
+        .child(secondary_button("取消", cancel))
+        .child(primary_button("开始传输", start)),
+    ),
+  )
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  /// 请求-响应型操作没有任务事件：成功失败都要生成可追溯的历史终态。
+  #[test]
+  fn direct_history_records_delete_and_mkdir() {
+    let done = request_history_item(
+      "删除".to_owned(),
+      "已删除 /srv/start.sh".to_owned(),
+      "删除失败",
+      &Ok(()),
+    );
+    assert_eq!(done.id, REQUEST_OP_ID);
+    assert!(matches!(done.unit, ProgressUnit::Items));
+    assert_eq!(done.done, 1);
+    assert!(matches!(
+      &done.state,
+      TaskState::Completed(text) if text == "已删除 /srv/start.sh"
+    ));
+
+    let failed = request_history_item(
+      "新建目录 /srv/app".to_owned(),
+      "已创建 /srv/app".to_owned(),
+      "新建失败",
+      &Err("权限不足".to_owned()),
+    );
+    assert_eq!(failed.done, 0);
+    assert!(matches!(
+      &failed.state,
+      TaskState::Failed(text) if text == "新建失败：权限不足"
+    ));
+  }
 }

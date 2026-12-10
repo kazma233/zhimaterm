@@ -3,12 +3,13 @@
 use crate::state::{AppState, Modal};
 use nsh_core::prelude::*;
 use std::rc::Rc;
+use zhimaterm_base::format::human_bytes;
 use zhimaterm_base::input::{Scope, shortcut_reference};
 use zhimaterm_recording::history::state_marker;
 use zhimaterm_ui::scale::ui_text;
 use zhimaterm_ui::widgets::{
-  color, empty_state_panel, floating_card, key_badge, modal_card, primary_button, scroll_area, secondary_button,
-  text_input,
+  color, danger_button, empty_state_panel, floating_card, key_badge, modal_card, modal_card_sized, primary_button,
+  scroll_area, secondary_button, text_input,
 };
 
 use super::{overlay, section};
@@ -45,7 +46,11 @@ pub(super) fn ShortcutsModal() -> impl IntoElement {
       // 固定 max_h 会被 overflow_hidden 裁掉且滚不到。
       scroll_area(content),
       secondary_button("关闭", move || state.modal.set(Modal::None)),
-    ),
+    )
+    .test_id("shortcuts-card")
+    // modal_card 高度随内容走，而内容区里的 flex_1 滚动容器在自适应高度下
+    // 内蕴高度为 0；钉住高度后快捷键表才真正可见（否则只剩空白内容区）。
+    .h(px(560.0)),
   )
 }
 
@@ -61,6 +66,145 @@ fn shortcut_row(description: &'static str, keys: String) -> AnyElement {
         .text_color(move || color(zhimaterm_ui::theme::tokens().fg_secondary)),
     )
     .child(key_badge(keys))
+    .into_element()
+}
+
+/// 运行段的进程详情：走统一模态层（居中卡片 + 全窗遮罩），不再在侧栏
+/// 子树里画浮层。行数据与列表高亮共用 `probe_selected`，结束确认与模态
+/// 同生命周期；关闭路径统一收选择与确认，避免重开时残留。
+pub(super) fn process_detail_modal(state: Rc<AppState>, entry_id: usize) -> AnyElement {
+  let Some(row) = state.probe_selected.get() else {
+    return view().into_element();
+  };
+  let Some(entry) = state.entry_by_id(entry_id) else {
+    return view().into_element();
+  };
+  let pid = row.pid;
+  let exe_path = row.exe_path.clone();
+  let close_state = state.clone();
+  let confirm_state = state.clone();
+  let actions = view()
+    .w_full()
+    .flex_row()
+    .items_center()
+    .gap_2()
+    .children(if row.depth == 0 {
+      Some(
+        text("会话 shell 自身不能结束")
+          .text_size(ui_text(10.0))
+          .text_color(move || color(zhimaterm_ui::theme::tokens().fg_muted))
+          .into_element(),
+      )
+    } else {
+      Some(dynamic({
+        let confirm_state = confirm_state.clone();
+        let confirm_entry = entry.clone();
+        let entry_id = entry.id;
+        move || {
+          let confirming = confirm_state
+            .probe_kill_confirm
+            .get()
+            .is_some_and(|(id, pending, _)| id == entry_id && pending == pid);
+          if confirming {
+            view()
+              .flex_row()
+              .items_center()
+              .gap_1()
+              .child(
+                text("确认结束该进程？")
+                  .text_size(ui_text(10.0))
+                  .text_color(move || color(zhimaterm_ui::theme::tokens().danger_text)),
+              )
+              .child(danger_button("结束", {
+                let kill_state = confirm_state.clone();
+                let kill_entry = confirm_entry.clone();
+                let exe_path = exe_path.clone();
+                move || {
+                  let current = kill_entry.probe_rows.get();
+                  let still_there = current.iter().any(|row| row.pid == pid);
+                  if !still_there {
+                    kill_state.close_process_detail();
+                    kill_state.set_toast("进程已退出");
+                    return;
+                  }
+                  match kill_entry.kill_probe_process(pid, exe_path.as_deref()) {
+                    Ok(()) => {
+                      kill_state.probe_kill_confirm.set(None);
+                      kill_state.set_toast("已发送结束信号，等待进程退出…");
+                    }
+                    Err(message) => kill_state.set_toast(message),
+                  }
+                }
+              }))
+              .child(secondary_button("取消", {
+                let cancel_state = confirm_state.clone();
+                move || cancel_state.probe_kill_confirm.set(None)
+              }))
+              .into_element()
+          } else {
+            let request_state = confirm_state.clone();
+            let exe_path = exe_path.clone();
+            danger_button("结束进程", move || {
+              request_state
+                .probe_kill_confirm
+                .set(Some((entry_id, pid, exe_path.clone())));
+            })
+            .into_element()
+          }
+        }
+      }))
+    })
+    .child(view().flex_1())
+    .child(secondary_button("关闭", move || close_state.close_process_detail()));
+
+  overlay(
+    {
+      let state = state.clone();
+      move || state.close_process_detail()
+    },
+    modal_card_sized(
+      px(520.0).into(),
+      row.name.clone(),
+      scroll_area(
+        view()
+          .flex_col()
+          .gap_2()
+          .child(detail_row("进程 ID", row.pid.to_string()))
+          .child(detail_row("父进程 ID", row.ppid.to_string()))
+          .child(detail_row(
+            "驻留内存",
+            row.rss_bytes.map(human_bytes).unwrap_or_else(|| "—".to_owned()),
+          ))
+          .child(detail_row(
+            "可执行路径",
+            row.exe_path.clone().unwrap_or_else(|| "—".to_owned()),
+          ))
+          .child(detail_row(
+            "启动命令",
+            row.command.clone().unwrap_or_else(|| "—".to_owned()),
+          )),
+      ),
+      actions,
+    )
+    .h(px(420.0))
+    .test_id("process-detail-card"),
+  )
+}
+
+fn detail_row(label: &'static str, value: String) -> AnyElement {
+  view()
+    .gap_1()
+    .flex_col()
+    .child(
+      text(label)
+        .text_size(ui_text(10.0))
+        .text_color(move || color(zhimaterm_ui::theme::tokens().fg_muted)),
+    )
+    .child(
+      text(value)
+        .text_size(ui_text(10.0))
+        .text_color(move || color(zhimaterm_ui::theme::tokens().fg_secondary)),
+    )
     .into_element()
 }
 
@@ -252,7 +396,9 @@ pub(super) fn history_modal(state: Rc<AppState>, id: usize) -> AnyElement {
       "操作记录",
       scroll_area(content),
       secondary_button("关闭", move || close_state.modal.set(Modal::None)),
-    ),
+    )
+    // 同快捷键表：滚动内容需要卡片给出确定高度，否则内容区塌缩成空白。
+    .h(px(560.0)),
   )
 }
 
