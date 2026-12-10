@@ -11,9 +11,6 @@ members = [
 ]
 resolver = "3"
 
-[profile.dev.package."*"]
-opt-level = 2
-
 # 崩溃报告的 backtrace 需要行号；调试文件按版本归档，不随安装包分发。
 [profile.release]
 debug = "line-tables-only"

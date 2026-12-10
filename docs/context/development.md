@@ -33,9 +33,11 @@ manifest 保持纯声明，不写选型说明；新增或更换依赖时同步�
 - 需要可复现的 crate 用精确 pin：`gpui =0.3.0`、`gpui_platform =0.3.0`、
   `serde =1.0.229`、`serde_json =1.0.151`、`ssh2 =0.9.6`、`libssh2-sys =0.3.3`、
   `windows-sys =0.61.2`、`windows-registry =0.6.1`。
-- `[profile.dev.package."*"]` 把依赖开到 opt-level 2：debug 下 gpui 的
-  DirectWrite 整形包装等不优化时，cat 满屏刷单帧约 100ms，UI 线程被占满；
-  应用代码保持可调试。
+- debug 构建不覆盖依赖的优化级别：全部依赖使用 Cargo 默认 `opt-level = 0`。
+  之前为 debug 下 gpui 的 DirectWrite 整形开销加过 `[profile.dev.package."*"]
+  opt-level = 2`，现按默认构建保留可诊断性与更短的增量编译；若 cat 满屏场景
+  的卡顿复现，按 [ADR-008](../decisions/008-terminal-grid-immediate-rendering.md)
+  的排障方法重新测量后再决定，不再默认开启。
 
 ### 各 crate 的依赖归属与理由
 
