@@ -2,6 +2,7 @@
 //! 以及连接期的信任与密码询问。
 
 use crate::state::{AppState, ConnectView, Modal};
+use nsh_base::{table, table_body, table_cell, table_row};
 use nsh_core::file_dialog::OpenDialog;
 use nsh_core::prelude::*;
 use std::rc::Rc;
@@ -1070,96 +1071,109 @@ fn connect_list_body(state: Rc<AppState>, fields: ConnectFields, owner: Rc<Owner
       .child(empty_state_panel("还没有保存的连接", "点底栏「新建连接」添加第一条"))
       .into_element()
   } else {
-    view()
+    table()
+      .w_full()
       .flex_col()
-      .gap(px(2.0))
-      .children(items.into_iter().map(|connection| {
-        let connect_state = state.clone();
-        let connect_view_state = state.clone();
-        let edit_state = state.clone();
-        let delete_state = state.clone();
-        let connection_for_connect = connection.clone();
-        let connection_for_edit = connection.clone();
-        let id_for_delete = connection.id.clone();
-        let saved = fields.saved;
-        let edit_fields = fields;
-        let connect_owner = owner.clone();
-        let edit_owner = owner.clone();
-        view()
-          .test_id(format!("connect-row-{}", connection.id).as_str())
-          .h(px(46.0))
-          .px_2()
-          .flex_row()
-          .items_center()
-          .gap_1()
-          .rounded(px(5.0))
-          .bg(move || color(zhimaterm_ui::theme::tokens().bg_row))
-          .hover(|s| s.bg(move || color(zhimaterm_ui::theme::tokens().bg_row_hover)))
-          .child(
-            view()
-              .flex_1()
-              .min_w(px(0.0))
-              .flex_col()
-              .justify_center()
+      .child(
+        table_body()
+          .w_full()
+          .flex_col()
+          .gap(px(2.0))
+          .children(items.into_iter().map(|connection| {
+            let connect_state = state.clone();
+            let connect_view_state = state.clone();
+            let edit_state = state.clone();
+            let delete_state = state.clone();
+            let connection_for_connect = connection.clone();
+            let connection_for_edit = connection.clone();
+            let id_for_delete = connection.id.clone();
+            let saved = fields.saved;
+            let edit_fields = fields;
+            let connect_owner = owner.clone();
+            let edit_owner = owner.clone();
+            table_row()
+              .w_full()
               .child(
-                text(connection.display_name())
-                  .number_of_lines(1)
-                  .text_size(ui_text(11.0))
-                  .text_color(move || color(zhimaterm_ui::theme::tokens().fg)),
+                table_cell().w_full().child(
+                  view()
+                    .test_id(format!("connect-row-{}", connection.id).as_str())
+                    .h(px(46.0))
+                    .px_2()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .rounded(px(5.0))
+                    .bg(move || color(zhimaterm_ui::theme::tokens().bg_row))
+                    .hover(|s| s.bg(move || color(zhimaterm_ui::theme::tokens().bg_row_hover)))
+                    .child(
+                      view()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .flex_col()
+                        .justify_center()
+                        .child(
+                          text(connection.display_name())
+                            .number_of_lines(1)
+                            .text_size(ui_text(11.0))
+                            .text_color(move || color(zhimaterm_ui::theme::tokens().fg)),
+                        )
+                        .child(
+                          text({
+                            let mut parts = Vec::new();
+                            if connection.name.is_some() {
+                              parts.push(connection.target_label());
+                            }
+                            parts.push(connection.credentials.label());
+                            if connection.credentials.password_only() && !connection.remember_password {
+                              parts.push("需输入".to_owned());
+                            }
+                            if connection.forward_agent {
+                              parts.push("转发 agent".to_owned());
+                            }
+                            if !connection.forwards.is_empty() {
+                              parts.push(format!("{} 条转发", connection.forwards.len()));
+                            }
+                            parts.join(" · ")
+                          })
+                          .number_of_lines(1)
+                          .text_size(ui_text(9.0))
+                          .text_color(move || color(zhimaterm_ui::theme::tokens().fg_muted)),
+                        ),
+                    )
+                    .child(text_action(
+                      "连接",
+                      || color(zhimaterm_ui::theme::tokens().accent),
+                      move || match connect_state.connect_saved(&connection_for_connect) {
+                        Ok(()) => connect_state.modal.set(Modal::None),
+                        Err(message) => {
+                          load_connect_form(edit_fields, &connection_for_connect, &connect_owner);
+                          edit_fields.error.set(Some(message));
+                          connect_view_state.connect_view.set(ConnectView::Edit);
+                        }
+                      },
+                    ))
+                    .child(text_action(
+                      "编辑",
+                      || color(zhimaterm_ui::theme::tokens().fg_secondary),
+                      move || {
+                        load_connect_form(edit_fields, &connection_for_edit, &edit_owner);
+                        edit_state.connect_view.set(ConnectView::Edit);
+                      },
+                    ))
+                    .child(text_action(
+                      "删除",
+                      || color(zhimaterm_ui::theme::tokens().danger_text),
+                      move || match delete_state.remove_saved(&id_for_delete) {
+                        Ok(()) => saved.set(delete_state.saved_connections()),
+                        Err(message) => delete_state.set_toast(message),
+                      },
+                    )),
+                ),
               )
-              .child(
-                text({
-                  let mut parts = Vec::new();
-                  if connection.name.is_some() {
-                    parts.push(connection.target_label());
-                  }
-                  parts.push(connection.credentials.label());
-                  if connection.credentials.password_only() && !connection.remember_password {
-                    parts.push("需输入".to_owned());
-                  }
-                  if connection.forward_agent {
-                    parts.push("转发 agent".to_owned());
-                  }
-                  if !connection.forwards.is_empty() {
-                    parts.push(format!("{} 条转发", connection.forwards.len()));
-                  }
-                  parts.join(" · ")
-                })
-                .number_of_lines(1)
-                .text_size(ui_text(9.0))
-                .text_color(move || color(zhimaterm_ui::theme::tokens().fg_muted)),
-              ),
-          )
-          .child(text_action(
-            "连接",
-            || color(zhimaterm_ui::theme::tokens().accent),
-            move || match connect_state.connect_saved(&connection_for_connect) {
-              Ok(()) => connect_state.modal.set(Modal::None),
-              Err(message) => {
-                load_connect_form(edit_fields, &connection_for_connect, &connect_owner);
-                edit_fields.error.set(Some(message));
-                connect_view_state.connect_view.set(ConnectView::Edit);
-              }
-            },
-          ))
-          .child(text_action(
-            "编辑",
-            || color(zhimaterm_ui::theme::tokens().fg_secondary),
-            move || {
-              load_connect_form(edit_fields, &connection_for_edit, &edit_owner);
-              edit_state.connect_view.set(ConnectView::Edit);
-            },
-          ))
-          .child(text_action(
-            "删除",
-            || color(zhimaterm_ui::theme::tokens().danger_text),
-            move || match delete_state.remove_saved(&id_for_delete) {
-              Ok(()) => saved.set(delete_state.saved_connections()),
-              Err(message) => delete_state.set_toast(message),
-            },
-          ))
-          .into_element()
-      }))
+              .into_element()
+          }))
+          .into_element(),
+      )
       .into_element()
   };
   view()

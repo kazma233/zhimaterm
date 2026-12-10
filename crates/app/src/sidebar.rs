@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use nsh_base::{button, context_menu, menu, menu_separator, toolbar};
+use nsh_base::{button, context_menu, menu, menu_separator, table, table_body, table_cell, table_row, toolbar};
 use nsh_core::element::ImageSrc;
 use nsh_core::{
   file_dialog::{OpenDialog, SaveDialog},
@@ -1466,153 +1466,161 @@ impl SftpBrowser {
               .flex_1()
               .min_h(px(0.0))
               .child(
-                view()
+                table()
+                  .w_full()
                   .flex_col()
-                  .gap_1()
-                  .children(rows.into_iter().enumerate().map(|(index, row)| {
-                    let is_dir = row.is_dir;
-                    let target = row.path.clone();
-                    let row_ref = element_ref();
-                    row_refs.borrow_mut().push(row_ref);
-                    let entry = compact_row(
-                      move || selected.get() == Some(index),
-                      move || {
-                        if is_dir {
-                          path.set(target.clone());
-                        }
-                      },
-                    )
-                    .element_ref(&row_ref)
-                    .child(if row.is_dir {
-                      text("▸")
-                        .text_size(ui_text(11.0))
-                        .text_color(move || color(zhimaterm_ui::theme::tokens().fg_muted))
-                        .into_element()
-                    } else if row.is_symlink {
-                      // 符号链接指向别处：行首用「拐角箭头」小图标（GPUI
-                      // 基线的 ⇱ 换 SVG，currentColor 随主题）。
-                      svg(ImageSrc::svg_markup(icons::SYMLINK))
-                        .size(px(10.0))
-                        .pointer_events(PointerEvents::None)
-                        .text_color(move || color(zhimaterm_ui::theme::tokens().fg_muted))
-                        .into_element()
-                    } else {
-                      text("·")
-                        .text_size(ui_text(11.0))
-                        .text_color(move || color(zhimaterm_ui::theme::tokens().fg_muted))
-                        .into_element()
-                    })
-                    .child({
-                      // compact_row 选中底是 bg_accent：文件名跟选中态走
-                      // readable_on，避免深字叠亮底。
-                      let selected_name = move || selected.get() == Some(index);
-                      text(row.name.clone())
-                        .flex_1()
-                        .number_of_lines(1)
-                        .text_size(ui_text(11.0))
-                        .text_color(move || {
-                          if selected_name() {
-                            color(zhimaterm_base::theme::readable_on(
-                              zhimaterm_ui::theme::tokens().bg_accent,
-                            ))
-                          } else {
-                            color(zhimaterm_ui::theme::tokens().fg)
-                          }
+                  .child(
+                    table_body()
+                      .w_full()
+                      .flex_col()
+                      .gap_1()
+                      .children(rows.into_iter().enumerate().map(|(index, row)| {
+                        let is_dir = row.is_dir;
+                        let target = row.path.clone();
+                        let row_ref = element_ref();
+                        row_refs.borrow_mut().push(row_ref);
+                        let entry = compact_row(
+                          move || selected.get() == Some(index),
+                          move || {
+                            if is_dir {
+                              path.set(target.clone());
+                            }
+                          },
+                        )
+                        .element_ref(&row_ref)
+                        .child(if row.is_dir {
+                          text("▸")
+                            .text_size(ui_text(11.0))
+                            .text_color(move || color(zhimaterm_ui::theme::tokens().fg_muted))
+                            .into_element()
+                        } else if row.is_symlink {
+                          // 符号链接指向别处：行首用「拐角箭头」小图标（GPUI
+                          // 基线的 ⇱ 换 SVG，currentColor 随主题）。
+                          svg(ImageSrc::svg_markup(icons::SYMLINK))
+                            .size(px(10.0))
+                            .pointer_events(PointerEvents::None)
+                            .text_color(move || color(zhimaterm_ui::theme::tokens().fg_muted))
+                            .into_element()
+                        } else {
+                          text("·")
+                            .text_size(ui_text(11.0))
+                            .text_color(move || color(zhimaterm_ui::theme::tokens().fg_muted))
+                            .into_element()
                         })
-                    })
-                    .child(
-                      text(row.size.map(file_size).unwrap_or_default())
-                        .text_size(ui_text(10.0))
-                        .text_color(move || color(zhimaterm_ui::theme::tokens().fg_dim)),
-                    )
-                    .into_element();
-                    // 操作（下载/重命名/删除）归条目右键菜单（ADR-023）：
-                    // 行内不再重复放置按钮，行保持「图标 + 名称 + 大小」。
-                    let menu_entry = state.active_entry().map(|entry| entry.id).unwrap_or(0);
-                    let menu_view = state.sftp_view(menu_entry);
-                    let menu_transfers = menu_view.transfers;
-                    let menu_error = menu_view.error;
-                    let menu_selected = selected;
-                    let download_row = row.clone();
-                    let download_state = state.clone();
-                    let download = move || {
-                      let modal_state = download_state.clone();
-                      let remote = download_row.path.clone();
-                      let name = download_row.name.clone();
-                      // 文件走「存储为」，目录选目标父目录后整棵下载
-                      // （GPUI 基线：一个入口按条目类型分派）。
-                      if download_row.is_dir {
-                        let picked = pick_paths(OpenDialog::folders().multiple(false));
-                        spawn(async move {
-                          match picked.await {
-                            Ok(Some(parents)) => {
-                              for parent in parents {
-                                let local = parent.join(&name);
-                                enqueue_download(remote.clone(), local, true, menu_transfers);
+                        .child({
+                          // compact_row 选中底是 bg_accent：文件名跟选中态走
+                          // readable_on，避免深字叠亮底。
+                          let selected_name = move || selected.get() == Some(index);
+                          text(row.name.clone())
+                            .flex_1()
+                            .number_of_lines(1)
+                            .text_size(ui_text(11.0))
+                            .text_color(move || {
+                              if selected_name() {
+                                color(zhimaterm_base::theme::readable_on(
+                                  zhimaterm_ui::theme::tokens().bg_accent,
+                                ))
+                              } else {
+                                color(zhimaterm_ui::theme::tokens().fg)
                               }
-                              if !menu_transfers.get().is_empty() {
-                                modal_state.modal.set(Modal::SftpTransfer { entry: menu_entry });
+                            })
+                        })
+                        .child(
+                          text(row.size.map(file_size).unwrap_or_default())
+                            .text_size(ui_text(10.0))
+                            .text_color(move || color(zhimaterm_ui::theme::tokens().fg_dim)),
+                        )
+                        .into_element();
+                        // 操作（下载/重命名/删除）归条目右键菜单（ADR-023）：
+                        // 行内不再重复放置按钮，行保持「图标 + 名称 + 大小」。
+                        let menu_entry = state.active_entry().map(|entry| entry.id).unwrap_or(0);
+                        let menu_view = state.sftp_view(menu_entry);
+                        let menu_transfers = menu_view.transfers;
+                        let menu_error = menu_view.error;
+                        let menu_selected = selected;
+                        let download_row = row.clone();
+                        let download_state = state.clone();
+                        let download = move || {
+                          let modal_state = download_state.clone();
+                          let remote = download_row.path.clone();
+                          let name = download_row.name.clone();
+                          // 文件走「存储为」，目录选目标父目录后整棵下载
+                          // （GPUI 基线：一个入口按条目类型分派）。
+                          if download_row.is_dir {
+                            let picked = pick_paths(OpenDialog::folders().multiple(false));
+                            spawn(async move {
+                              match picked.await {
+                                Ok(Some(parents)) => {
+                                  for parent in parents {
+                                    let local = parent.join(&name);
+                                    enqueue_download(remote.clone(), local, true, menu_transfers);
+                                  }
+                                  if !menu_transfers.get().is_empty() {
+                                    modal_state.modal.set(Modal::SftpTransfer { entry: menu_entry });
+                                  }
+                                }
+                                Ok(None) => {}
+                                Err(message) => menu_error.set(Some(message)),
+                              }
+                            });
+                          } else {
+                            let picked = pick_save_path(SaveDialog::new().file_name(name));
+                            spawn(async move {
+                              match picked.await {
+                                Ok(Some(local)) => {
+                                  enqueue_download(remote, local, false, menu_transfers);
+                                  if !menu_transfers.get().is_empty() {
+                                    modal_state.modal.set(Modal::SftpTransfer { entry: menu_entry });
+                                  }
+                                }
+                                Ok(None) => {}
+                                Err(message) => menu_error.set(Some(message)),
+                              }
+                            });
+                          }
+                        };
+                        let rename_row = row.clone();
+                        let rename_state = state.clone();
+                        let rename = move || {
+                          rename_state.modal.set(Modal::SftpRename {
+                            entry: menu_entry,
+                            row: rename_row.clone(),
+                          });
+                        };
+                        let delete_row = row;
+                        let delete_state = state.clone();
+                        let delete = move || {
+                          delete_state.modal.set(Modal::SftpDelete {
+                            entry: menu_entry,
+                            row: delete_row.clone(),
+                          });
+                        };
+                        let row = table_row().w_full().child(table_cell().w_full().child(entry));
+                        context_menu()
+                          .trigger(row)
+                          .popup_style(menu_popup_style)
+                          .on_open_change({
+                            let select = menu_selected;
+                            move |event: &nsh_base::ContextMenuEvents| {
+                              if let nsh_base::ContextMenuEvents::OpenChange(true, _) = event {
+                                select.set(Some(index));
                               }
                             }
-                            Ok(None) => {}
-                            Err(message) => menu_error.set(Some(message)),
-                          }
-                        });
-                      } else {
-                        let picked = pick_save_path(SaveDialog::new().file_name(name));
-                        spawn(async move {
-                          match picked.await {
-                            Ok(Some(local)) => {
-                              enqueue_download(remote, local, false, menu_transfers);
-                              if !menu_transfers.get().is_empty() {
-                                modal_state.modal.set(Modal::SftpTransfer { entry: menu_entry });
-                              }
-                            }
-                            Ok(None) => {}
-                            Err(message) => menu_error.set(Some(message)),
-                          }
-                        });
-                      }
-                    };
-                    let rename_row = row.clone();
-                    let rename_state = state.clone();
-                    let rename = move || {
-                      rename_state.modal.set(Modal::SftpRename {
-                        entry: menu_entry,
-                        row: rename_row.clone(),
-                      });
-                    };
-                    let delete_row = row;
-                    let delete_state = state.clone();
-                    let delete = move || {
-                      delete_state.modal.set(Modal::SftpDelete {
-                        entry: menu_entry,
-                        row: delete_row.clone(),
-                      });
-                    };
-                    context_menu()
-                      .trigger(entry)
-                      .popup_style(menu_popup_style)
-                      .on_open_change({
-                        let select = menu_selected;
-                        move |event: &nsh_base::ContextMenuEvents| {
-                          if let nsh_base::ContextMenuEvents::OpenChange(true, _) = event {
-                            select.set(Some(index));
-                          }
-                        }
-                      })
-                      .child(menu_action("下载", false, download))
-                      .child(menu_action("重命名", false, rename))
-                      .child(
-                        menu_separator()
-                          .h(px(1.0))
-                          .mx(px(4.0))
-                          .my(px(4.0))
-                          .bg(move || color(zhimaterm_ui::theme::tokens().border_subtle)),
-                      )
-                      .child(menu_action("删除", true, delete))
-                      .into_element()
-                  })),
+                          })
+                          .child(menu_action("下载", false, download))
+                          .child(menu_action("重命名", false, rename))
+                          .child(
+                            menu_separator()
+                              .h(px(1.0))
+                              .mx(px(4.0))
+                              .my(px(4.0))
+                              .bg(move || color(zhimaterm_ui::theme::tokens().border_subtle)),
+                          )
+                          .child(menu_action("删除", true, delete))
+                          .into_element()
+                      })),
+                  )
+                  .into_element(),
               )
               .into_element()
           }))
