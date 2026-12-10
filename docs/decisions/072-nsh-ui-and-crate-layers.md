@@ -84,6 +84,12 @@ Option-as-Alt 与焦点上报编码暂未接管；这不改变 worker 对终端�
   起拒绝穿透交互遮罩的按压（ERR_NSH_TEST_COVERED），app 冒烟改为先收主题下拉再按
   「设置」。0.9 新增的 OpenType 特性设置解除了「后果」中特性串无法送入渲染的限制，
   接线属后续批次。
+- 2026-12-10（核实更正）：上一条「解除了限制」只对普通文本元素成立——nsh-core
+  0.9 暴露 `FontFeatureSettings` 与 `.font_feature_settings()`，但 nsh-base 的
+  `Terminal` 组件 props（0.9.0 `term/mod.rs`）只有 font_family/font_size/
+  line_height，没有特性字段，**终端网格文本仍接不进特性串**。ADR-059 的目标是
+  终端编码连字，接线继续后置，等上游 `Terminal` 暴露特性入口；普通文本（界面
+  字体）不在 ADR-059 语义内，不接。
 - 2026-12-09：本 ADR 记录的「已知缺口」中，终端输入编码、字体/Shell/编辑
   器下拉、WSL 恢复、SFTP 重命名/覆盖/目录传输、运行中转发、块元素几何、
   链接、光标、回看标记与 Kitty 图像近似层已由 ADR-073 补齐；界面字体与

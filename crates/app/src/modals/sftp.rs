@@ -84,7 +84,6 @@ pub(super) fn sftp_rename_modal(state: Rc<AppState>, entry_id: usize, row: Remot
         .child(
           text_input("新名称")
             .element_ref(&input_ref)
-            .h(px(30.0))
             .value(name)
             .on_change(move |text: &str| name.set(text.to_owned())),
         )
@@ -166,7 +165,6 @@ pub(super) fn sftp_mkdir_modal(state: Rc<AppState>, entry_id: usize) -> AnyEleme
         .child(
           text_input("文件夹名称")
             .element_ref(&input_ref)
-            .h(px(30.0))
             .value(name)
             .on_change(move |text: &str| name.set(text.to_owned())),
         )

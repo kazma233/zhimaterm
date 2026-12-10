@@ -60,7 +60,6 @@ enum SettingsSelect {
 pub(super) fn select_trigger(label: impl Fn() -> String + 'static) -> View {
   view()
     .w_full()
-    .h(px(30.0))
     .px_2()
     .flex_row()
     .items_center()
@@ -340,7 +339,6 @@ pub(super) fn SettingsModal() -> impl IntoElement {
                   settings::MAX_UI_FONT_SIZE as i32
                 ),
                 text_input("13")
-                  .h(px(30.0))
                   .value(ui_font_size)
                   .on_change(move |text: &str| ui_font_size.set(text.to_owned())),
               ))),
@@ -377,7 +375,6 @@ pub(super) fn SettingsModal() -> impl IntoElement {
                   settings::MAX_FONT_SIZE as i32
                 ),
                 text_input("13")
-                  .h(px(30.0))
                   .value(font_size)
                   .on_change(move |text: &str| font_size.set(text.to_owned())),
               ))),
@@ -395,7 +392,6 @@ pub(super) fn SettingsModal() -> impl IntoElement {
             "字体特性",
             "手输 OpenType 字体特性，只作用于终端网格\n逗号分隔的 tag value 对，如 ss01 1；连字 calt 由上面的连字开关控制",
             text_input("ss01 1, zero 1")
-              .h(px(30.0))
               .value(features_text)
               .on_change(move |text: &str| features_text.set(text.to_owned())),
           ))
@@ -423,7 +419,6 @@ pub(super) fn SettingsModal() -> impl IntoElement {
             settings::MAX_SCROLLING_HISTORY
           ),
           text_input("10000")
-            .h(px(30.0))
             .value(scrolling_history)
             .on_change(move |text: &str| scrolling_history.set(text.to_owned())),
         ))
@@ -452,7 +447,6 @@ pub(super) fn SettingsModal() -> impl IntoElement {
                   "自定义编辑器路径",
                   "「自定义…」项填的可执行文件\n填绝对路径",
                   text_input("自定义编辑器绝对路径")
-                    .h(px(30.0))
                     .value(editor_custom)
                     .on_change(move |text: &str| editor_custom.set(text.to_owned())),
                 )
@@ -499,7 +493,6 @@ pub(super) fn SettingsModal() -> impl IntoElement {
                   "自定义 Shell 路径",
                   "「自定义…」项填的可执行文件\n填绝对路径，以登录 Shell 启动",
                   text_input("自定义 Shell 绝对路径")
-                    .h(px(30.0))
                     .value(shell_custom)
                     .on_change(move |text: &str| shell_custom.set(text.to_owned())),
                 )
@@ -510,7 +503,6 @@ pub(super) fn SettingsModal() -> impl IntoElement {
           "默认工作目录",
           "新会话启动时落在哪个目录\n留空 = home；新会话优先沿用当前会话的目录",
           text_input("留空 = 家目录")
-            .h(px(30.0))
             .value(local_workdir)
             .on_change(move |text: &str| local_workdir.set(text.to_owned())),
         ))

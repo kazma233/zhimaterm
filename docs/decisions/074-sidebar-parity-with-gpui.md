@@ -149,3 +149,21 @@ Esc 收、开任何模态收、与其他锚定浮层互斥。选中项打开既�
   响应式上下文，铃聚合与徽点判定无法内联构造——曲线容量截断抽成纯函数
   `push_capped` 补单测，归一/缩写/换算沿用既有测试；响铃与徽点的行为
   覆盖由无头与人工验收承担。
+
+## 修订（2026-12-10 第二批：焦点响应式化与模态拆分）
+
+- 格焦点切换不再重建分屏树：`TerminalPane` 删掉构建期 `focused` prop，改为
+  组件内闭包订阅新增的 `AppState::focus_rev`（焦点代数）+ `active`；焦点
+  上报 effect、焦点环、搜索条条件与按压守卫全部走闭包。`focus_pane` 只
+  bump `focus_rev`，`layout_rev` 只承载结构变化（split/close 顺带 bump
+  `focus_rev`，树内焦点隐式移动）；侧栏分段与顶栏标题补 `focus_rev` 订阅。
+  nsh Terminal 的虚拟列表在切格时不再重排。
+- 三条焦点交接路径（⌘⇧E 会话列表、SFTP 段、活动终端）统一为「请求代数 +
+  根层 effect + 5 帧重试」：⌘⇧E 从直调 `.focus()` 改为请求信号，句柄未
+  挂载不再丢失；活动终端按帧重查注册表，句柄缺失不再静默放弃。
+- `modals.rs`（5.4k 行）按域拆为 `modals/{mod,settings,connect,misc,wsl,
+  forward,sftp}.rs`：分发与跨域 helper（遮罩、表单行、键值行）在 mod.rs，
+  各域模态 `pub(super)` 导出。
+- 视觉口径收口：主题面板选中态并入全仓单选语言（bg_accent + readable_on，
+  去圆点）；`text_input` 统一 h30（14 处调用点覆盖删除，与下拉触发器同
+  档）；SFTP 行恢复符号链接标记（GPUI 基线 ⇱ 的 currentColor SVG）。

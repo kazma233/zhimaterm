@@ -91,7 +91,6 @@ pub(super) fn ForwardFormModal(props: ForwardFormModalProps) -> impl IntoElement
         .child(stacked(
           "监听端口",
           text_input("8080")
-            .h(px(30.0))
             .value(listen_port)
             .on_change(move |text: &str| listen_port.set(text.to_owned())),
         ))
@@ -125,14 +124,12 @@ pub(super) fn ForwardFormModal(props: ForwardFormModalProps) -> impl IntoElement
               .child(half(stacked(
                 "目标主机",
                 text_input("127.0.0.1")
-                  .h(px(30.0))
                   .value(target_host)
                   .on_change(move |text: &str| target_host.set(text.to_owned())),
               )))
               .child(half(stacked(
                 "目标端口",
                 text_input("80")
-                  .h(px(30.0))
                   .value(target_port)
                   .on_change(move |text: &str| target_port.set(text.to_owned())),
               )))

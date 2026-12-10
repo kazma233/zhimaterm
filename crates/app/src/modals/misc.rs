@@ -115,13 +115,23 @@ pub(super) fn theme_modal(state: Rc<AppState>) -> AnyElement {
                       ..nsh_core::AccessibilityState::default()
                     })
                     .bg(move || {
+                      // 选中态并入全仓单选语言（bg_accent + readable_on，
+                      // 与列表行/分段一致），不再用弱底色加圆点。
                       if zhimaterm_ui::theme::name() == name {
-                        color(zhimaterm_ui::theme::tokens().bg_row_hover)
+                        color(zhimaterm_ui::theme::tokens().bg_accent)
                       } else {
                         AdaptiveColor::TRANSPARENT
                       }
                     })
-                    .hover(|s| s.bg(move || color(zhimaterm_ui::theme::tokens().bg_hover)))
+                    .hover(|s| {
+                      s.bg(move || {
+                        if zhimaterm_ui::theme::name() == name {
+                          color(zhimaterm_ui::theme::tokens().bg_accent)
+                        } else {
+                          color(zhimaterm_ui::theme::tokens().bg_hover)
+                        }
+                      })
+                    })
                     .on_press(move || {
                       if let Err(error) = state.set_theme_name(name) {
                         state.settings_error.set(Some(format!("主题已切换，但{error}")));
@@ -146,17 +156,13 @@ pub(super) fn theme_modal(state: Rc<AppState>) -> AnyElement {
                             .bg(move || color(scheme.ui_accent.unwrap_or(scheme.cursor))),
                         ),
                     )
-                    .child(
-                      text(name)
-                        .flex_1()
-                        .text_size(ui_text(11.0))
-                        .text_color(move || color(zhimaterm_ui::theme::tokens().fg)),
-                    )
-                    .child(view().size(px(5.0)).rounded(px(2.5)).bg(move || {
+                    .child(text(name).flex_1().text_size(ui_text(11.0)).text_color(move || {
                       if zhimaterm_ui::theme::name() == name {
-                        color(zhimaterm_ui::theme::tokens().accent)
+                        color(zhimaterm_base::theme::readable_on(
+                          zhimaterm_ui::theme::tokens().bg_accent,
+                        ))
                       } else {
-                        AdaptiveColor::TRANSPARENT
+                        color(zhimaterm_ui::theme::tokens().fg)
                       }
                     }))
                     .into_element()
@@ -287,7 +293,6 @@ pub(super) fn RenameTabModal(props: RenameTabModalProps) -> impl IntoElement {
       "重命名会话",
       view().flex_col().gap_2().child(
         text_input("留空 = 自动标题")
-          .h(px(30.0))
           .value(name)
           .on_change(move |text: &str| name.set(text.to_owned())),
       ),
