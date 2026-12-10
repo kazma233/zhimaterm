@@ -344,7 +344,7 @@ impl ConnectModal {
         .child(div().flex().child(panel::secondary_button(
           tokens,
           "connect-add-forward",
-          "＋ 添加转发规则",
+          "添加转发规则",
           None,
           {
             let edit = edit_forwards.clone();
@@ -425,7 +425,7 @@ impl ModalView for ConnectModal {
   }
 
   /// 标题随视图走：列表是「SSH 会话」，编辑视图是「连接设置」。
-  fn title(&self) -> Option<String> {
+  fn title(&self) -> Option<gpui::SharedString> {
     Some(
       match self.view {
         ConnectView::List => "SSH 会话",
@@ -626,7 +626,7 @@ fn saved_row(
       },
     ))
     .child(
-      panel::clickable(("forget-saved", index), {
+      panel::clickable_named(tokens, ("forget-saved", index), "删除已保存连接", {
         let forget_saved = actions.forget_saved.clone();
         move |_, _, cx| forget_saved(index, cx)
       })

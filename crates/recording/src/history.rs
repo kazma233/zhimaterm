@@ -157,7 +157,7 @@ impl ModalView for HistoryModal {
     zhimaterm_base::ui::overlay::Species::Modal
   }
 
-  fn title(&self) -> Option<String> {
+  fn title(&self) -> Option<gpui::SharedString> {
     Some("操作记录".into())
   }
 
@@ -290,18 +290,14 @@ fn history_row(tokens: &UiTokens, task: &TaskItem) -> gpui::Div {
 /// 状态标记：形状与颜色各说一半，扫一眼就知道是进行中还是失败。
 /// 颜色与正文一致（`state_color` 是唯一映射），状态才不会标记红、正文却黄。
 pub fn state_marker(tokens: &UiTokens, state: &TaskState) -> gpui::Div {
-  let marker = match state {
-    TaskState::Running => "●",
-    TaskState::Completed(_) => "✓",
-    TaskState::Failed(_) => "✗",
-    TaskState::Cancelled(_) => "⊘",
+  let color = state_color(tokens, state);
+  let marker: gpui::AnyElement = match state {
+    TaskState::Running => zhimaterm_base::ui::icon::dot(5., color).into_any_element(),
+    TaskState::Completed(_) => zhimaterm_base::ui::icon::check(10., color).into_any_element(),
+    TaskState::Failed(_) => zhimaterm_base::ui::icon::close(10., color).into_any_element(),
+    TaskState::Cancelled(_) => zhimaterm_base::ui::icon::minimize(10., color).into_any_element(),
   };
-  div()
-    .flex_none()
-    .w(px(10.))
-    .text_size(ui_rems(10.))
-    .text_color(gpui::rgb(state_color(tokens, state)))
-    .child(marker)
+  div().flex_none().w(px(10.)).child(marker)
 }
 
 /// 状态到颜色的唯一映射：标记与正文共用。

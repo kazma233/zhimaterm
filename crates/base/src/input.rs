@@ -134,7 +134,10 @@ actions!([
   PasteClipboard,
   OpenSearch,
   SplitRight,
-  SplitDown
+  SplitDown,
+  OpenShortcuts,
+  ShowAbout,
+  OpenGallery
 ]);
 
 /// 终端网格的 keymap 上下文：只有网格持有焦点时，会话视图才把标识挂到根元素上。

@@ -21,7 +21,7 @@ pub use ime::ImeComposition;
 
 pub use input::TextInput;
 
-pub use core::bindings;
+pub use core::{Copy, Cut, Paste, Redo, SelectAll, Undo, bindings};
 
 use gpui::prelude::*;
 use gpui::{div, px};

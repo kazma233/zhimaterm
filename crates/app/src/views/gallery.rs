@@ -1,0 +1,125 @@
+//! 调试用界面组件 gallery（ADR-072）：在一个模态里展示按钮、图标、开关与
+//! 分段控件的常用状态。只在 debug 构建的「帮助」菜单里露出，用来评审新组件
+//! 的 variant/size/状态是否完整，不作为产品入口。
+
+use gpui::prelude::*;
+use gpui::{AnyElement, App, Window, div, px};
+
+use zhimaterm_base::theme::tokens;
+use zhimaterm_base::ui::overlay::{ModalView, Species, overlay_close_top};
+use zhimaterm_base::ui::{icon, panel, ui_rems};
+
+pub struct GalleryModal;
+
+impl ModalView for GalleryModal {
+  fn species(&self) -> Species {
+    Species::Modal
+  }
+
+  fn title(&self) -> Option<gpui::SharedString> {
+    Some("界面组件（调试）".into())
+  }
+
+  fn content(&self, _window: &Window, cx: &App) -> AnyElement {
+    let tokens = tokens(cx);
+    let section = |title: &str| {
+      div()
+        .flex_none()
+        .text_size(ui_rems(10.))
+        .text_color(gpui::rgb(tokens.fg_muted))
+        .child(title.to_owned())
+    };
+    div()
+      .w(px(520.))
+      .flex()
+      .flex_col()
+      .gap(px(12.))
+      .child(section("按钮"))
+      .child(
+        div()
+          .flex()
+          .items_center()
+          .gap(px(8.))
+          .child(panel::primary_button(
+            &tokens,
+            "gallery-primary",
+            "创建",
+            Some("⏎"),
+            |_, _, _| {},
+          ))
+          .child(panel::secondary_button(
+            &tokens,
+            "gallery-secondary",
+            "取消",
+            None,
+            |_, _, _| {},
+          ))
+          .child(panel::danger_button(
+            &tokens,
+            "gallery-danger",
+            "删除",
+            None,
+            |_, _, _| {},
+          ))
+          .child(panel::row_action(
+            &tokens,
+            "gallery-row-action",
+            "行内动作",
+            tokens.accent,
+            |_, _, _| {},
+          )),
+      )
+      .child(section("图标"))
+      .child(
+        div()
+          .flex()
+          .items_center()
+          .gap(px(10.))
+          .child(icon::close(12., tokens.fg_secondary))
+          .child(icon::check(12., tokens.success))
+          .child(icon::chevron_down(12., tokens.fg_secondary))
+          .child(icon::chevron_right(12., tokens.fg_secondary))
+          .child(icon::refresh(12., tokens.fg_secondary))
+          .child(icon::bell(12., tokens.warn))
+          .child(icon::plus(12., tokens.accent))
+          .child(icon::link(12., tokens.fg_secondary))
+          .child(icon::minimize(12., tokens.fg_secondary))
+          .child(icon::maximize(12., tokens.fg_secondary))
+          .child(icon::restore(12., tokens.fg_secondary))
+          .child(icon::ellipsis(12., tokens.fg_secondary)),
+      )
+      .child(section("开关与分段"))
+      .child(panel::checkbox(
+        &tokens,
+        "gallery-checkbox",
+        "示例开关",
+        "说明文字与控件相邻；整行可点。",
+        true,
+        |_, _, _| {},
+      ))
+      .child(panel::segmented(
+        &tokens,
+        "gallery-segmented",
+        &["左", "中", "右"],
+        1,
+        |_, _, _| {},
+      ))
+      .into_any_element()
+  }
+
+  fn actions(&self, cx: &App) -> AnyElement {
+    let tokens = tokens(cx);
+    panel::secondary_button(&tokens, "gallery-close", "关闭", None, |_, window, cx| {
+      overlay_close_top(window, cx)
+    })
+    .into_any_element()
+  }
+
+  fn as_any(&self) -> &dyn std::any::Any {
+    self
+  }
+
+  fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+    self
+  }
+}

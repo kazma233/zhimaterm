@@ -31,6 +31,7 @@ const DEFAULT_UI: UiTokens = UiTokens {
   bg_row: 0x18222b,
   bg_row_hover: 0x18232c,
   bg_hover: 0x1d2836,
+  bg_pressed: 0x23303d,
   bg_drag: 0x24384a,
   bg_tab_active: 0x3d4c5a,
   bg_badge: 0x1b242c,

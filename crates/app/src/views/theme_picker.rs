@@ -14,9 +14,10 @@ use gpui::{App, Bounds, MouseButton, Pixels, Role, div, point, px};
 
 use zhimaterm_base::theme::{UiTokens, builtin, builtin_names_sorted, current};
 use zhimaterm_base::ui::canvas;
+use zhimaterm_base::ui::icon;
 use zhimaterm_base::ui::scrollbar::Scrollbar;
 use zhimaterm_base::ui::select::{self, PopoverSide};
-use zhimaterm_base::ui::ui_rems;
+use zhimaterm_base::ui::{focus_ring, ui_rems};
 
 /// 主题选择器的开合状态与浮层锚点。
 pub struct ThemePicker {
@@ -149,6 +150,10 @@ pub fn entry(tokens: &UiTokens, picker: &ThemePicker, actions: &PickerActions, c
     .role(Role::Button)
     .aria_label("选择主题")
     .aria_expanded(picker.is_open())
+    .focusable()
+    .tab_stop(true)
+    .capture_any_mouse_down(|_, window, _| window.prevent_default())
+    .focus_visible(|style| style.shadow(focus_ring(tokens)))
     .flex_none()
     // 与会话入口显式等高（ACTION_ENTRY_HEIGHT）：色板高度不随内容自然变化，
     // hover 高亮框和左边的会话按钮保持一致的边距
@@ -157,7 +162,6 @@ pub fn entry(tokens: &UiTokens, picker: &ThemePicker, actions: &PickerActions, c
     .items_center()
     .px(px(2.))
     .rounded(px(4.))
-    .cursor(zhimaterm_base::ui::CLICKABLE)
     .hover(|style| style.bg(gpui::rgb(tokens.bg_hover)))
     .on_click({
       let toggle = actions.toggle.clone();
@@ -248,7 +252,6 @@ fn row(
     .flex()
     .items_center()
     .gap_x(px(7.))
-    .cursor(zhimaterm_base::ui::CLICKABLE)
     .bg(gpui::rgb(background))
     .hover(|style| style.bg(gpui::rgb(tokens.bg_hover)))
     .on_click({
@@ -270,7 +273,7 @@ fn row(
       div()
         .text_size(ui_rems(10.))
         .text_color(gpui::rgb(tokens.accent))
-        .child("●")
+        .child(icon::dot(5., tokens.accent))
     }))
 }
 

@@ -17,7 +17,7 @@ use gpui::{
 
 use crate::theme::UiTokens;
 use crate::ui::scrollbar::Scrollbar;
-use crate::ui::{CLICKABLE, CONTROL_HEIGHT, popover_shadow, ui_rems};
+use crate::ui::{CONTROL_HEIGHT, focus_ring, icon, popover_shadow, radius, ui_rems};
 
 /// 选择框 bounds 槽位：渲染帧写入，展开的浮层按它定位。
 type BoundsSlot = Rc<Cell<Bounds<Pixels>>>;
@@ -89,11 +89,14 @@ fn select_row_with(
     // 留白比例也要一致
     .px(ui_rems(6.))
     .py(ui_rems(3.))
-    .rounded(px(5.))
+    .rounded(px(radius::CONTROL_LG))
     .border_1()
     .border_color(gpui::rgb(tokens.border_control))
     .bg(gpui::rgb(tokens.bg_input))
-    .cursor(CLICKABLE)
+    .focusable()
+    .tab_stop(true)
+    .capture_any_mouse_down(|_, window, _| window.prevent_default())
+    .focus_visible(|style| style.shadow(focus_ring(tokens)))
     .role(Role::ComboBox)
     .aria_label(label.to_owned())
     .aria_expanded(open)
@@ -106,12 +109,11 @@ fn select_row_with(
         .text_color(gpui::rgb(tokens.fg))
         .child(label.to_owned()),
     ))
-    .child(
-      div()
-        .text_size(ui_rems(10.))
-        .text_color(gpui::rgb(tokens.fg_muted))
-        .child(if open { "▴" } else { "▾" }),
-    )
+    .child(if open {
+      icon::chevron_up(10., tokens.fg_muted).into_any_element()
+    } else {
+      icon::chevron_down(10., tokens.fg_muted).into_any_element()
+    })
     // 记录这一行的窗口 bounds：展开的浮层按它定位到正下方
     .child(crate::ui::canvas::bounds_recorder(bounds_slot.clone()))
 }
@@ -449,7 +451,6 @@ fn option_row(
     // 视觉不可辨。选中项被高亮时底色让给 bg_hover，身份由 ● 标记保留
     .when(highlighted, |row| row.bg(gpui::rgb(tokens.bg_hover)))
     .hover(|style| style.bg(gpui::rgb(tokens.bg_hover)))
-    .cursor(CLICKABLE)
     .on_mouse_down(MouseButton::Left, move |event: &MouseDownEvent, window, cx| {
       on_press(index, event, window, cx)
     })
@@ -457,9 +458,13 @@ fn option_row(
     .on_click(move |_, window, cx| on_pick(index, window, cx))
     .child(
       div()
-        .text_size(ui_rems(10.))
-        .text_color(gpui::rgb(if selected { tokens.accent } else { tokens.fg_faint }))
-        .child(if selected { "●" } else { "○" }),
+        .flex_none()
+        .w(ui_rems(6.))
+        .h(ui_rems(6.))
+        .rounded_full()
+        .border_1()
+        .border_color(gpui::rgb(if selected { tokens.accent } else { tokens.fg_faint }))
+        .when(selected, |dot| dot.bg(gpui::rgb(tokens.accent))),
     )
     .child(
       // 不换行：行以完整单行宽度撑开浮层（浮层宽度是下限不是上限）

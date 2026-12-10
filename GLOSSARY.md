@@ -150,3 +150,30 @@ _Avoid_: 发行版（ADR-021 等旧文档写法，同一物）、Linux 子系统
 **WSL 管理页（WslManagerPage）**:
 底部 WSL 入口（Windows 常显）呼出的管理模态背后的页面实体：自持分发版列表状态与 wsl.exe 编排（阻塞调用进后台线程、完成后回写实体重绘），行操作（开会话/设默认/终止/设置/删除）、「新增 WSL」与分发版设置子模态、维护动作都在它名下；外壳只注入「开会话」回调并经浮层栈呼出模态，管理链的叠放是 ADR-044 修订（纯栈叠放）的直接动因（ADR-056）。
 _Avoid_: WSL 管理器、WSL 面板、发行版选择模态（ADR-021 旧形态，已被取代）
+
+**语义按钮（semantic button）**:
+`ui::panel::clickable` / `clickable_named` / `primary_button` / `secondary_button` /
+`danger_button` 的共同基座：除点击语义外，还声明键盘焦点（`tab_stop`）、
+`focus_visible` 焦点环与 Enter/Space 激活；鼠标按下不抢焦点，终端输入不因点击
+工具栏而中断（ADR-072）。复合控件（复选框、标签页、菜单项、行）在基座上追加
+自己的 role 与状态。
+_Avoid_: 可点 div、手搭按钮、只做鼠标的 clickable
+
+**焦点环（focus ring）**:
+键盘焦点到达控件时的 1px 内嵌强调色（`ui::focus_ring`，`focus_visible` 只在
+键盘导航时出现）。鼠标点击不显示焦点环；焦点环不改变布局，也不依赖外描边
+（紧凑控件里会被祖先裁剪）。
+_Avoid_: 聚焦边框（指给整列/整行加外框的旧做法）、hover 高亮（不是焦点）
+
+**界面图标（UI icon）**:
+`ui::icon` 提供的 16×16 描边 SVG，按 `text_color` 染色、尺寸走 `ui_rems`。
+GUI 里不用 `✕`、`▾`、`🔔` 这类文字字形或 emoji 当图标；键位徽章的 `⏎`、`esc`
+是快捷键文本，不属于图标。Windows 标题栏的 Segoe MDL2 是记录在案的平台例外
+（ADR-072）。
+_Avoid_: 图标字体、emoji 图标、用字形当图标
+
+**界面尺度（UI scale）**:
+`ui::space`（2/4/6/8/12/16/24）、`ui::radius`（3/4/5/8）与 `ui_rems` 字号档位。
+功能代码用档位而不是孤立字面量；hairline、终端格宽、窗口 inset 等物理边界是
+记录在案的例外（ADR-072）。终端网格文字用显式 px，不参与界面缩放。
+_Avoid_: 魔法数字、逐屏微调的 padding、把终端字号塞进 ui_rems

@@ -11,6 +11,7 @@ use gpui::{AnyElement, App, Keystroke, Window, div, px};
 use crate::workspace::PaneId;
 use zhimaterm_base::theme::UiTokens;
 use zhimaterm_base::ui::WindowAction;
+use zhimaterm_base::ui::icon;
 use zhimaterm_base::ui::overlay::KeyHandling;
 use zhimaterm_base::ui::overlay::overlay_dispatch;
 use zhimaterm_base::ui::panel;
@@ -27,7 +28,7 @@ impl zhimaterm_base::ui::overlay::ModalView for ShortcutsModal {
     zhimaterm_base::ui::overlay::Species::Modal
   }
 
-  fn title(&self) -> Option<String> {
+  fn title(&self) -> Option<gpui::SharedString> {
     Some("快捷键".into())
   }
 
@@ -182,7 +183,7 @@ pub fn header_button(
   label: &'static str,
   on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
-  panel::clickable_named(id, label, on_click)
+  panel::clickable_named(tokens, id, label, on_click)
     .w(px(26.))
     .h(px(22.))
     .flex()
@@ -216,16 +217,9 @@ pub fn render_sidebar_row(tokens: &UiTokens, label: &str, active: bool, exited: 
     .gap_x(px(6.))
     .bg(gpui::rgb(row_bg))
     .hover(move |style| style.bg(gpui::rgb(row_hover_bg)))
-    // 告警在标题之前，仅图标（flex_none 不吃标题宽度）。🔔 是 emoji 字形，
-    // 恒彩色、text_color 不生效
+    // 告警在标题之前，仅图标（flex_none 不吃标题宽度）；SVG 跟随主题语义色
     // 响铃通知：该格响过铃且用户还没看过（看过即清）
-    .children(bell.then(|| {
-      div()
-        .flex_none()
-        .text_size(ui_rems(11.))
-        .text_color(gpui::rgb(tokens.warn))
-        .child("🔔")
-    }))
+    .children(bell.then(|| icon::bell(11., tokens.warn)))
     .child(
       // 行高恒为两行文本：块高与行高都显式标定（2 × 行高），单行在块内
       // 垂直居中，不依赖字体的隐式行框

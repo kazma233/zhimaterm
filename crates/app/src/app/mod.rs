@@ -56,6 +56,9 @@ pub(super) enum SidebarSegment {
 
 /// 一个标签：分屏布局树 + 格到会话视图的映射。
 struct Tab {
+  /// 进程内稳定标识：侧栏行的元素状态按它记账，拖拽换位、过滤或关闭
+  /// 其他标签时不应把 hover/焦点漂到另一行。重启后重新分配即可。
+  id: u64,
   tree: PaneTree,
   views: HashMap<PaneId, Entity<TerminalView>>,
   /// 用户在侧栏起的名字（ADR-047）：有值时盖过聚焦格的自动标题；随工作区落盘。
@@ -64,6 +67,11 @@ struct Tab {
 }
 
 impl Tab {
+  fn next_id() -> u64 {
+    static NEXT_TAB_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT_TAB_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+  }
+
   /// 聚焦格的视图：标签标题、R 重连与 Enter 关闭都作用在它上面。
   fn focused_view(&self) -> Option<&Entity<TerminalView>> {
     self.views.get(&self.tree.focused())

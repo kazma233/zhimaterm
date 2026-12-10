@@ -185,8 +185,8 @@ impl ModalView for DialogModal {
     Tone::Normal
   }
 
-  fn title(&self) -> Option<String> {
-    Some(self.dialog.title.clone())
+  fn title(&self) -> Option<gpui::SharedString> {
+    Some(self.dialog.title.clone().into())
   }
 
   fn content(&self, _window: &Window, cx: &App) -> AnyElement {

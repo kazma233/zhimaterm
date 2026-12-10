@@ -23,12 +23,13 @@ use crate::views::run_panel;
 use crate::views::session_state::{FocusAction, SessionEffect, SessionSignal, fold_signal};
 use zhimaterm_base::font::{self, CellMetrics, FontConfig};
 use zhimaterm_base::input::{
-  CopySelection, GestureModifiers, MouseAction, MouseGesture, OpenSearch, PasteClipboard, WheelDirection,
-  horizontal_delta_lines, is_link_modifier, key_input, mouse_button, scroll_delta_lines,
+  CopySelection, GestureModifiers, MouseAction, MouseGesture, PasteClipboard, WheelDirection, horizontal_delta_lines,
+  is_link_modifier, key_input, mouse_button, scroll_delta_lines,
 };
 use zhimaterm_base::ui::WindowAction;
 use zhimaterm_base::ui::dialog::{self, Dialog};
-use zhimaterm_base::ui::input::{ImeComposition, TextInput};
+use zhimaterm_base::ui::icon;
+use zhimaterm_base::ui::input::{Copy as InputCopy, ImeComposition, Paste as InputPaste, TextInput};
 use zhimaterm_base::ui::menu;
 use zhimaterm_base::ui::ui_rems;
 use zhimaterm_session as session;
@@ -1865,52 +1866,60 @@ fn render_search_bar(
   }
   // 正则开关：默认关（字面匹配），开着时文案提示当前解释方式
   bar = bar.child(
-    div()
-      .id("search-regex")
-      .flex_none()
-      .px(px(6.))
-      .py(px(2.))
-      .rounded(px(4.))
-      .bg(gpui::rgb(if regex_enabled { tokens.bg_warn } else { tokens.bg_row }))
-      .text_color(gpui::rgb(if regex_enabled {
-        tokens.warn_strong
-      } else {
-        tokens.fg_muted
-      }))
-      .text_size(ui_rems(10.))
-      .cursor(zhimaterm_base::ui::CLICKABLE)
-      .on_click(move |_, _, cx| {
-        regex_view.update(cx, |view, cx| view.toggle_search_regex(cx));
-      })
-      .child(".* 正则"),
+    zhimaterm_base::ui::panel::clickable_named(&tokens, "search-regex", "正则匹配", move |_, _, cx| {
+      regex_view.update(cx, |view, cx| view.toggle_search_regex(cx));
+    })
+    .flex_none()
+    .px(px(6.))
+    .py(px(2.))
+    .rounded(px(4.))
+    .bg(gpui::rgb(if regex_enabled { tokens.bg_warn } else { tokens.bg_row }))
+    .text_color(gpui::rgb(if regex_enabled {
+      tokens.warn_strong
+    } else {
+      tokens.fg_muted
+    }))
+    .text_size(ui_rems(10.))
+    .child(".* 正则"),
   );
   // 匹配计数区常驻：「上跳 / 下跳 / 总数」在搜索条开着期间始终显示，没有
   // 可数的匹配（空模式、无命中、正则无效）时总数显示 0、上下置灰不可点；
   // 错误仍由红框表达，这里只按「无匹配」对待
   let total = outcome.and_then(SearchOutcome::total).unwrap_or(0);
   let jumpable = total > 0;
-  let jump = |direction, label, id: &'static str| {
+  let jump = |direction, label: &'static str, icon_data: fn(f32, u32) -> gpui::Svg, id: &'static str| {
     let nav_view = nav_view.clone();
-    div()
-      .id(id)
+    if jumpable {
+      zhimaterm_base::ui::panel::clickable_named(&tokens, id, label, move |_, _, cx| {
+        nav_view.update(cx, |view, cx| view.navigate_search(direction, cx));
+      })
       .flex_none()
       .px(px(3.))
       .rounded(px(4.))
-      .text_size(ui_rems(11.))
-      .text_color(gpui::rgb(if jumpable { tokens.accent } else { tokens.fg_faint }))
-      .when(jumpable, |btn| {
-        btn
-          .cursor(zhimaterm_base::ui::CLICKABLE)
-          .hover(|style| style.bg(gpui::rgb(tokens.bg_hover)))
-          .on_click(move |_, _, cx| {
-            nav_view.update(cx, |view, cx| view.navigate_search(direction, cx));
-          })
-      })
-      .child(label)
+      .hover(|style| style.bg(gpui::rgb(tokens.bg_hover)))
+      .child(icon_data(10., tokens.accent))
+    } else {
+      div()
+        .id(id)
+        .flex_none()
+        .px(px(3.))
+        .rounded(px(4.))
+        .child(icon_data(10., tokens.fg_faint))
+    }
   };
   bar = bar
-    .child(jump(SearchDirection::Backward, "↑", "search-prev"))
-    .child(jump(SearchDirection::Forward, "↓", "search-next"))
+    .child(jump(
+      SearchDirection::Backward,
+      "上一个匹配",
+      icon::chevron_up,
+      "search-prev",
+    ))
+    .child(jump(
+      SearchDirection::Forward,
+      "下一个匹配",
+      icon::chevron_down,
+      "search-next",
+    ))
     .child(
       div()
         .flex_none()
@@ -1919,17 +1928,12 @@ fn render_search_bar(
         .child(total.to_string()),
     );
   bar.child(
-    div()
-      .id("search-close")
-      .flex_none()
-      .px(px(4.))
-      .cursor(zhimaterm_base::ui::CLICKABLE)
-      .text_size(ui_rems(11.))
-      .text_color(gpui::rgb(tokens.fg_muted))
-      .on_click(move |_, window, cx| {
-        close_view.update(cx, |view, cx| view.close_search(window, cx));
-      })
-      .child("✕"),
+    zhimaterm_base::ui::panel::clickable_named(&tokens, "search-close", "关闭搜索", move |_, window, cx| {
+      close_view.update(cx, |view, cx| view.close_search(window, cx));
+    })
+    .flex_none()
+    .px(px(4.))
+    .child(icon::close(10., tokens.fg_muted)),
   )
 }
 
@@ -2109,11 +2113,14 @@ fn render_forward_overlay(
             .child(status),
         )
         .child(
-          zhimaterm_base::ui::panel::clickable(("forward-remove", id), move |_, window, cx| remove(id, window, cx))
-            .px(px(4.))
-            .text_size(ui_rems(11.))
-            .text_color(gpui::rgb(tokens.fg_muted))
-            .child("✕"),
+          zhimaterm_base::ui::panel::clickable_named(
+            tokens,
+            ("forward-remove", id),
+            "删除转发规则",
+            move |_, window, cx| remove(id, window, cx),
+          )
+          .px(px(4.))
+          .child(icon::close(10., tokens.fg_muted)),
         ),
     );
   }
@@ -2166,16 +2173,20 @@ fn render_forward_overlay(
         .items_center()
         .gap(px(8.))
         .child(
-          zhimaterm_base::ui::panel::clickable("forward-add", {
+          zhimaterm_base::ui::panel::clickable_named(tokens, "forward-add", "添加转发规则", {
             let add = actions.add.clone();
             move |event, window, cx| add(event, window, cx)
           })
+          .flex()
+          .items_center()
+          .gap(px(4.))
           .text_size(ui_rems(11.))
           .text_color(gpui::rgb(tokens.accent))
-          .child("＋ 规则"),
+          .child(icon::plus(10., tokens.accent))
+          .child("规则"),
         )
         .children(can_save.then(|| {
-          zhimaterm_base::ui::panel::clickable("forward-save-toggle", {
+          zhimaterm_base::ui::panel::clickable_named(tokens, "forward-save-toggle", "同时保存到连接", {
             let toggle = actions.toggle_save.clone();
             move |event, window, cx| toggle(event, window, cx)
           })
@@ -2188,7 +2199,23 @@ fn render_forward_overlay(
           } else {
             tokens.fg_faint
           }))
-          .child(if save_enabled { "☑" } else { "☐" })
+          .child(
+            div()
+              .flex_none()
+              .w(ui_rems(10.))
+              .h(ui_rems(10.))
+              .rounded(px(2.))
+              .border_1()
+              .border_color(gpui::rgb(if save_enabled {
+                tokens.accent
+              } else {
+                tokens.border_control
+              }))
+              .flex()
+              .items_center()
+              .justify_center()
+              .when(save_enabled, |box_div| box_div.child(icon::check(8., tokens.accent))),
+          )
           .child("同时保存到连接")
         }))
         .children((!can_save).then(|| {
@@ -2268,9 +2295,12 @@ impl Render for TerminalView {
       })
       .track_focus(&self.focus)
       .on_key_down(cx.listener(|this, event, window, cx| this.handle_key_down(event, window, cx)))
-      .on_action(cx.listener(|this, _: &OpenSearch, window, cx| this.open_search(window, cx)))
       .on_action(cx.listener(|this, _: &CopySelection, _, _| this.copy_selection()))
       .on_action(cx.listener(|this, _: &PasteClipboard, _, cx| this.paste_clipboard(cx)))
+      // 编辑菜单走文本输入的通用编辑动作：终端持焦时菜单的「拷贝/粘贴」
+      // 与 ⌘C/⌘V 落到同一实现；表单输入框持焦时由输入组件自己处理
+      .on_action(cx.listener(|this, _: &InputCopy, _, _| this.copy_selection()))
+      .on_action(cx.listener(|this, _: &InputPaste, _, cx| this.paste_clipboard(cx)))
       .child(main_area)
       .children(notice)
       // 死会话的落焦锚点：零尺寸、不参与命中。track_focus 的元素会在
@@ -2558,7 +2588,7 @@ impl TerminalView {
     let bounds_state = self.surface_bounds.clone();
     // 悬停到链接上时指针变成手型，其余情况用 worker 给的形状
     let cursor = if self.hovered_link.is_some() {
-      zhimaterm_base::ui::CLICKABLE
+      zhimaterm_base::ui::LINK_CURSOR
     } else {
       match self.state.data().pointer {
         PointerShape::Arrow => gpui::CursorStyle::Arrow,

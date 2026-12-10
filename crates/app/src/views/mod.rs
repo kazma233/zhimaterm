@@ -7,6 +7,7 @@
 //! 在 `terminal`/`session`/`sftp`，这层只持有渲染侧状态（帧缓存、焦点、滚动
 //! 位置），依赖方向一律自上而下。
 
+pub mod gallery;
 pub mod grid;
 /// 内嵌单色 SVG 图标（侧栏会话入口等 icon-only 控件共用）。
 pub mod icons;

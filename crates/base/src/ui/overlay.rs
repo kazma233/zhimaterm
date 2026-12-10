@@ -75,8 +75,9 @@ pub trait ModalView {
   fn tone(&self) -> Tone {
     Tone::Normal
   }
-  /// 标题（卡片 header 区；无标题的浮层返回 None）
-  fn title(&self) -> Option<String> {
+  /// 标题（卡片 header 区；无标题的浮层返回 None）。`SharedString` 避免
+  /// 每帧渲染时重新分配标题文本。
+  fn title(&self) -> Option<gpui::SharedString> {
     None
   }
   /// 内容区

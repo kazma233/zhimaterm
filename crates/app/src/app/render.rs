@@ -16,9 +16,10 @@ use crate::views::title_bar;
 use crate::workspace::SplitAxis;
 use zhimaterm_base::font;
 use zhimaterm_base::input::{
-  CloseSession, FocusSidebar, NewSession, NextSession, OpenRunPanel, OpenSettings, PrevSession, SplitDown, SplitRight,
-  ToggleSftp,
+  CloseSession, FocusSidebar, NewSession, NextSession, OpenGallery, OpenRunPanel, OpenSearch, OpenSettings,
+  OpenShortcuts, PrevSession, ShowAbout, SplitDown, SplitRight, ToggleSftp,
 };
+use zhimaterm_base::ui::icon;
 use zhimaterm_base::ui::menu;
 use zhimaterm_base::ui::overlay::{KeyHandling, overlay_host};
 use zhimaterm_base::ui::{panel, ui_rems};
@@ -268,7 +269,7 @@ impl Render for ZhimaTermApp {
         let width = self.sidebar_width;
         Some(
           shell::render_sidebar_row(&tokens, &label, index == self.active, exited, bell)
-            .id(("session-row", index))
+            .id(("session-row", tab.id))
             .role(Role::ListItem)
             .aria_label(label.clone())
             .aria_selected(index == self.active)
@@ -319,15 +320,16 @@ impl Render for ZhimaTermApp {
             .child(
               // ✕ 藏在会话行里：occlude 挡住按下（行不切换、不开始拖拽），
               // 触发走点击语义——松开在 ✕ 上才算
-              panel::clickable(
+              panel::clickable_named(
+                &tokens,
                 ("close-session", index),
+                "关闭会话",
                 cx.listener(move |this, _, window, cx| this.request_close_session(index, window, cx)),
               )
               .px(px(4.))
-              .text_size(ui_rems(11.))
               .text_color(gpui::rgb(tokens.fg_muted))
               .occlude()
-              .child("✕"),
+              .child(icon::close(10., tokens.fg_muted)),
             )
             .into_any_element(),
         )
@@ -354,7 +356,7 @@ impl Render for ZhimaTermApp {
               .child("无匹配会话"),
           )
           .child(
-            panel::clickable_named("clear-session-filter", "清空搜索", clear)
+            panel::clickable_named(&tokens, "clear-session-filter", "清空搜索", clear)
               .text_size(ui_rems(11.))
               .text_color(gpui::rgb(tokens.accent))
               .hover(|style| style.text_color(gpui::rgb(tokens.fg_bright)))
@@ -434,6 +436,7 @@ impl Render for ZhimaTermApp {
       let active = selected == value;
       segments = segments.child(
         panel::clickable(
+          &tokens,
           label,
           cx.listener(move |this, _, window, cx| this.set_sidebar_segment(value, window, cx)),
         )
@@ -607,6 +610,30 @@ impl Render for ZhimaTermApp {
       .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
         if overlay_host(cx).read(cx).is_empty() {
           this.open_settings_form(window, cx);
+        }
+      }))
+      .on_action(cx.listener(|this, _: &OpenShortcuts, window, cx| {
+        if overlay_host(cx).read(cx).is_empty() {
+          this.open_shortcuts_modal(window, cx);
+        }
+      }))
+      .on_action(cx.listener(|this, _: &OpenSearch, window, cx| {
+        if !overlay_host(cx).read(cx).is_empty() {
+          return;
+        }
+        if let Some(view) = this.tabs.get(this.active).and_then(Tab::focused_view) {
+          window.focus(&view.read(cx).focus_handle(), cx);
+          view.update(cx, |view, cx| view.open_search(window, cx));
+        }
+      }))
+      .on_action(cx.listener(|this, _: &ShowAbout, window, cx| {
+        if overlay_host(cx).read(cx).is_empty() {
+          this.open_about(window, cx);
+        }
+      }))
+      .on_action(cx.listener(|this, _: &OpenGallery, window, cx| {
+        if overlay_host(cx).read(cx).is_empty() {
+          this.overlay_open(Box::new(crate::views::gallery::GalleryModal), window, cx);
         }
       }))
       .on_action(cx.listener(|this, _: &ToggleSftp, window, cx| {

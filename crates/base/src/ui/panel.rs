@@ -16,25 +16,37 @@ use gpui::{ClickEvent, ElementId, FocusHandle, MouseButton, Role, SharedString, 
 
 use crate::theme::{UiTokens, readable_on};
 use crate::ui::tooltip;
-use crate::ui::{CLICKABLE, ui_rems};
+use crate::ui::{focus_ring, radius, space, ui_rems};
 
-/// 按钮基座：点击语义与小手光标在这里统一（按下后拖出去松开不触发，按下在
-/// 别处拖进来松开也不触发），外观由调用方在返回的元素上继续叠加。
+/// 按钮基座：点击语义、键盘焦点与焦点环在这里统一（按下后拖出去松开不触发，
+/// 按下在别处拖进来松开也不触发），外观由调用方在返回的元素上继续叠加。
+///
+/// 鼠标按下不抢焦点：终端应用里点一下工具栏不应把输入从 PTY 拿走。键盘焦点
+/// 通过 Tab（模态内）或读屏的 Focus 动作到达；元素聚焦后 GPUI 原生把
+/// Enter/Space 映射成 click，语义与鼠标一致。
 pub fn clickable(
+  tokens: &UiTokens,
   id: impl Into<ElementId>,
   on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
-  div().id(id).cursor(CLICKABLE).on_click(on_click)
+  div()
+    .id(id)
+    .focusable()
+    .tab_stop(true)
+    .capture_any_mouse_down(|_, window, _| window.prevent_default())
+    .focus_visible(|style| style.shadow(focus_ring(tokens)))
+    .on_click(on_click)
 }
 
 /// 带无障碍名称的按钮基座：图标按钮、行内小动作这类没有可见文字的控件用它，
 /// 名称是动作而不是图形（例如「刷新」而不是「↻」）。
 pub fn clickable_named(
+  tokens: &UiTokens,
   id: impl Into<ElementId>,
   label: impl Into<SharedString>,
   on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
-  clickable(id, on_click).role(Role::Button).aria_label(label)
+  clickable(tokens, id, on_click).role(Role::Button).aria_label(label)
 }
 
 /// 列表行上的文字按钮（连接列表的「连接 / 编辑」、设置里 Agent hooks 的
@@ -48,13 +60,14 @@ pub fn row_action(
   color: u32,
   on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
-  clickable(id, on_click)
-    .px(px(6.))
-    .py(px(3.))
-    .rounded(px(4.))
+  clickable(tokens, id, on_click)
+    .px(px(space::SM))
+    .py(px(space::XXS))
+    .rounded(px(radius::CONTROL))
     .text_size(ui_rems(11.))
     .text_color(gpui::rgb(color))
     .hover(|style| style.bg(gpui::rgb(tokens.bg_hover)))
+    .active(|style| style.bg(gpui::rgb(tokens.bg_pressed)))
     .child(label.to_owned())
 }
 
@@ -199,6 +212,7 @@ pub fn secondary_button(
     })
     .active(|style| {
       style
+        .bg(gpui::rgb(tokens.bg_pressed))
         .border_color(gpui::rgb(tokens.border_focus))
         .text_color(gpui::rgb(tokens.fg))
     })
@@ -262,7 +276,7 @@ pub fn segmented(
     .children(options.iter().enumerate().map(|(index, label)| {
       let selected = index == selected;
       let on_select = on_select.clone();
-      clickable((base.clone(), index.to_string()), move |_, window, cx| {
+      clickable(tokens, (base.clone(), index.to_string()), move |_, window, cx| {
         on_select(index, window, cx)
       })
       .role(Role::RadioButton)
@@ -307,7 +321,7 @@ pub fn checkbox(
         .border_color(gpui::rgb(tokens.border_control))
     }
   };
-  clickable(id, on_toggle)
+  clickable(tokens, id, on_toggle)
     .role(Role::CheckBox)
     .aria_label(title.to_owned())
     .aria_toggled(checked.into())
@@ -332,12 +346,7 @@ pub fn checkbox(
             .items_center()
             .justify_center()
             .when(checked, |it| {
-              it.child(
-                div()
-                  .text_size(ui_rems(10.))
-                  .text_color(gpui::rgb(readable_on(tokens.bg_accent)))
-                  .child("✓"),
-              )
+              it.child(crate::ui::icon::check(10., readable_on(tokens.bg_accent)))
             }),
         )
         .child(
@@ -367,17 +376,17 @@ fn button(
   shortcut: Option<&str>,
   on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
-  let mut button = clickable(id, on_click)
+  let mut button = clickable(tokens, id, on_click)
     // 内边距走 ui_rems（与文字、输入框同口径）：界面字号调大时留白跟着缩放，
     // 不会出现文字变大而框不动；py 与输入框同值，自然高度落在 CONTROL_HEIGHT
     // 一带，动作区里按钮与上方的输入框同排不再胖一圈
     .px(ui_rems(10.))
     .py(ui_rems(3.))
-    .rounded(px(5.))
+    .rounded(px(radius::CONTROL_LG))
     .border_1()
     .flex()
     .items_center()
-    .gap(px(4.))
+    .gap(px(space::XS))
     .text_size(ui_rems(12.))
     .child(label.to_owned());
 
@@ -415,4 +424,90 @@ pub fn section_header(tokens: &UiTokens, title: &str, note: Option<&str>) -> gpu
         .text_color(gpui::rgb(tokens.fg_faint))
         .child(note.to_owned())
     }))
+}
+
+#[cfg(test)]
+mod tests {
+  use std::cell::Cell;
+  use std::rc::Rc;
+
+  use gpui::prelude::*;
+  use gpui::{Context, InputEvent, Render, Window, div, px};
+
+  use super::clickable;
+  use crate::theme::default_theme;
+
+  struct Harness {
+    tokens: crate::theme::UiTokens,
+    clicked: Rc<Cell<bool>>,
+  }
+
+  impl Render for Harness {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+      div().child(
+        clickable(&self.tokens, "test-button", {
+          let clicked = self.clicked.clone();
+          move |_, _, _| clicked.set(true)
+        })
+        .debug_selector(|| "test-button".into())
+        .px(px(4.))
+        .child("执行"),
+      )
+    }
+  }
+
+  /// 按钮是键盘焦点停靠点：Tab 能落到它，Enter 与鼠标点击走同一个回调。
+  #[gpui::test]
+  fn a_button_is_a_tab_stop_and_enter_activates_it(cx: &mut gpui::TestAppContext) {
+    let clicked = Rc::new(Cell::new(false));
+    let window = cx.add_window(|_, _| Harness {
+      tokens: default_theme().tokens(),
+      clicked: clicked.clone(),
+    });
+    cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+      .unwrap();
+
+    let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+    cx.update(|window, cx| {
+      window.focus_next(cx);
+      assert!(window.focused(cx).is_some(), "按钮应在 Tab 顺序里");
+      // 键盘点击监听在 paint 阶段按“当前是否持焦”注册：聚焦后要再画一帧
+      window.draw(cx).clear(cx);
+    });
+    let os = cx.read(|cx| cx.platform_info().os);
+    let keystroke = gpui::Keystroke::parse_with_os("enter", os).expect("测试键位可解析");
+    cx.update(|window, cx| {
+      window.dispatch_event(
+        gpui::KeyDownEvent {
+          keystroke: keystroke.clone(),
+          is_held: false,
+          prefer_character_input: false,
+        }
+        .to_platform_input(),
+        cx,
+      );
+      window.dispatch_event(gpui::KeyUpEvent { keystroke }.to_platform_input(), cx);
+    });
+    assert!(clicked.get(), "聚焦按钮后 Enter 应触发点击");
+  }
+
+  /// 鼠标点击不把焦点从终端拿走：点击触发回调，焦点仍停留在原处。
+  #[gpui::test]
+  fn a_mouse_click_activates_without_stealing_focus(cx: &mut gpui::TestAppContext) {
+    let clicked = Rc::new(Cell::new(false));
+    let window = cx.add_window(|_, _| Harness {
+      tokens: default_theme().tokens(),
+      clicked: clicked.clone(),
+    });
+    cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+      .unwrap();
+
+    let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+    let center = cx.debug_bounds("test-button").expect("按钮要参与布局").center();
+    cx.simulate_click(center, gpui::Modifiers::default());
+    assert!(clicked.get(), "鼠标点击应触发回调");
+    cx.update(|window, cx| {
+      assert!(window.focused(cx).is_none(), "点击按钮不应抢走终端焦点");
+    });
+  }
 }

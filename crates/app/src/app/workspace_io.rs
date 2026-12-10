@@ -68,6 +68,7 @@ impl ZhimaTermApp {
         views.insert(pane, view);
       }
       self.tabs.push(Tab {
+        id: Tab::next_id(),
         tree,
         views,
         name: tab.name.clone(),

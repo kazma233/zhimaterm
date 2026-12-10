@@ -186,7 +186,7 @@ fn render_toast(tokens: &UiTokens, toast: &Toast, cx: &mut Context<ToastHost>) -
     ToastKind::Error => Role::Alert,
   };
   let close = cx.listener(move |host, _, _, cx| host.dismiss(id, cx));
-  panel::clickable(("toast", id), close)
+  panel::clickable(tokens, ("toast", id), close)
     .role(role)
     .aria_label(toast.text.clone())
     .max_w(px(MAX_WIDTH))

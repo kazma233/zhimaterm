@@ -7,12 +7,14 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::prelude::*;
-use gpui::{App, ElementId, Keystroke, MouseButton, MouseDownEvent, Pixels, Point, Size, Window, div, point, px, size};
+use gpui::{
+  App, ElementId, Keystroke, MouseButton, MouseDownEvent, Pixels, Point, Role, Size, Window, div, point, px, size,
+};
 
 use crate::theme::UiTokens;
 use crate::ui::overlay::bare_key;
 use crate::ui::ui_rems;
-use crate::ui::{CLICKABLE, popover_shadow};
+use crate::ui::{popover_shadow, radius, space};
 
 /// 菜单固定宽度：条目都是短词，给足中文四字加余量即可。
 const MENU_WIDTH: f32 = 120.0;
@@ -199,10 +201,11 @@ pub fn context_menu(
       MenuEntry::Item(item) => div()
         .id(("menu-item", index))
         .flex_none()
-        .px(px(8.))
-        .py(px(5.))
-        .rounded(px(4.))
-        .cursor(CLICKABLE)
+        .px(px(space::MD))
+        .py(px(space::XS))
+        .rounded(px(radius::CONTROL))
+        .role(Role::MenuItem)
+        .aria_label(item.label.clone())
         .text_size(ui_rems(11.))
         .text_color(gpui::rgb(tokens.fg))
         .when_some(cursor.get().filter(|&i| i == index), |row, _| {

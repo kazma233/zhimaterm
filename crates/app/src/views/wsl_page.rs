@@ -949,7 +949,7 @@ impl WslManagerPage {
     enabled: bool,
     on_click: RowAction,
   ) -> gpui::Stateful<gpui::Div> {
-    panel::clickable(id, move |_, window, cx| {
+    panel::clickable_named(tokens, id, label, move |_, window, cx| {
       if enabled {
         on_click(window, cx)
       }
@@ -1115,7 +1115,7 @@ impl ModalView for WslManagerModal {
       .min_h(px(320.))
   }
 
-  fn title(&self) -> Option<String> {
+  fn title(&self) -> Option<gpui::SharedString> {
     None
   }
 
@@ -1199,7 +1199,7 @@ impl WslManagerPage {
         .items_center()
         .gap(px(12.))
         .child(
-          panel::clickable(("wsl-row", index), move |_, window, cx| pick(&name, window, cx))
+          panel::clickable(tokens, ("wsl-row", index), move |_, window, cx| pick(&name, window, cx))
             .flex_1()
             .min_w(px(0.))
             .flex()
@@ -1442,7 +1442,7 @@ impl WslSettingsModal {
   /// 值决定——未显式设置时展示的默认值同样用正常实色（可点性直观），
   /// 「这是默认值」由名称旁的徽标标注。
   fn toggle(tokens: &UiTokens, id: &'static str, active: bool, on_click: RowAction) -> gpui::Stateful<gpui::Div> {
-    panel::clickable(id, move |_, window, cx| on_click(window, cx))
+    panel::clickable(tokens, id, move |_, window, cx| on_click(window, cx))
       .w(px(30.))
       .h(px(16.))
       .flex_none()
@@ -1593,7 +1593,7 @@ impl zhimaterm_base::ui::overlay::ModalView for WslSettingsModal {
       .min_h(px(280.))
   }
 
-  fn title(&self) -> Option<String> {
+  fn title(&self) -> Option<gpui::SharedString> {
     None
   }
 
@@ -2010,7 +2010,7 @@ impl zhimaterm_base::ui::overlay::ModalView for WslInstallModal {
     zhimaterm_base::ui::overlay::Species::Modal
   }
 
-  fn title(&self) -> Option<String> {
+  fn title(&self) -> Option<gpui::SharedString> {
     Some("新增 WSL".into())
   }
 

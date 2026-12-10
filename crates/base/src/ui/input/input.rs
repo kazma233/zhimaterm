@@ -192,8 +192,10 @@ impl Render for TextInput {
         .child(super::core::TextElement { entity: cx.entity() });
       let masked = self.core.masked;
       base = base.child(text_area).child(
-        panel::clickable(
+        panel::clickable_named(
+          &tokens,
           "input-reveal",
+          if masked { "显示密码" } else { "隐藏密码" },
           cx.listener(move |this, _: &ClickEvent, _, cx| this.toggle_reveal(cx)),
         )
         .flex_none()

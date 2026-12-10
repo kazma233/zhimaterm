@@ -449,6 +449,19 @@ impl ZhimaTermApp {
     self.overlay_open(Box::new(shell::ShortcutsModal), window, cx);
   }
 
+  /// 关于窗口：版本与产品定位的最小信息，懒得多一个视图。
+  pub(super) fn open_about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    let dialog = Dialog::alert(
+      "关于 ZhimaTerm",
+      format!(
+        "ZhimaTerm {}\n面向开发者的 Rust 桌面终端：本地/SSH 会话、分屏与内置 SFTP。",
+        env!("CARGO_PKG_VERSION")
+      ),
+    );
+    let on_answer: dialog::OnAnswer = Rc::new(|_, _, _| {});
+    self.overlay_open(dialog::modal(dialog, on_answer), window, cx);
+  }
+
   /// 主机字段粘贴串的展开（拆进「用户」「端口」）已由表单持有；失焦、回车提交
   /// 三个入口都从这里走（见 ADR-026）。
   fn expand_host_form(&mut self, cx: &mut Context<Self>) -> Result<(), connect::FormError> {

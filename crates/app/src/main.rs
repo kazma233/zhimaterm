@@ -25,6 +25,16 @@ mod workspace;
 use gpui::{App, AppContext, Bounds, WindowBounds, WindowOptions, point, px, size};
 #[cfg(target_os = "macos")]
 use gpui::{Menu, MenuItem, SystemMenuType};
+#[cfg(target_os = "macos")]
+use zhimaterm_base::input::{
+  CloseSession, FocusSidebar, NewSession, NextSession, OpenRunPanel, OpenSearch, OpenSettings, OpenShortcuts,
+  PrevSession, ShowAbout, ToggleSftp,
+};
+#[cfg(target_os = "macos")]
+use zhimaterm_base::ui::input::{
+  Copy as InputCopy, Cut as InputCut, Paste as InputPaste, Redo as InputRedo, SelectAll as InputSelectAll,
+  Undo as InputUndo,
+};
 
 use app::ZhimaTermApp;
 use zhimaterm_base::input::{Quit, app_key_bindings};
@@ -135,13 +145,53 @@ fn main() {
 }
 
 /// 应用菜单（仅 macOS）。菜单项的键等效提示取自 keymap 绑定（`input::app_key_bindings`），
-/// 点击菜单与按 ⌘Q 都以 Quit action 派发到上面注册的处理器。Windows/Linux 没有系统
-/// 菜单栏，退出只走 keymap 的按键路径。
+/// 点击菜单与按快捷键派发到同一个 action；名称、快捷键与可用状态因此不会和
+/// 设置页的快捷键参考表互相矛盾。Windows/Linux 没有系统菜单栏，命令仍能通过
+/// 应用自己的控件与 keymap 到达（ADR-057 自绘顶栏）。
 #[cfg(target_os = "macos")]
 fn set_app_menu(cx: &mut App) {
-  cx.set_menus([Menu::new("ZhimaTerm").items([
-    MenuItem::os_submenu("服务", SystemMenuType::Services),
-    MenuItem::separator(),
-    MenuItem::action("退出 ZhimaTerm", Quit),
-  ])]);
+  cx.set_menus([
+    Menu::new("ZhimaTerm").items([
+      MenuItem::action("关于 ZhimaTerm", ShowAbout),
+      MenuItem::separator(),
+      MenuItem::action("设置…", OpenSettings),
+      MenuItem::separator(),
+      MenuItem::os_submenu("服务", SystemMenuType::Services),
+      MenuItem::separator(),
+      MenuItem::action("退出 ZhimaTerm", Quit),
+    ]),
+    Menu::new("文件").items([
+      MenuItem::action("新建本地会话", NewSession),
+      MenuItem::action("关闭会话", CloseSession),
+    ]),
+    Menu::new("编辑").items([
+      MenuItem::action("撤销", InputUndo),
+      MenuItem::action("重做", InputRedo),
+      MenuItem::separator(),
+      MenuItem::action("剪切", InputCut),
+      MenuItem::action("拷贝", InputCopy),
+      MenuItem::action("粘贴", InputPaste),
+      MenuItem::action("全选", InputSelectAll),
+    ]),
+    Menu::new("显示").items([
+      MenuItem::action("聚焦会话列表", FocusSidebar),
+      MenuItem::action("运行信息", OpenRunPanel),
+      MenuItem::action("SFTP", ToggleSftp),
+      MenuItem::separator(),
+      MenuItem::action("下一个会话", NextSession),
+      MenuItem::action("上一个会话", PrevSession),
+      MenuItem::separator(),
+      MenuItem::action("终端内搜索", OpenSearch),
+    ]),
+    Menu::new("帮助").items(help_menu_items()),
+  ]);
+}
+
+#[cfg(target_os = "macos")]
+fn help_menu_items() -> Vec<MenuItem> {
+  let mut items = vec![MenuItem::action("快捷键", OpenShortcuts)];
+  // 组件 gallery 只给开发构建：正式用户不需要一个展示内部控件的入口。
+  #[cfg(debug_assertions)]
+  items.push(MenuItem::action("界面组件（调试）", zhimaterm_base::input::OpenGallery));
+  items
 }

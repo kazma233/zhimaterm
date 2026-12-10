@@ -84,6 +84,7 @@ task install                       # 构建release + 按平台做桌面集成（
 ## 模块约定
 
 - 跨平台差异按厚度选档：常量差异是表字段（档 1）、平台专属概念做 cfg 变体且门控同门（档 2）、整套实现差异用平台模块整文件（档 3）、厚差异才显式 trait（档 4）；运行时 dyn 与平台差异无关，为平台上抽象是过度设计（[ADR-029](docs/decisions/029-cross-platform-code-conventions.md)）。
+- 界面表现统一走 `crates/base/src/ui`：按钮用语义基座（焦点、Enter/Space、焦点环、默认光标），图标用 `ui::icon` 的 SVG，不用文字字形或 emoji；手型光标只给外部链接。规范见 [界面规范](docs/context/ui-guidelines.md) 与 [ADR-072](docs/decisions/072-ui-semantics-and-design-system.md)。
 - 终端状态只在 worker 内产生与变更，UI 只消费画面帧；字节级输入编码在 worker（模式只有 worker 持有）。
 - 理解业务逻辑沿调用链与接口契约逐层看，不用字符串匹配猜实现；改接口前先确认直接调用方与下游依赖。
 

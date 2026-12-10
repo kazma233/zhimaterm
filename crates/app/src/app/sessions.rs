@@ -123,6 +123,7 @@ impl ZhimaTermApp {
     let mut views = HashMap::new();
     views.insert(pane, view.clone());
     self.tabs.push(Tab {
+      id: Tab::next_id(),
       tree: PaneTree::new(pane),
       views,
       name,

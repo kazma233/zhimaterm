@@ -124,7 +124,7 @@ impl ModalView for ForwardModal {
     Species::Modal
   }
 
-  fn title(&self) -> Option<String> {
+  fn title(&self) -> Option<gpui::SharedString> {
     Some("添加转发规则".into())
   }
 

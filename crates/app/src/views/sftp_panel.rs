@@ -18,12 +18,13 @@ use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-  Bounds, Context, Entity, FocusHandle, IntoElement, KeyDownEvent, MouseButton, Render, Role, Window, div, point, px,
+  Bounds, Context, ElementId, Entity, FocusHandle, IntoElement, KeyDownEvent, MouseButton, Render, Role,
+  ScrollStrategy, Window, div, px, uniform_list,
 };
 
 use zhimaterm_base::theme::{UiTokens, tokens};
-use zhimaterm_base::ui::CLICKABLE;
 use zhimaterm_base::ui::WindowAction;
+use zhimaterm_base::ui::icon;
 use zhimaterm_base::ui::input::TextInput;
 use zhimaterm_base::ui::menu;
 use zhimaterm_base::ui::ui_rems;
@@ -53,7 +54,7 @@ pub struct SftpPanelView {
   /// 在当前列表里选中的条目（完整远端路径）
   selected: Option<PathBuf>,
   /// 文件列表滚动句柄：键盘选中项滚入视口
-  list_scroll: gpui::ScrollHandle,
+  list_scroll: gpui::UniformListScrollHandle,
   loading: bool,
   error: Option<String>,
   tasks: Vec<TaskItem>,
@@ -135,7 +136,7 @@ impl SftpPanelView {
       path: PathBuf::from("."),
       entries: Vec::new(),
       selected: None,
-      list_scroll: gpui::ScrollHandle::new(),
+      list_scroll: gpui::UniformListScrollHandle::default(),
       loading: false,
       error: None,
       tasks: Vec::new(),
@@ -212,7 +213,7 @@ impl SftpPanelView {
         // 列表刷新后旧选中多半已不存在：清掉，避免对着幽灵条目操作；
         // 目录切换后滚动回到顶部
         self.selected = None;
-        self.list_scroll.set_offset(point(px(0.), px(0.)));
+        self.list_scroll.scroll_to_item(0, ScrollStrategy::Top);
       }
       Err(error) => self.fail(format!("读取 {} 失败：{error}", path.display()), cx),
     }
@@ -252,7 +253,7 @@ impl SftpPanelView {
       return;
     };
     self.selected = Some(self.entries[index].path.clone());
-    self.list_scroll.scroll_to_item(index);
+    self.list_scroll.scroll_to_item(index, ScrollStrategy::Nearest);
     cx.notify();
   }
 
@@ -262,12 +263,13 @@ impl SftpPanelView {
     }
     let index = if last { self.entries.len() - 1 } else { 0 };
     self.selected = Some(self.entries[index].path.clone());
-    self.list_scroll.scroll_to_item(index);
+    self.list_scroll.scroll_to_item(index, ScrollStrategy::Nearest);
     cx.notify();
   }
 
   /// 文件列表持焦时的键：↑↓/Home/End 选择，Enter/→ 进目录，Backspace/← 上级，
-  /// Delete 删除（走既有确认），Esc 把焦点还给终端格。
+  /// Delete 删除（走既有确认），D 下载、R 重命名（右键菜单的键盘等价入口），
+  /// Esc 把焦点还给终端格。
   fn handle_list_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
     let key = &event.keystroke;
     if key.modifiers.platform || key.modifiers.control || key.modifiers.alt {
@@ -304,6 +306,14 @@ impl SftpPanelView {
       }
       "delete" => {
         self.start_remove(cx);
+        cx.stop_propagation();
+      }
+      "d" => {
+        self.start_download(window, cx);
+        cx.stop_propagation();
+      }
+      "r" => {
+        self.start_rename(window, cx);
         cx.stop_propagation();
       }
       "escape" => {
@@ -961,8 +971,10 @@ impl SftpPanelView {
         cx.listener(|panel, _, window, cx| panel.start_mkdir(window, cx)),
       ))
       .child(
-        panel::clickable(
+        panel::clickable_named(
+          &palette,
           "sftp-history",
+          "操作历史",
           cx.listener(|panel, _, window, cx| {
             let history = panel.history.clone();
             history.update(cx, |history, cx| {
@@ -996,13 +1008,22 @@ impl SftpPanelView {
       .items_center()
       .gap(px(6.))
       .child(
-        panel::clickable("sftp-up", cx.listener(|panel, _, _, cx| panel.go_up(cx)))
-          .px(px(6.))
-          .py(px(2.))
-          .rounded(px(4.))
-          .bg(gpui::rgb(palette.bg_row))
-          .text_size(ui_rems(11.))
-          .child("↑ 上级"),
+        panel::clickable_named(
+          &palette,
+          "sftp-up",
+          "上级目录",
+          cx.listener(|panel, _, _, cx| panel.go_up(cx)),
+        )
+        .px(px(6.))
+        .py(px(2.))
+        .rounded(px(4.))
+        .bg(gpui::rgb(palette.bg_row))
+        .text_size(ui_rems(11.))
+        .flex()
+        .items_center()
+        .gap(px(3.))
+        .child(icon::arrow_up(10., palette.fg_secondary))
+        .child("上级"),
       )
       .child(
         div()
@@ -1019,61 +1040,81 @@ impl SftpPanelView {
   /// 刷新按钮：导航栏右缘的唯一刷新入口；loading 时显示 …，再点只是重发一次
   /// 列目录请求，幂等。
   fn refresh_button(&self, id: &'static str, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
-    panel::clickable_named(id, "刷新", cx.listener(|panel, _, _, cx| panel.refresh(cx)))
+    let palette = tokens(cx);
+    panel::clickable_named(&palette, id, "刷新", cx.listener(|panel, _, _, cx| panel.refresh(cx)))
       .px(px(6.))
       .py(px(2.))
       .rounded(px(4.))
-      .bg(gpui::rgb(tokens(cx).bg_row))
+      .bg(gpui::rgb(palette.bg_row))
       .text_size(ui_rems(11.))
       .tooltip(zhimaterm_base::ui::tooltip::tip("刷新"))
-      .child(if self.loading { "…" } else { "↻" })
+      .child(if self.loading {
+        "…".into_any_element()
+      } else {
+        icon::refresh(10., palette.fg_secondary).into_any_element()
+      })
   }
 
-  fn render_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
-    let mut list = div()
-      .id("sftp-entries")
+  fn render_list(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+    let palette = tokens(cx);
+    if self.entries.is_empty() {
+      return div()
+        .flex_1()
+        .min_h(px(0.))
+        .px(px(6.))
+        .child(
+          div()
+            .p(px(10.))
+            .text_size(ui_rems(11.))
+            .text_color(gpui::rgb(palette.fg_muted))
+            .child(if self.loading {
+              "读取中…"
+            } else {
+              "（空目录）"
+            }),
+        )
+        .into_any_element();
+    }
+
+    // 大目录只画可见范围：远端目录可能有上万条，整表挂进元素树会把布局
+    // 和首帧拖死。行高由文件名单行 + 固定内边距决定，满足 uniform_list
+    // 的等高考验。
+    div()
+      .id("sftp-list")
       .role(Role::List)
-      .track_scroll(&self.list_scroll)
+      .aria_label("远端文件")
       .flex_1()
       .min_h(px(0.))
-      .flex()
-      .flex_col()
-      .overflow_y_scroll()
-      .px(px(6.));
-
-    if self.entries.is_empty() {
-      list = list.child(
-        div()
-          .p(px(10.))
-          .text_size(ui_rems(11.))
-          .text_color(gpui::rgb(tokens(cx).fg_muted))
-          .child(if self.loading {
-            "读取中…"
-          } else {
-            "（空目录）"
+      .px(px(6.))
+      .child(
+        uniform_list(
+          "sftp-entries",
+          self.entries.len(),
+          cx.processor(|panel, range: std::ops::Range<usize>, _window, cx| {
+            range
+              .filter_map(|index| {
+                // 条目可能在上一帧到本次绘制之间被刷新掉：列表按旧数量取
+                // 范围时不能越界
+                let entry = panel.entries.get(index)?;
+                let selected = panel.selected.as_ref() == Some(&entry.path);
+                Some(panel.render_entry(entry, selected, cx).into_any_element())
+              })
+              .collect()
           }),
-      );
-    }
-    for (index, entry) in self.entries.iter().enumerate() {
-      let selected = self.selected.as_ref() == Some(&entry.path);
-      list = list.child(self.render_entry(index, entry, selected, cx));
-    }
-    list
+        )
+        .track_scroll(&self.list_scroll)
+        .size_full(),
+      )
+      .into_any_element()
   }
 
-  fn render_entry(
-    &self,
-    index: usize,
-    entry: &RemoteEntry,
-    selected: bool,
-    cx: &mut Context<Self>,
-  ) -> impl IntoElement {
+  fn render_entry(&self, entry: &RemoteEntry, selected: bool, cx: &mut Context<Self>) -> impl IntoElement {
     let palette = tokens(cx);
-    let icon = match entry.file_type {
-      RemoteFileType::Dir => "▸",
-      RemoteFileType::Symlink => "⇱",
-      RemoteFileType::File => "·",
-      RemoteFileType::Other => "?",
+    let icon: gpui::AnyElement = match entry.file_type {
+      RemoteFileType::Dir => icon::chevron_right(10., palette.accent).into_any_element(),
+      RemoteFileType::Symlink => icon::link(10., palette.fg_secondary).into_any_element(),
+      RemoteFileType::File => icon::dot(3., palette.fg_muted).into_any_element(),
+      RemoteFileType::Other => icon::dot(3., palette.warn).into_any_element(),
     };
     let size = match entry.file_type {
       RemoteFileType::Dir => "目录".to_owned(),
@@ -1081,11 +1122,12 @@ impl SftpPanelView {
     };
     let entry = entry.clone();
     let is_dir = entry.file_type == RemoteFileType::Dir;
-    let icon_color = if is_dir { palette.accent } else { palette.fg_muted };
     let name = entry.name.clone();
     let menu_entry = entry.clone();
     let mut row = div()
-      .id(("sftp-entry", index))
+      // 稳定标识用完整路径而不是行号：刷新/排序后元素状态与选中不应跟着
+      // 位置漂到另一条上
+      .id(ElementId::Name(format!("sftp-entry-{}", entry.path.display()).into()))
       .role(Role::ListItem)
       .aria_label(name.clone())
       .aria_selected(selected)
@@ -1095,7 +1137,6 @@ impl SftpPanelView {
       .px(px(6.))
       .py(px(4.))
       .rounded(px(4.))
-      .cursor(CLICKABLE)
       .hover(|style| style.bg(gpui::rgb(palette.bg_row_hover)))
       .on_mouse_down(
         MouseButton::Left,
@@ -1124,13 +1165,7 @@ impl SftpPanelView {
       row = row.bg(gpui::rgb(palette.bg_success));
     }
     row
-      .child(
-        div()
-          .flex_none()
-          .w(px(10.))
-          .text_color(gpui::rgb(icon_color))
-          .child(icon),
-      )
+      .child(div().flex_none().w(px(10.)).child(icon))
       .child(
         div()
           .flex_1()
@@ -1234,8 +1269,10 @@ impl SftpPanelView {
                   .child(task.label.clone()),
               )
               .child(
-                panel::clickable(
+                panel::clickable_named(
+                  &palette,
                   ("sftp-task-cancel", task_id as usize),
+                  "取消任务",
                   cx.listener(move |panel, _, _, _| {
                     panel.handle.cancel_task(task_id);
                   }),
@@ -1415,7 +1452,7 @@ fn action_button(
   label: &str,
   on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
-  panel::clickable_named(id, label, on_click)
+  panel::clickable_named(tokens, id, label, on_click)
     .px(px(8.))
     .py(px(3.))
     .rounded(px(4.))

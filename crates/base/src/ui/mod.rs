@@ -6,8 +6,10 @@
 pub mod canvas;
 pub mod card;
 pub mod dialog;
+pub mod icon;
 pub mod input;
 pub mod menu;
+pub mod motion;
 pub mod overlay;
 pub mod panel;
 pub mod scrollbar;
@@ -19,6 +21,29 @@ use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{App, Rems, Window, div, px, rems};
+
+use crate::theme::UiTokens;
+
+/// 间距尺度（设计单位，随界面字号缩放）。界面代码用档位而不是就地写字面量：
+/// NSH 的对齐与分组规则要求相邻关系用同一套步长表达，尺度之外的数值必须
+/// 是经过记录的物理/几何例外（hairline、终端格宽、像素级对齐）。
+pub mod space {
+  pub const XXS: f32 = 2.0;
+  pub const XS: f32 = 4.0;
+  pub const SM: f32 = 6.0;
+  pub const MD: f32 = 8.0;
+  pub const LG: f32 = 12.0;
+  pub const XL: f32 = 16.0;
+  pub const XXL: f32 = 24.0;
+}
+
+/// 圆角尺度（设计单位）：控件 < 浮层/表面 < 大容器；小部件用更紧的档位。
+pub mod radius {
+  pub const BADGE: f32 = 3.0;
+  pub const CONTROL: f32 = 4.0;
+  pub const CONTROL_LG: f32 = 5.0;
+  pub const SURFACE: f32 = 8.0;
+}
 
 /// 表单类界面的回调动作：需要窗口上下文（关浮层、还焦点）的动作统一签名，
 /// 由外壳注入实现。不需要窗口的用各模块自有的 `AppAction` 类别名。
@@ -42,8 +67,21 @@ pub const CONTROL_HEIGHT: f32 = 26.0;
 /// 各由自己的内容决定，自然高度对不齐，hover 高亮框因此一高一矮，只能显式等高。
 pub const ACTION_ENTRY_HEIGHT: f32 = 24.0;
 
-/// 可点击元素的光标：全仓统一从这里取，避免各组件就地手写 PointingHand。
-pub const CLICKABLE: gpui::CursorStyle = gpui::CursorStyle::PointingHand;
+/// 链接光标：只有会离开应用上下文的外部资源（URL、文件路径、Email）用它。
+/// 按钮、菜单项、标签页与行使用平台默认光标——手形是“跳转”的语义，不是
+/// “可点”的装饰。
+pub const LINK_CURSOR: gpui::CursorStyle = gpui::CursorStyle::PointingHand;
+
+/// 键盘焦点环：内嵌 1px 强调色，不改变布局（外描边在紧凑控件里会被
+/// 祖先裁剪，也与 24–32pt 的控件高度不兼容）。`focus_visible` 只在键盘
+/// 导航时生效，鼠标点击不显示焦点环。
+pub fn focus_ring(tokens: &UiTokens) -> Vec<gpui::BoxShadow> {
+  vec![
+    gpui::BoxShadow::new(px(0.), px(0.), gpui::rgb(tokens.border_focus).into())
+      .spread_radius(px(1.))
+      .inset(),
+  ]
+}
 
 /// 横向排列的两组元素之间的竖线。高度固定不随容器拉伸：它只是一条分组提示，
 /// 跟文字一样高就够，跟着按钮长满会看起来像分割线。
