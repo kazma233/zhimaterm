@@ -31,7 +31,7 @@ manifest 保持纯声明，不写选型说明；新增或更换依赖时同步�
   本机验证 `cargo test` 全绿。工具链决定“用什么构建”，`rust-version` 决定
   “最低能用什么构建”，两者职责不同。
 - 需要可复现的 crate 用精确 pin：`gpui =0.3.0`、`gpui_platform =0.3.0`、
-  `serde =1.0.229`、`serde_json =1.0.151`、`ssh2 =0.9.6`、`libssh2-sys =0.3.3`、
+  `serde =1.0.229`、`serde_json =1.0.151`、`ssh2 =0.9.7`、`libssh2-sys =0.3.4`、
   `windows-sys =0.61.2`、`windows-registry =0.6.1`。
 - debug 构建不覆盖依赖的优化级别：全部依赖使用 Cargo 默认 `opt-level = 0`。
   之前为 debug 下 gpui 的 DirectWrite 整形开销加过 `[profile.dev.package."*"]
@@ -67,7 +67,11 @@ manifest 保持纯声明，不写选型说明；新增或更换依赖时同步�
   - `gpui`：操作记录模态视图（ADR-044）；`chrono`：任务的结束时刻。
 - `zhimaterm-session`
   - `ssh2`（`vendored-openssl`、`openssl-on-win32`）与 `libssh2-sys`：SSH
-    传输（ADR-004）；与探针同一版本。
+    传输（ADR-004）；与探针同一版本。0.3.4 带的 libssh2 1.11.2 快照默认禁用
+    遗留算法（ssh-rsa/SHA1 签名、SHA1 kex、hmac-sha1/md5 MAC、3DES/RC4/
+    Blowfish/CAST、DSA、MD5-PEM 私钥），换来 5 条 GHSA 服务端输入安全修复、
+    agent 通路加固与 ML-KEM 混合 kex（vendored OpenSSL 3.6 满足其 ≥3.5 前置）；
+    ed25519 与 RSA（sha2）不受影响，只影响约 OpenSSH <7.3 的老设备连接。
   - `smol`：通道与等待；`anyhow`：错误链；`chrono`/`serde_json`：回滚格式；
     `log`：会话生命周期与 worker panic 的进程日志（ADR-068）。
   - Unix `libc`：`poll.rs` 的多路等待；`socket2`：监听 socket 在 bind 前设
