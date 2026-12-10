@@ -294,7 +294,7 @@ pub struct SessionEntry {
   pub snapshot: Rc<RefCell<Option<TerminalSnapshot>>>,
   pub revision: Signal<u64>,
   pub title: Signal<String>,
-  /// 前台程序响过铃且用户还没看过（看过即清）：侧栏行首的 🔔。
+  /// 前台程序响过铃且用户还没看过（看过即清）：侧栏行首的铃图标。
   pub bell_pending: Signal<bool>,
   /// 用户为连接起的显示名；OSC 标题不会覆盖它。
   pub display_name: Signal<Option<String>>,
@@ -554,7 +554,7 @@ impl Tab {
     entry.title.get()
   }
 
-  /// 任一格响过铃且未看过：侧栏行首的 🔔（ADR-074 §1）。
+  /// 任一格响过铃且未看过：侧栏行首的铃图标（ADR-074 §1、ADR-075 §2）。
   pub fn has_bell(&self) -> bool {
     self.entries.borrow().values().any(|entry| entry.bell_pending.get())
   }
@@ -1293,6 +1293,17 @@ impl AppState {
       }
       self.refresh_probe();
     }
+  }
+
+  /// 键盘在分屏之间循环焦点；树序即左/上到右/下的阅读顺序。
+  pub fn cycle_pane(&self, delta: isize) {
+    let Some(tab) = self.active_tab() else {
+      return;
+    };
+    let Some(pane) = tab.tree.borrow().next_focused(delta) else {
+      return;
+    };
+    self.focus_pane(tab.id, pane);
   }
 
   pub fn split(&self, axis: SplitAxis) {

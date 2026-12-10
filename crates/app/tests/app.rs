@@ -114,7 +114,7 @@ fn app_mounts_and_switches_theme() {
       .screen()
       .layout_nodes()
       .iter()
-      .filter(|node| node.text.as_ref().is_some_and(|text| text.text.text == "✓"))
+      .filter(|node| node.test_id.as_deref() == Some("checkbox-check"))
       .count()
   };
   let checked = checkmarks(&app);

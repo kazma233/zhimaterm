@@ -157,7 +157,7 @@ fn theme_json(tokens: &UiTokens, font_mono: Option<&str>, font_sans: Option<&str
     dark.push_str(&format!("\"{name}\":\"{}\"", hex(*value)));
   }
   format!(
-    "{{\"cssVars\":{{\"theme\":{{\"radius\":\"5px\",\"font-sans\":\"{}\",\"font-mono\":\"{}\"}},\"light\":{{{light}}},\"dark\":{{{dark}}}}}}}",
+    "{{\"cssVars\":{{\"theme\":{{\"radius\":\"5px\",\"radius-sm\":\"3px\",\"radius-lg\":\"8px\",\"font-sans\":\"{}\",\"font-mono\":\"{}\"}},\"light\":{{{light}}},\"dark\":{{{dark}}}}}}}",
     font(font_sans, "system-ui"),
     font(font_mono, "monospace"),
   )
@@ -183,6 +183,9 @@ mod tests {
     assert!(tokens.color("background").is_some());
     assert!(tokens.color("sidebar").is_some());
     assert_eq!(tokens.font("font-mono").map(|f| f.as_ref()), Some("Menlo"));
+    assert_eq!(tokens.number("radius"), Some(5.0));
+    assert_eq!(tokens.number("radius-sm"), Some(3.0));
+    assert_eq!(tokens.number("radius-lg"), Some(8.0));
   }
 
   #[test]

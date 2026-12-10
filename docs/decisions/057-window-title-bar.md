@@ -188,3 +188,8 @@ UI 框架迁移到 nsh（ADR-072）后，自绘顶栏的产品语义不变（34p
 `.window_drag(true)` 与 `title_bar()` 的左右占位取代 gpui 的
 `WindowControlArea`/AppKit 类方法；顶栏内容与入口在 `crates/app/src/title_bar.rs`。
 gpui 平台相关代码与本 ADR 记录的 CSD 边缘缩放状态机随之删除。
+
+## 修订（2026-12-10）：响铃图标改为 SVG
+
+响铃标记不再使用 emoji `🔔`，改为 `assets/icons/bell.svg`（warn 语义色、
+`currentColor`、读屏隐藏），见 ADR-075 §2；⚠ 日志告警已由 ADR-066 删除。

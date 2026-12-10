@@ -4,17 +4,23 @@
 use std::time::Duration;
 
 use nsh_core::geometry::{Points, point, size};
+use nsh_core::platform::Os;
 use nsh_engine::{EngineConfig, Root};
 use nsh_testing::Headless;
 
 const TIMEOUT: Duration = Duration::from_secs(5);
 
 /// 字体下拉的列表滚动区：内容远高于窗口，高度按菜单上限封顶。
-fn font_popup_scroll(screen: &nsh_testing::Screen) -> Option<(f32, f32)> {
+/// 返回 (顶边, 高度, 内容高度)。
+fn font_popup_scroll(screen: &nsh_testing::Screen) -> Option<(f32, f32, f32)> {
   screen.layout_nodes().into_iter().find_map(|node| {
     let content = node.scroll?.content_size?;
     let height = f32::from(node.bounds.size.height);
-    (f32::from(content.height) > 5000.0 && height <= 330.0).then_some((height, f32::from(content.height)))
+    (f32::from(content.height) > 5000.0 && height <= 330.0).then_some((
+      f32::from(node.bounds.origin.y),
+      height,
+      f32::from(content.height),
+    ))
   })
 }
 
@@ -36,10 +42,12 @@ fn modals_and_dropdowns_keep_their_layout() {
   unsafe {
     std::env::set_var("ZHIMATERM_CONFIG_DIR", &dir);
   }
-  let config = EngineConfig {
+  let mut config = EngineConfig {
     viewport: size(Points(815.0), Points(720.0)),
     ..EngineConfig::new(Root::of::<zhimaterm_app::App>())
   };
+  // 下拉的 cover 行为只在 macOS 打开；显式模拟 macOS 守住这次回归。
+  config.environment.os = Os::MacOs;
   let mut app = Headless::start(config).unwrap();
   app.wait_for("本地Shell").unwrap();
 
@@ -65,26 +73,48 @@ fn modals_and_dropdowns_keep_their_layout() {
   app
     .wait_until("字体下拉", TIMEOUT, |screen| font_popup_scroll(screen).is_some())
     .unwrap();
-  let (height, content) = font_popup_scroll(app.screen()).expect("字体下拉打开");
+  let (popup_top, height, content) = font_popup_scroll(app.screen()).expect("字体下拉打开");
   assert_eq!(height, 320.0, "列表高度按 max-h-80 封顶");
   assert!(content > 5000.0, "字体候选远多于菜单容量，列表内部滚动");
+  // macOS 的 cover 会把选中行盖到触发器上，滚过选中行后整块弹层跳一行；
+  // 设置页统一固定在触发器下方。
+  let trigger = app
+    .screen()
+    .layout_nodes()
+    .into_iter()
+    .find(|node| node.test_id.as_deref() == Some("settings-ui-font"))
+    .expect("界面字体触发器");
+  let trigger_bottom = f32::from(trigger.bounds.origin.y + trigger.bounds.size.height);
+  assert!(
+    popup_top >= trigger_bottom - 1.0,
+    "下拉弹层在触发器下方：弹层 {popup_top}，触发器底 {trigger_bottom}"
+  );
 
   // 点下拉之外（仍在卡片里）：只收下拉，设置模态留着。
   app
     .press_at("id:settings-card", point(Points(10.0), Points(600.0)))
     .unwrap();
   app.settle();
+  app
+    .wait_until("点外部收下拉", TIMEOUT, |screen| {
+      font_popup_scroll(screen).is_none()
+    })
+    .unwrap();
   assert!(app.screen().shows("打开设置文件"), "设置模态保持打开");
-  // Esc 先收下拉，再收模态（ADR-071 的设置页让位口径）。
+  // 再开一次，Esc 先收下拉，设置模态留着（ADR-071 的设置页让位口径）。
+  app.press("界面字体").unwrap();
+  app
+    .wait_until("字体下拉再次打开", TIMEOUT, |screen| {
+      font_popup_scroll(screen).is_some()
+    })
+    .unwrap();
   app.press_key("escape").unwrap();
   app
-    .wait_until("下拉关闭", TIMEOUT, |screen| font_popup_scroll(screen).is_none())
+    .wait_until("Esc 收下拉", TIMEOUT, |screen| font_popup_scroll(screen).is_none())
     .unwrap();
   assert!(app.screen().shows("打开设置文件"), "收下拉不关模态");
-  // 点卡片外才关闭。
-  app
-    .press_at("id:modal-backdrop", point(Points(5.0), Points(5.0)))
-    .unwrap();
+  // 再按 Esc 关闭模态。
+  app.press_key("escape").unwrap();
   app.wait_for_gone("打开设置文件", TIMEOUT).unwrap();
 
   // 非 SSH 会话：SFTP 工具条禁用，点上传不弹菜单。

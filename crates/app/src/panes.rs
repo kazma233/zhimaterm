@@ -80,6 +80,17 @@ impl PaneTree {
     true
   }
 
+  /// 按树序循环到的下一个格；只有一个格或 `delta == 0` 时返回 None。
+  pub fn next_focused(&self, delta: isize) -> Option<PaneId> {
+    let panes = self.panes();
+    if panes.len() < 2 || delta == 0 {
+      return None;
+    }
+    let index = panes.iter().position(|pane| *pane == self.focused)?;
+    let next = (index as isize + delta).rem_euclid(panes.len() as isize) as usize;
+    panes.get(next).copied()
+  }
+
   /// 分割目标格，返回新格标识并聚焦新格；已达上限或目标不存在时返回 None。
   pub fn split(&mut self, target: PaneId, axis: SplitAxis) -> Option<PaneId> {
     if self.panes().len() >= MAX_PANES_PER_TAB {
@@ -251,5 +262,22 @@ mod tests {
     }
     assert_eq!(tree.panes().len(), MAX_PANES_PER_TAB);
     assert!(tree.split(focused, SplitAxis::SideBySide).is_none());
+  }
+
+  #[test]
+  fn pane_focus_cycles_in_tree_order_and_wraps() {
+    let mut tree = PaneTree::new(1);
+    let second = tree.split(1, SplitAxis::SideBySide).unwrap();
+    let third = tree.split(second, SplitAxis::Stacked).unwrap();
+    tree.focus(1);
+    assert_eq!(tree.next_focused(1), Some(second));
+    assert_eq!(tree.next_focused(-1), Some(third));
+    assert_eq!(tree.next_focused(0), None);
+    tree.focus(second);
+    assert_eq!(tree.next_focused(2), Some(1));
+    tree.close(third);
+    assert_eq!(tree.close(second), Some(1));
+    tree.focus(1);
+    assert_eq!(tree.next_focused(1), None);
   }
 }

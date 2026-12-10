@@ -12,6 +12,7 @@
 ## 核心文档
 
 - [需求规格](context/requirements.md)：产品边界、验收范围和性能目标。
+- [设计系统](../DESIGN.md)：设计 token、图标、交互状态、动效清单与桌面平台规范（ADR-075）。
 - [功能行为说明](context/features.md)：各功能的实际行为与交互细节（多会话、分屏、搜索、SSH/SFTP、主题、鼠标与输入法、性能设计等，README 的行为章节移此）。
 - [按键编码对照](context/key-encoding.md)：用户按键 → 终端字节的完整形态表（legacy / DECCKM / kitty disambiguate / 粘贴），逐节标注守护测试。
 - [VT 入站词汇支持面](context/vt-support-matrix.md)：程序发来的转义序列在 alacritty / ghostty 双核心各自的解析与应答事实清单（对照上游源码逐行核实），含接入层补偿表与上游怪癖记录。
@@ -97,6 +98,7 @@
 - [ADR-072：UI 迁移到 nsh 与 crate 分层](decisions/072-nsh-ui-and-crate-layers.md)：nsh 纯 Rust UI、新增 ui 层、领域 crate 去 UI 框架、Terminal 快照适配。
 - [ADR-073：nsh 迁移后的功能对齐批次](decisions/073-nsh-parity-batches.md)：终端输入分流回 worker、字体/Shell/编辑器下拉、WSL 恢复与管理页、重命名/拖拽排序、SFTP 与运行中转发、块元素/链接/光标/回看/Kitty 图像覆盖层；nsh 0.8 的界面缩放、OpenType 特性、块光标反相与严格图像层序记为已知限制。
 - [ADR-074：侧栏与 GPUI 基线的对齐批次](decisions/074-sidebar-parity-with-gpui.md)：响铃告警、会话列表/SFTP 列表键盘导航（ADR-061 全量）、右键锚定菜单、拖拽视觉反馈、段徽点、SSH 迷你曲线与双行空态、`~` 缩写恢复、落盘合并。
+- [ADR-075：按 nsh 设计/编码指南收口界面规范](decisions/075-nsh-design-system-conformance.md)：设计尺度 token、SVG 图标、语义控件与焦点/动效、桌面应用菜单、`ui` 层与行为根边界。
 
 ## 背景与调研（`context/`）
 

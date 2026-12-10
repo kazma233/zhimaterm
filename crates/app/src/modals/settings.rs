@@ -4,17 +4,19 @@
 use crate::icons;
 use crate::settings::{self, SettingsValues};
 use crate::state::{AppState, Modal};
-use nsh_base::{OpenChangeReason, SelectEntry, SelectEvent, SelectItem, select};
-use nsh_core::element::ImageSrc;
+use nsh_base::{OpenChangeReason, SelectEntry, SelectEvent, SelectItem, button, select};
 use nsh_core::prelude::*;
 use std::rc::Rc;
 use zhimaterm_session::agent_hook::AgentHookTool;
 use zhimaterm_session::agent_hook_install::{self, HookInstallState, HookIntegrationStatus};
 use zhimaterm_terminal::backend::BackendKind;
-use zhimaterm_ui::scale::ui_text;
+use zhimaterm_ui::scale::{
+  CONTROL_MD, ControlMotion, PRESS_SCALE, ROW_TALL, focus_ring, radius, radius_lg, radius_sm, text_body, text_caption,
+  text_meta, text_title,
+};
 use zhimaterm_ui::widgets::{
-  SELECT_ITEM_CLASS, SELECT_LIST_CLASS, banner, chip_button, color, error_text, info_hint, note, primary_button,
-  secondary_button, select_popup_style, text_input,
+  SELECT_ITEM_CLASS, SELECT_LIST_CLASS, banner, chip_button, color, error_text, icon, info_hint, nav_item, note,
+  primary_button, secondary_button, select_popup_style, text_input,
 };
 
 use super::{check_row_hint, field_label, half, overlay, stacked, stacked_hint};
@@ -60,29 +62,26 @@ enum SettingsSelect {
 pub(super) fn select_trigger(label: impl Fn() -> String + 'static) -> View {
   view()
     .w_full()
-    .h(px(30.0))
+    .h(px(CONTROL_MD))
     .px_2()
     .flex_row()
     .items_center()
     .justify_between()
     .gap_2()
-    .rounded(px(5.0))
+    .rounded(radius())
     .border_1()
     .border_color(move || color(zhimaterm_ui::theme::tokens().border_control))
     .bg(move || color(zhimaterm_ui::theme::tokens().bg_input))
     .hover(|s| s.bg(move || color(zhimaterm_ui::theme::tokens().bg_row_hover)))
+    .focus_visible(focus_ring)
+    .control_motion()
     .child(
       text(label)
-        .text_size(ui_text(12.0))
+        .text_size(text_body())
         .number_of_lines(1)
         .text_color(move || color(zhimaterm_ui::theme::tokens().fg)),
     )
-    .child(
-      svg(ImageSrc::svg_markup(crate::icons::CHEVRON_DOWN))
-        .size(px(10.0))
-        .pointer_events(PointerEvents::None)
-        .text_color(move || color(zhimaterm_ui::theme::tokens().fg_muted)),
-    )
+    .child(icon(crate::icons::CHEVRON_DOWN, 10.0).text_color(move || color(zhimaterm_ui::theme::tokens().fg_muted)))
 }
 
 /// 受控下拉：值用候选下标字符串，四个下拉共享 `open`，同一时间只开一个。
@@ -120,6 +119,9 @@ fn settings_select(
     .popup_style(select_popup_style)
     .list_class(SELECT_LIST_CLASS)
     .item_class(SELECT_ITEM_CLASS)
+    // macOS 的 cover（选中行盖在触发器上）在虚拟列表滚过选中行时会让
+    // 整个弹层跳一行；设置页统一固定在触发器下方。
+    .cover(false)
     .items(items)
     .value(move || Some(SharedString::from(selected.get().to_string())))
     .open(move || Some(open.get() == Some(kind)))
@@ -141,7 +143,12 @@ fn settings_select(
       }
     })
     .render_item(move |entry: &SelectEntry| {
-      let mut row = text(entry.title.clone()).text_size(ui_text(12.0));
+      let mut row = text(entry.title.clone())
+        .number_of_lines(1)
+        .truncate()
+        .flex_1()
+        .min_w(px(0.0))
+        .text_size(text_body());
       if preview && !(skip_first_preview && entry.index == 0) {
         row = row.font_family(entry.title.clone());
       }
@@ -234,52 +241,16 @@ pub(super) fn SettingsModal() -> impl IntoElement {
     .border_color(move || color(zhimaterm_ui::theme::tokens().border_subtle));
   for item in SettingsSection::ALL {
     let nav_item_state = nav_state.clone();
-    nav = nav.child(
-      view()
-        .h(px(28.0))
-        .flex_none()
-        .flex_row()
-        .items_center()
-        .px_2()
-        .rounded(px(5.0))
-        .role(nsh_core::AccessibilityRole::Button)
-        .label(item.label())
-        .accessibility_state(move || nsh_core::AccessibilityState {
-          selected: selected_section(section, item),
-          ..nsh_core::AccessibilityState::default()
-        })
-        .bg(move || {
-          if selected_section(section, item) {
-            color(zhimaterm_ui::theme::tokens().bg_accent)
-          } else {
-            AdaptiveColor::TRANSPARENT
-          }
-        })
-        .hover(move |s| {
-          s.bg(move || {
-            if selected_section(section, item) {
-              color(zhimaterm_ui::theme::tokens().bg_accent)
-            } else {
-              color(zhimaterm_ui::theme::tokens().bg_hover)
-            }
-          })
-        })
-        .on_press(move || {
-          section.set(item);
-          // 切页时把下拉状态一起收掉，避免回来时旧 open 值让下拉自动展开。
-          open_select.set(None);
-          nav_item_state.settings_dropdown_open.set(false);
-        })
-        .child(text(item.label()).text_size(ui_text(12.0)).text_color(move || {
-          if selected_section(section, item) {
-            color(zhimaterm_base::theme::readable_on(
-              zhimaterm_ui::theme::tokens().bg_accent,
-            ))
-          } else {
-            color(zhimaterm_ui::theme::tokens().fg_secondary)
-          }
-        })),
-    );
+    nav = nav.child(nav_item(
+      item.label(),
+      move || selected_section(section, item),
+      move || {
+        section.set(item);
+        // 切页时把下拉状态一起收掉，避免回来时旧 open 值让下拉自动展开。
+        open_select.set(None);
+        nav_item_state.settings_dropdown_open.set(false);
+      },
+    ));
   }
 
   let page_state = state.clone();
@@ -523,12 +494,14 @@ pub(super) fn SettingsModal() -> impl IntoElement {
         let scrollback_control = match scrollback_dir {
           Some(dir) => {
             let shown = dir.display().to_string();
-            view()
-              .role(AccessibilityRole::Link)
-              .label("打开回滚记录目录")
+            button()
+              .accessibility_label("打开回滚记录目录")
+              .focus_visible(focus_ring)
+              .control_motion()
+              .active(|s| s.scale(PRESS_SCALE))
               .hover(|s| s.bg(move || color(zhimaterm_ui::theme::tokens().bg_row_hover)))
-              .rounded(px(4.0))
-              .p(px(4.0))
+              .rounded(radius_sm())
+              .p_1()
               .on_press(move || {
                 let dir = dir.clone();
                 spawn(async move {
@@ -543,13 +516,13 @@ pub(super) fn SettingsModal() -> impl IntoElement {
               })
               .child(
                 text(shown)
-                  .text_size(ui_text(11.0))
+                  .text_size(text_meta())
                   .text_color(move || color(zhimaterm_ui::theme::tokens().accent)),
               )
               .into_element()
           }
           None => text("配置目录不可用，回滚记录没有落点")
-            .text_size(ui_text(11.0))
+            .text_size(text_meta())
             .text_color(move || color(zhimaterm_ui::theme::tokens().danger_text))
             .into_element(),
         };
@@ -621,7 +594,7 @@ pub(super) fn SettingsModal() -> impl IntoElement {
             }))
             .child(dynamic(move || match hook_message.get() {
               Some(message) => text(message.clone())
-                .text_size(ui_text(10.0))
+                .text_size(text_caption())
                 .text_color(move || {
                   if message.contains("失败") {
                     color(zhimaterm_ui::theme::tokens().danger_text)
@@ -838,7 +811,7 @@ pub(super) fn SettingsModal() -> impl IntoElement {
       .h(px(620.0))
       .max_h(Percentage(90.0))
       .flex_col()
-      .rounded(px(8.0))
+      .rounded(radius_lg())
       .border_1()
       .border_color(move || color(zhimaterm_ui::theme::tokens().border_default))
       .bg(move || color(zhimaterm_ui::theme::tokens().bg_panel))
@@ -853,7 +826,7 @@ pub(super) fn SettingsModal() -> impl IntoElement {
           .border_color(move || color(zhimaterm_ui::theme::tokens().border_subtle))
           .child(
             text("设置")
-              .text_size(ui_text(13.0))
+              .text_size(text_title())
               .font_weight(FontWeight::SEMIBOLD)
               .text_color(move || color(zhimaterm_ui::theme::tokens().fg)),
           ),
@@ -921,7 +894,7 @@ fn page_title(label: &'static str, hint: &'static str) -> AnyElement {
     .gap_2()
     .child(
       text(label)
-        .text_size(ui_text(14.0))
+        .text_size(text_title())
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(move || color(zhimaterm_ui::theme::tokens().fg)),
     )
@@ -940,14 +913,14 @@ fn backend_picker(selected: Signal<BackendKind>) -> AnyElement {
         BackendKind::Alacritty => icons::ALACRITTY,
         BackendKind::Ghostty => icons::GHOSTTY,
       };
-      view()
+      button()
         .flex_1()
-        .h(px(44.0))
+        .h(px(ROW_TALL))
         .flex_row()
         .items_center()
         .justify_center()
         .gap_2()
-        .rounded(px(6.0))
+        .rounded(radius_lg())
         .border_1()
         .border_color(move || {
           color(if is_selected() {
@@ -963,29 +936,20 @@ fn backend_picker(selected: Signal<BackendKind>) -> AnyElement {
             zhimaterm_ui::theme::tokens().bg_panel
           })
         })
-        .role(AccessibilityRole::Button)
-        .label(backend.display_name())
-        .accessibility_state(move || AccessibilityState {
-          selected: is_selected(),
-          ..AccessibilityState::default()
-        })
+        .selected(is_selected)
+        .accessibility_label(backend.display_name())
+        .focus_visible(focus_ring)
+        .control_motion()
+        .active(|s| s.scale(PRESS_SCALE))
         .on_press(move || selected.set(backend))
-        .child(
-          svg(ImageSrc::svg_markup(markup))
-            .size(px(20.0))
-            .pointer_events(PointerEvents::None),
-        )
-        .child(
-          text(backend.display_name())
-            .text_size(ui_text(11.0))
-            .text_color(move || {
-              color(if is_selected() {
-                zhimaterm_ui::theme::tokens().fg
-              } else {
-                zhimaterm_ui::theme::tokens().fg_secondary
-              })
-            }),
-        )
+        .child(icon(markup, 20.0))
+        .child(text(backend.display_name()).text_size(text_meta()).text_color(move || {
+          color(if is_selected() {
+            zhimaterm_ui::theme::tokens().fg
+          } else {
+            zhimaterm_ui::theme::tokens().fg_secondary
+          })
+        }))
         .into_element()
     }))
     .into_element()
@@ -1016,8 +980,8 @@ fn hook_row(
     .flex_row()
     .items_center()
     .gap_2()
-    .p(px(8.0))
-    .rounded(px(5.0))
+    .p_2()
+    .rounded(radius())
     .bg(move || color(zhimaterm_ui::theme::tokens().bg_row))
     .child(
       view()
@@ -1031,18 +995,18 @@ fn hook_row(
             .gap_2()
             .child(
               text(tool.label())
-                .text_size(ui_text(11.0))
+                .text_size(text_meta())
                 .text_color(move || color(zhimaterm_ui::theme::tokens().fg)),
             )
             .child(
               text(if detected { "已检测" } else { "未检测到" })
-                .text_size(ui_text(9.0))
+                .text_size(text_caption())
                 .text_color(move || color(zhimaterm_ui::theme::tokens().fg_muted)),
             ),
         )
         .child(
           text(state_text)
-            .text_size(ui_text(9.0))
+            .text_size(text_caption())
             .text_color(move || match &status.state {
               HookInstallState::Installed => color(zhimaterm_ui::theme::tokens().success),
               HookInstallState::Partial { .. } => color(zhimaterm_ui::theme::tokens().warn),
@@ -1053,7 +1017,7 @@ fn hook_row(
         .child(
           text(status.path.display().to_string())
             .number_of_lines(1)
-            .text_size(ui_text(8.0))
+            .text_size(text_caption())
             .text_color(move || color(zhimaterm_ui::theme::tokens().fg_dim)),
         ),
     )

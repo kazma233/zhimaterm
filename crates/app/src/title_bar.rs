@@ -11,8 +11,8 @@ use nsh_core::prelude::*;
 
 use crate::icons;
 use crate::state::{AppState, Modal};
-use zhimaterm_ui::scale::ui_text;
-use zhimaterm_ui::widgets::{color, header_icon_svg};
+use zhimaterm_ui::scale::text_body;
+use zhimaterm_ui::widgets::{color, header_icon_svg, theme_swatch};
 
 pub const TITLE_BAR_HEIGHT: f32 = 34.0;
 
@@ -46,55 +46,16 @@ pub fn AppTitleBar() -> impl IntoElement {
     .border_b_1()
     .border_color(move || color(zhimaterm_ui::theme::tokens().border_subtle))
     .child(
-      view()
-        .flex_1()
-        .min_w(px(0.0))
-        .flex_row()
-        .items_center()
-        .pl(px(6.0))
-        .child(
-          text(title)
-            .number_of_lines(1)
-            .text_size(ui_text(12.0))
-            .text_color(move || color(zhimaterm_ui::theme::tokens().fg_secondary)),
-        ),
-    )
-    .child(
-      view().window_drag(false).child(
-        view()
-          .w(px(26.0))
-          .h(px(22.0))
-          .flex_row()
-          .items_center()
-          .justify_center()
-          .gap(px(2.0))
-          .rounded(px(5.0))
-          .hover(|s| s.bg(move || color(zhimaterm_ui::theme::tokens().bg_hover)))
-          .role(nsh_core::AccessibilityRole::Button)
-          .label("切换主题")
-          .on_press(move || {
-            theme_state.modal.set(Modal::Theme);
-          })
-          .child(
-            view()
-              .size(px(5.0))
-              .rounded(px(2.5))
-              .bg(move || color(zhimaterm_ui::theme::scheme().background))
-              .border_1()
-              .border_color(move || color(zhimaterm_ui::theme::tokens().border_control)),
-          )
-          .child(
-            view()
-              .size(px(5.0))
-              .rounded(px(2.5))
-              .bg(move || color(zhimaterm_ui::theme::scheme().foreground)),
-          )
-          .child(view().size(px(5.0)).rounded(px(2.5)).bg(move || {
-            let scheme = zhimaterm_ui::theme::scheme();
-            color(scheme.ui_accent.unwrap_or(scheme.cursor))
-          })),
+      view().flex_1().min_w(px(0.0)).flex_row().items_center().pl_2().child(
+        text(title)
+          .number_of_lines(1)
+          .text_size(text_body())
+          .text_color(move || color(zhimaterm_ui::theme::tokens().fg_secondary)),
       ),
     )
+    .child(view().window_drag(false).child(theme_swatch(move || {
+      theme_state.modal.set(Modal::Theme);
+    })))
     .child(
       view()
         .window_drag(false)

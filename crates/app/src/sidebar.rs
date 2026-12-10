@@ -9,18 +9,20 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use nsh_base::{button, context_menu, menu, menu_separator, table, table_body, table_cell, table_row, toolbar};
-use nsh_core::element::ImageSrc;
 use nsh_core::{
   file_dialog::{OpenDialog, SaveDialog},
   prelude::*,
 };
 use zhimaterm_base::format::{file_size, human_bytes, human_rate};
 use zhimaterm_session::sftp::RemoteEntry;
-use zhimaterm_ui::scale::ui_text;
+use zhimaterm_ui::scale::{
+  ControlMotion, ICON_BUTTON_LARGE, ICON_MD, PRESS_SCALE_ICON, focus_ring, radius, radius_sm, text_body, text_caption,
+  text_meta,
+};
 #[cfg(windows)]
 use zhimaterm_ui::widgets::header_icon_svg_accent;
 use zhimaterm_ui::widgets::{
-  color, compact_row, empty_state_panel, error_text, header_icon_svg, icon_svg, menu_action, menu_popup_style,
+  color, compact_row, empty_state_panel, error_text, header_icon_svg, icon, icon_svg, menu_action, menu_popup_style,
   row_surface, secondary_button, section_label, segment, segment_bar, segment_with_badge, text_action, text_input,
   tooltip_bubble,
 };
@@ -51,8 +53,8 @@ pub fn Sidebar() -> impl IntoElement {
         .flex_row()
         .items_center()
         .gap_1()
-        .px(px(8.0))
-        .py(px(6.0))
+        .px_2()
+        .py_2()
         .border_b_1()
         .border_color(move || color(zhimaterm_ui::theme::tokens().border_subtle))
         .child(segment_bar(
@@ -161,16 +163,16 @@ pub fn Sidebar() -> impl IntoElement {
               .left(px(x + 10.0))
               .top(px(y - 16.0))
               .w(px(width))
-              .px(px(8.0))
-              .py(px(6.0))
-              .rounded(px(5.0))
+              .px_2()
+              .py_2()
+              .rounded(radius())
               .border_1()
               .border_color(move || color(zhimaterm_ui::theme::tokens().border_default))
               .bg(move || color(zhimaterm_ui::theme::tokens().bg_panel))
               .child(
                 text(title)
                   .number_of_lines(1)
-                  .text_size(ui_text(12.0))
+                  .text_size(text_body())
                   .text_color(move || color(zhimaterm_ui::theme::tokens().fg_value)),
               ),
           )
@@ -207,7 +209,7 @@ fn sessions(state: &Rc<AppState>) -> AnyElement {
     .min_h(px(0.0))
     .flex_col()
     .child(
-      view().px(px(6.0)).pt(px(8.0)).pb(px(6.0)).child(
+      view().px_2().pt_2().pb_2().child(
         text_input("搜索会话")
           .test_id("session-filter")
           .value(filter)
@@ -217,7 +219,7 @@ fn sessions(state: &Rc<AppState>) -> AnyElement {
     .child(dynamic({
       let state = state.clone();
       move || match state.workspace_error.get() {
-        Some(message) => view().px(px(6.0)).pb(px(6.0)).child(error_text(message)).into_element(),
+        Some(message) => view().px_2().pb_2().child(error_text(message)).into_element(),
         None => view().into_element(),
       }
     }))
@@ -243,14 +245,14 @@ fn sessions(state: &Rc<AppState>) -> AnyElement {
               }
               let clear_state = state.clone();
               return view()
-                .px(px(6.0))
-                .py(px(10.0))
+                .px_2()
+                .py_2()
                 .flex_row()
                 .items_center()
-                .gap(px(6.0))
+                .gap_2()
                 .child(
                   text("无匹配会话")
-                    .text_size(ui_text(11.0))
+                    .text_size(text_meta())
                     .text_color(move || color(zhimaterm_ui::theme::tokens().fg_muted)),
                 )
                 .child(text_action(
@@ -264,7 +266,7 @@ fn sessions(state: &Rc<AppState>) -> AnyElement {
             let count = tabs.len();
             view()
               .flex_col()
-              .px(px(6.0))
+              .px_2()
               .children(
                 tabs
                   .into_iter()
@@ -402,7 +404,7 @@ fn session_row(state: Rc<AppState>, tab: Rc<Tab>, index: usize, count: usize, or
         .bottom_0()
         .left_0()
         .right_0()
-        .rounded(px(5.0))
+        .rounded(radius())
         .bg(move || {
           if drag_over() {
             color(zhimaterm_ui::theme::tokens().bg_drag)
@@ -466,11 +468,15 @@ fn session_row(state: Rc<AppState>, tab: Rc<Tab>, index: usize, count: usize, or
     .on_responder_terminate(move |_event: &ResponderEvent| {
       terminate_state.tab_drag.set(None);
     })
-    // 响铃在标题之前，仅图标（flex_none 不吃标题宽度）；🔔 是 emoji 字形，
-    // 恒彩色、text_color 不生效（GPUI 基线同款）。
+    // 响铃在标题之前，仅图标（flex_none 不吃标题宽度）；铃是 SVG 图标，
+    // 用 warn 语义色，主题切换随 currentColor 走（设计指南：图标不写字形/emoji）。
     .child(when(
       move || bell_tab.has_bell(),
-      move || text("🔔").flex_none().text_size(ui_text(11.0)).into_element(),
+      move || {
+        icon(icons::BELL, 12.0)
+          .text_color(move || color(zhimaterm_ui::theme::tokens().warn))
+          .accessibility_elements_hidden(true)
+      },
     ))
     .child(
       // 行高恒为两行文本：块高固定、超出两行末行省略，单行在块内垂直居中
@@ -484,7 +490,7 @@ fn session_row(state: Rc<AppState>, tab: Rc<Tab>, index: usize, count: usize, or
           text(move || title_tab.title())
             .min_w(px(0.0))
             .number_of_lines(2)
-            .text_size(ui_text(12.0))
+            .text_size(text_body())
             .text_color(move || {
               if selected_title() {
                 color(zhimaterm_base::theme::readable_on(
@@ -539,7 +545,7 @@ fn sidebar_empty(title: &str, note: &str) -> AnyElement {
   view()
     .flex_1()
     .h_full()
-    .px(px(16.0))
+    .px_4()
     .flex_col()
     .child(empty_state_panel(title.to_owned(), note.to_owned()))
     .into_element()
@@ -586,7 +592,7 @@ fn metric_sparkline(entry: &Rc<crate::state::SessionEntry>, mem: bool) -> AnyEle
     let mut row = view()
       .flex_row()
       .items_end()
-      .gap(px(1.0))
+      .gap(px(2.0))
       .h(px(SPARKLINE_HEIGHT))
       .w_full()
       .border_b_1()
@@ -598,7 +604,7 @@ fn metric_sparkline(entry: &Rc<crate::state::SessionEntry>, mem: bool) -> AnyEle
         let value = history[start + slot - empty_slots];
         let height = sparkline_ratio(value) * SPARKLINE_HEIGHT;
         let fill = load_color(value);
-        row = row.child(view().flex_1().h(px(height)).rounded(px(0.5)).bg(move || color(fill)));
+        row = row.child(view().flex_1().h(px(height)).rounded_full().bg(move || color(fill)));
       }
     }
     row.into_element()
@@ -637,7 +643,7 @@ fn run_panel(state: &Rc<AppState>) -> AnyElement {
       .p_3()
       .child(
         text(message)
-          .text_size(ui_text(11.0))
+          .text_size(text_meta())
           .text_color(move || color(zhimaterm_ui::theme::tokens().danger_text)),
       )
       .into_element()
@@ -663,16 +669,19 @@ fn run_panel(state: &Rc<AppState>) -> AnyElement {
               .filter(|detail| detail != &row.name);
             let selected_row = state.probe_selected;
             let open_state = state.clone();
-            view()
+            let row_label = format!("查看 {} 的进程详情", row.name);
+            button()
               .w_full()
               .flex_row()
               .items_center()
               .gap_2()
               .pl(px(10.0 + depth as f32 * TREE_INDENT))
-              .pr(px(10.0))
+              .pr_2()
               .py(px(2.0))
-              .rounded(px(4.0))
+              .rounded(radius_sm())
               .test_id(&format!("process-row:{pid}"))
+              .accessibility_label(row_label)
+              .focus_visible(focus_ring)
               .hover(|s| s.bg(move || color(zhimaterm_ui::theme::tokens().bg_hover)))
               .bg(move || {
                 if selected_row.get().is_some_and(|selected| selected.pid == pid) {
@@ -682,12 +691,9 @@ fn run_panel(state: &Rc<AppState>) -> AnyElement {
                 }
               })
               .on_press(move || open_state.open_process_detail(entry_id, row_for_click.clone()))
+              .control_motion()
               .when(depth > 0, |row| {
-                row.child(
-                  text("└")
-                    .text_size(ui_text(10.0))
-                    .text_color(move || color(zhimaterm_ui::theme::tokens().fg_dim)),
-                )
+                row.child(icon(icons::TREE_ELBOW, 12.0).text_color(move || color(zhimaterm_ui::theme::tokens().fg_dim)))
               })
               .child(
                 view()
@@ -695,7 +701,7 @@ fn run_panel(state: &Rc<AppState>) -> AnyElement {
                   .min_w(px(0.0))
                   .flex_col()
                   .items_stretch()
-                  .gap(px(1.0))
+                  .gap(px(2.0))
                   .child(
                     view()
                       .flex_row()
@@ -712,17 +718,17 @@ fn run_panel(state: &Rc<AppState>) -> AnyElement {
                               .map(SharedString::from)
                               .unwrap_or_else(|| SharedString::from("monospace"))
                           })
-                          .text_size(ui_text(11.0))
+                          .text_size(text_meta())
                           .text_color(move || color(zhimaterm_ui::theme::tokens().fg_value)),
                       )
                       .child(
                         text(pid.to_string())
-                          .text_size(ui_text(10.0))
+                          .text_size(text_caption())
                           .text_color(move || color(zhimaterm_ui::theme::tokens().fg_muted)),
                       )
                       .child(
                         text(row.rss_bytes.map(human_bytes).unwrap_or_default())
-                          .text_size(ui_text(11.0))
+                          .text_size(text_meta())
                           .text_color(move || color(zhimaterm_ui::theme::tokens().fg_value)),
                       ),
                   )
@@ -735,7 +741,7 @@ fn run_panel(state: &Rc<AppState>) -> AnyElement {
                           .map(SharedString::from)
                           .unwrap_or_else(|| SharedString::from("monospace"))
                       })
-                      .text_size(ui_text(10.0))
+                      .text_size(text_caption())
                       .text_color(move || color(zhimaterm_ui::theme::tokens().fg_muted))
                       .into_element()
                   })),
@@ -754,7 +760,7 @@ fn run_panel(state: &Rc<AppState>) -> AnyElement {
               .children(if let Some(reason) = ports_error.get() {
                 vec![
                   text(format!("端口不可用：{reason}"))
-                    .text_size(ui_text(10.0))
+                    .text_size(text_caption())
                     .text_color(move || color(zhimaterm_ui::theme::tokens().warn))
                     .into_element(),
                 ]
@@ -768,18 +774,21 @@ fn run_panel(state: &Rc<AppState>) -> AnyElement {
                       .unwrap_or_else(|| "未知进程".to_owned());
                     let target = rows.iter().find(|row| row.pid == port.pid).cloned();
                     let pid = port.pid;
-                    view()
+                    button()
                       .flex_row()
                       .items_center()
                       .gap_2()
                       .px_2()
                       .py(px(2.0))
-                      .rounded(px(4.0))
+                      .rounded(radius_sm())
+                      .focus_visible(focus_ring)
+                      .control_motion()
                       .hover(|s| s.bg(move || color(zhimaterm_ui::theme::tokens().bg_hover)))
+                      .accessibility_label(format!("端口 {} 的进程", port.port))
                       .on_press(move || selected.set(target.clone()))
                       .child(
                         text(port.port.to_string())
-                          .text_size(ui_text(10.0))
+                          .text_size(text_caption())
                           .text_color(move || color(zhimaterm_ui::theme::tokens().fg_value)),
                       )
                       .child(
@@ -787,12 +796,12 @@ fn run_panel(state: &Rc<AppState>) -> AnyElement {
                           .flex_1()
                           .min_w(px(0.0))
                           .truncate()
-                          .text_size(ui_text(10.0))
+                          .text_size(text_caption())
                           .text_color(move || color(zhimaterm_ui::theme::tokens().fg_muted)),
                       )
                       .child(
                         text(format!("{name} · {pid}"))
-                          .text_size(ui_text(10.0))
+                          .text_size(text_caption())
                           .text_color(move || color(zhimaterm_ui::theme::tokens().fg_muted)),
                       )
                       .into_element()
@@ -813,8 +822,8 @@ fn run_panel(state: &Rc<AppState>) -> AnyElement {
       view()
         .w_full()
         .flex_none()
-        .px(px(10.0))
-        .py(px(8.0))
+        .px_2()
+        .py_2()
         .flex_row()
         .items_center()
         .gap_2()
@@ -822,7 +831,7 @@ fn run_panel(state: &Rc<AppState>) -> AnyElement {
         .border_color(move || color(zhimaterm_ui::theme::tokens().border_subtle))
         .child(
           text("本地进程")
-            .text_size(ui_text(12.0))
+            .text_size(text_body())
             .text_color(move || color(zhimaterm_ui::theme::tokens().fg_value)),
         )
         .child(
@@ -838,7 +847,7 @@ fn run_panel(state: &Rc<AppState>) -> AnyElement {
           .flex_1()
           .min_w(px(0.0))
           .truncate()
-          .text_size(ui_text(11.0))
+          .text_size(text_meta())
           .text_color(move || {
             if error.get().is_some() {
               color(zhimaterm_ui::theme::tokens().danger_text)
@@ -880,16 +889,16 @@ fn run_panel_ssh(state: &Rc<AppState>, entry: Rc<crate::state::SessionEntry>) ->
     // 会话身份行：accent 圆点 + 来源（GPUI 基线的监控页首行）。
     .child(
       view()
-        .px(px(12.0))
-        .pt(px(12.0))
+        .px_3()
+        .pt_3()
         .flex_row()
         .items_center()
-        .gap(px(6.0))
+        .gap_2()
         .child(
           view()
             .flex_none()
             .size(px(6.0))
-            .rounded(px(3.0))
+            .rounded(radius_sm())
             .bg(move || color(zhimaterm_ui::theme::tokens().accent)),
         )
         .child(
@@ -897,7 +906,7 @@ fn run_panel_ssh(state: &Rc<AppState>, entry: Rc<crate::state::SessionEntry>) ->
             .flex_1()
             .min_w(px(0.0))
             .truncate()
-            .text_size(ui_text(11.0))
+            .text_size(text_meta())
             .text_color(move || color(zhimaterm_ui::theme::tokens().fg_secondary)),
         ),
     )
@@ -907,8 +916,8 @@ fn run_panel_ssh(state: &Rc<AppState>, entry: Rc<crate::state::SessionEntry>) ->
           .w_full()
           .flex_col()
           .gap_3()
-          .px(px(12.0))
-          .py(px(12.0))
+          .px_3()
+          .py_3()
           // 「当前目录」只在 shell 上报过 cwd 时出现（本地格/OSC 7）；
           // SSH 监控通道没有目录字段，不再常驻一行「—」。
           .child(dynamic(move || match cwd.get() {
@@ -937,16 +946,16 @@ fn run_panel_ssh(state: &Rc<AppState>, entry: Rc<crate::state::SessionEntry>) ->
                 .flex_1()
                 .items_center()
                 .justify_center()
-                .gap(px(4.0))
+                .gap_1()
                 .flex_col()
                 .child(
                   text("远端监控不可用")
-                    .text_size(ui_text(12.0))
+                    .text_size(text_body())
                     .text_color(move || color(zhimaterm_ui::theme::tokens().warn)),
                 )
                 .child(
                   text(error)
-                    .text_size(ui_text(11.0))
+                    .text_size(text_meta())
                     .text_center()
                     .text_color(move || color(zhimaterm_ui::theme::tokens().fg_faint)),
                 )
@@ -962,9 +971,9 @@ fn run_panel_ssh(state: &Rc<AppState>, entry: Rc<crate::state::SessionEntry>) ->
             view()
               .flex_row()
               .items_center()
-              .gap(px(6.0))
+              .gap_2()
               .child(run_label("LANG"))
-              .child(text(lang.lang).text_size(ui_text(11.0)).text_color(move || {
+              .child(text(lang.lang).text_size(text_meta()).text_color(move || {
                 color(if applied {
                   zhimaterm_ui::theme::tokens().success
                 } else {
@@ -995,7 +1004,7 @@ fn run_panel_ssh(state: &Rc<AppState>, entry: Rc<crate::state::SessionEntry>) ->
               )
               .children(agent_error.map(|reason| {
                 text(format!("agent 转发失败：{reason}"))
-                  .text_size(ui_text(10.0))
+                  .text_size(text_caption())
                   .text_color(move || color(zhimaterm_ui::theme::tokens().danger_text))
                   .into_element()
               }))
@@ -1014,7 +1023,7 @@ fn run_panel_ssh(state: &Rc<AppState>, entry: Rc<crate::state::SessionEntry>) ->
                   "等待监听".to_owned()
                 };
                 text(format!("{} · {state}", view.rule.label()))
-                  .text_size(ui_text(10.0))
+                  .text_size(text_caption())
                   .text_color(move || color(zhimaterm_ui::theme::tokens().fg_muted))
                   .into_element()
               }))
@@ -1039,18 +1048,18 @@ fn percent_block(
   };
   view()
     .flex_col()
-    .gap(px(4.0))
+    .gap_1()
     .child(
       view()
         .flex_row()
         .items_center()
-        .gap(px(6.0))
+        .gap_2()
         .child(run_label(name))
         .child(
           text(value)
             .flex_none()
             .min_w(px(38.0))
-            .text_size(ui_text(12.0))
+            .text_size(text_body())
             .text_color(move || color(fill)),
         )
         .children(usage.as_ref().map(|usage| {
@@ -1058,7 +1067,7 @@ fn percent_block(
             .flex_1()
             .min_w(px(0.0))
             .truncate()
-            .text_size(ui_text(10.0))
+            .text_size(text_caption())
             .text_color(move || color(zhimaterm_ui::theme::tokens().fg_faint))
             .into_element()
         }))
@@ -1076,11 +1085,11 @@ fn usage_row(name: &'static str, usage: Option<(u64, u64)>) -> AnyElement {
   view()
     .flex_row()
     .items_center()
-    .gap(px(6.0))
+    .gap_2()
     .child(run_label(name))
     .child(
       text(text_value)
-        .text_size(ui_text(11.0))
+        .text_size(text_meta())
         .text_color(move || color(zhimaterm_ui::theme::tokens().fg_value)),
     )
     .into_element()
@@ -1090,11 +1099,11 @@ fn rate_row(rx: f64, tx: f64) -> AnyElement {
   view()
     .flex_row()
     .items_center()
-    .gap(px(6.0))
+    .gap_2()
     .child(run_label("NET"))
     .child(
       text(format!("↓ {}  ↑ {}", human_rate(rx), human_rate(tx)))
-        .text_size(ui_text(11.0))
+        .text_size(text_meta())
         .text_color(move || color(zhimaterm_ui::theme::tokens().fg_value)),
     )
     .into_element()
@@ -1106,7 +1115,7 @@ fn run_label(name: &'static str) -> impl IntoElement {
   text(name)
     .flex_none()
     .w(px(34.0))
-    .text_size(ui_text(11.0))
+    .text_size(text_meta())
     .text_color(move || color(zhimaterm_ui::theme::tokens().fg_muted))
 }
 
@@ -1123,20 +1132,17 @@ fn sftp_toolbar_enabled(entry: Option<&Rc<crate::state::SessionEntry>>) -> bool 
 fn sftp_upload_button() -> impl IntoElement {
   button()
     .has_popup(true)
-    .size(px(28.0))
+    .size(px(ICON_BUTTON_LARGE))
     .items_center()
     .justify_center()
-    .rounded(px(5.0))
+    .rounded(radius())
     .hover(|s| s.bg(move || color(zhimaterm_ui::theme::tokens().bg_hover)))
-    .active(|s| s.opacity(0.7))
+    .active(|s| s.scale(PRESS_SCALE_ICON))
+    .focus_visible(focus_ring)
+    .control_motion()
     .accessibility_label("上传")
     .tooltip(tooltip_bubble("上传文件 / 文件夹"))
-    .child(
-      svg(ImageSrc::svg_markup(icons::UPLOAD))
-        .size(px(15.0))
-        .pointer_events(PointerEvents::None)
-        .text_color(move || color(zhimaterm_ui::theme::tokens().fg_secondary)),
-    )
+    .child(icon(icons::UPLOAD, ICON_MD).text_color(move || color(zhimaterm_ui::theme::tokens().fg_secondary)))
 }
 
 /// 打开文件/文件夹选择器，把选中项逐个排进待确认队列，再呼出确认模态。
@@ -1338,9 +1344,9 @@ impl SftpBrowser {
           .relative()
           .items_center()
           .gap_1()
-          .px(px(8.0))
-          .pt(px(8.0))
-          .pb(px(4.0))
+          .px_2()
+          .pt_2()
+          .pb_1()
           // 非 SSH 会话（或 SFTP 未就绪/会话已结束）没有可操作内容：
           // 工具条整体降透明度，并用透明层挡住指针，只保留说明性空态。
           .opacity(move || if toolbar_opacity() { 1.0f32 } else { 0.45f32 })
@@ -1354,7 +1360,7 @@ impl SftpBrowser {
             text(move || path.get().display().to_string())
               .flex_1()
               .number_of_lines(1)
-              .text_size(ui_text(10.0))
+              .text_size(text_caption())
               .text_color(move || color(zhimaterm_ui::theme::tokens().fg_muted)),
           )
           .child(icon_svg(icons::REFRESH, "刷新目录", move || {
@@ -1441,7 +1447,7 @@ impl SftpBrowser {
                 .p_2()
                 .child(
                   text("读取中…")
-                    .text_size(ui_text(11.0))
+                    .text_size(text_meta())
                     .text_color(move || color(zhimaterm_ui::theme::tokens().fg_muted)),
                 )
                 .into_element();
@@ -1457,7 +1463,7 @@ impl SftpBrowser {
                 .justify_center()
                 .child(
                   text("（空目录）")
-                    .text_size(ui_text(10.0))
+                    .text_size(text_caption())
                     .text_color(move || color(zhimaterm_ui::theme::tokens().fg_muted)),
                 )
                 .into_element();
@@ -1489,21 +1495,17 @@ impl SftpBrowser {
                         )
                         .element_ref(&row_ref)
                         .child(if row.is_dir {
-                          text("▸")
-                            .text_size(ui_text(11.0))
+                          icon(icons::CHEVRON_RIGHT, 12.0)
                             .text_color(move || color(zhimaterm_ui::theme::tokens().fg_muted))
                             .into_element()
                         } else if row.is_symlink {
                           // 符号链接指向别处：行首用「拐角箭头」小图标（GPUI
                           // 基线的 ⇱ 换 SVG，currentColor 随主题）。
-                          svg(ImageSrc::svg_markup(icons::SYMLINK))
-                            .size(px(10.0))
-                            .pointer_events(PointerEvents::None)
+                          icon(icons::SYMLINK, 12.0)
                             .text_color(move || color(zhimaterm_ui::theme::tokens().fg_muted))
                             .into_element()
                         } else {
-                          text("·")
-                            .text_size(ui_text(11.0))
+                          icon(icons::DOT, 12.0)
                             .text_color(move || color(zhimaterm_ui::theme::tokens().fg_muted))
                             .into_element()
                         })
@@ -1514,7 +1516,7 @@ impl SftpBrowser {
                           text(row.name.clone())
                             .flex_1()
                             .number_of_lines(1)
-                            .text_size(ui_text(11.0))
+                            .text_size(text_meta())
                             .text_color(move || {
                               if selected_name() {
                                 color(zhimaterm_base::theme::readable_on(
@@ -1527,7 +1529,7 @@ impl SftpBrowser {
                         })
                         .child(
                           text(row.size.map(file_size).unwrap_or_default())
-                            .text_size(ui_text(10.0))
+                            .text_size(text_caption())
                             .text_color(move || color(zhimaterm_ui::theme::tokens().fg_dim)),
                         )
                         .into_element();
@@ -1659,8 +1661,8 @@ impl SftpBrowser {
           view()
             .flex_col()
             .gap_1()
-            .px(px(8.0))
-            .pb(px(8.0))
+            .px_2()
+            .pb_2()
             .children(progress.into_iter().map(|row| {
               let cancel_state = state.clone();
               let label = match row.total {
@@ -1679,7 +1681,7 @@ impl SftpBrowser {
                 .child(
                   text(label)
                     .flex_1()
-                    .text_size(ui_text(10.0))
+                    .text_size(text_caption())
                     .text_color(move || color(zhimaterm_ui::theme::tokens().accent)),
                 )
                 .child(header_icon_svg(icons::CLOSE, "取消传输", move || {
@@ -1806,7 +1808,7 @@ fn info_row(label: &'static str, value: impl Fn() -> String + Clone + 'static) -
       text(label)
         .w(px(64.0))
         .flex_none()
-        .text_size(ui_text(10.0))
+        .text_size(text_caption())
         .text_color(move || color(zhimaterm_ui::theme::tokens().fg_muted)),
     )
     .child(
@@ -1814,7 +1816,7 @@ fn info_row(label: &'static str, value: impl Fn() -> String + Clone + 'static) -
         .flex_1()
         .min_w(px(0.0))
         .truncate()
-        .text_size(ui_text(10.0))
+        .text_size(text_caption())
         .text_color(move || color(zhimaterm_ui::theme::tokens().fg_secondary)),
     )
 }

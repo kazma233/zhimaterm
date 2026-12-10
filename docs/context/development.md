@@ -155,7 +155,8 @@ theme/                     配色方案、内置主题表与 UI token 推导（�
 
 ```
 fonts.rs                   系统字体家族枚举（fontdb）与等宽实测候选
-scale.rs                   界面字号 → 文字缩放（nsh font_scale 口径）
+icons.rs                   通用单色 SVG（勾、帮助等）
+scale.rs                   设计尺度：字号角色、圆角、间距、控件尺寸、动效 token
 theme.rs                   当前主题状态与 nsh token 映射（唯一写入方）
 widgets.rs                 按钮、卡片、表单行、弹层外壳、状态点等通用组件
 ```
@@ -268,7 +269,8 @@ ui_theme.rs                设置字体/主题名 → `zhimaterm-ui` 的适配
 
 ```
 fonts.rs                   系统字体家族枚举（fontdb）与等宽实测候选
-scale.rs                   界面字号 → 文字缩放（nsh font_scale 口径）
+icons.rs                   通用单色 SVG（勾、帮助等）
+scale.rs                   设计尺度：字号角色、圆角、间距、控件尺寸、动效 token
 theme.rs                   当前主题状态与 nsh token 映射（唯一写入方）
 widgets.rs                 按钮/图标、分段、行面、卡片与浮层、复选框、空态、
                            键值行、分隔线、Select 弹层外观等通用组件

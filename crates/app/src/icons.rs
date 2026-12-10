@@ -16,6 +16,10 @@ pub const PLUS: &str = include_str!("../assets/icons/plus.svg");
 pub const UPLOAD: &str = include_str!("../assets/icons/upload.svg");
 pub const CHEVRON_DOWN: &str = include_str!("../assets/icons/chevron-down.svg");
 pub const CHEVRON_UP: &str = include_str!("../assets/icons/chevron-up.svg");
+pub const CHEVRON_RIGHT: &str = include_str!("../assets/icons/chevron-right.svg");
+pub const TREE_ELBOW: &str = include_str!("../assets/icons/tree-elbow.svg");
+pub const DOT: &str = include_str!("../assets/icons/dot.svg");
+pub const BELL: &str = include_str!("../assets/icons/bell.svg");
 pub const SYMLINK: &str = include_str!("../assets/icons/symlink.svg");
 
 /// 终端核心品牌图是彩色整图（带渐变/描边），按原色绘制，不做单色染色。

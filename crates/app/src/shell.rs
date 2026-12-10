@@ -16,8 +16,8 @@ use nsh_core::{
   element::desktop::current_window,
   prelude::*,
 };
-use zhimaterm_ui::scale::ui_text;
-use zhimaterm_ui::widgets::{color, floating_card, icon_svg, text_input};
+use zhimaterm_ui::scale::{text_body, text_caption};
+use zhimaterm_ui::widgets::{chip_toggle, color, floating_card, icon_svg, text_input};
 
 #[component]
 pub fn Shell() -> impl IntoElement {
@@ -127,7 +127,7 @@ fn main_area(state: &Rc<AppState>) -> impl IntoElement {
           .justify_center()
           .child(
             text("没有活动会话")
-              .text_size(ui_text(12.0))
+              .text_size(text_body())
               .text_color(move || color(zhimaterm_ui::theme::tokens().fg_muted)),
           )
           .into_element();
@@ -201,7 +201,7 @@ pub fn search_overlay(
         },
         None => String::new(),
       })
-      .text_size(ui_text(10.0))
+      .text_size(text_caption())
       .text_color(move || {
         if outcome.get().is_some_and(|result| result.is_invalid()) {
           color(zhimaterm_ui::theme::tokens().danger_text)
@@ -210,50 +210,15 @@ pub fn search_overlay(
         }
       }),
     )
-    .child({
-      // 正则切换是开关：选中用 warn 底、文字 readable_on 保对比；悬停反馈
-      // 只在未选中态给（选中态已有底色信号）。
-      let regex_hover = regex;
-      view()
-        .h(px(24.0))
-        .px_2()
-        .items_center()
-        .justify_center()
-        .rounded(px(4.0))
-        .role(nsh_core::AccessibilityRole::Button)
-        .accessibility_state(move || nsh_core::AccessibilityState {
-          selected: regex.get(),
-          ..nsh_core::AccessibilityState::default()
-        })
-        .bg(move || {
-          if regex.get() {
-            color(zhimaterm_ui::theme::tokens().bg_warn)
-          } else {
-            color(zhimaterm_ui::theme::tokens().bg_row)
-          }
-        })
-        .hover(move |s| {
-          if regex_hover.get() {
-            s
-          } else {
-            s.bg(move || color(zhimaterm_ui::theme::tokens().bg_hover))
-          }
-        })
-        .active(|s| s.opacity(0.8))
-        .on_press(move || {
-          regex_state.search_regex.update(|value| *value = !*value);
-          regex_state.run_search(zhimaterm_terminal::SearchDirection::Forward);
-        })
-        .child(text(".*").text_size(ui_text(10.0)).text_color(move || {
-          if regex.get() {
-            color(zhimaterm_base::theme::readable_on(
-              zhimaterm_ui::theme::tokens().bg_warn,
-            ))
-          } else {
-            color(zhimaterm_ui::theme::tokens().fg)
-          }
-        }))
-    })
+    .child(chip_toggle(
+      "正则",
+      move || regex.get(),
+      move || {
+        // 正则切换是开关：选中态由 chip_toggle 统一走 accent 与 selected 无障碍状态。
+        regex_state.search_regex.update(|value| *value = !*value);
+        regex_state.run_search(zhimaterm_terminal::SearchDirection::Forward);
+      },
+    ))
     .child(icon_svg(icons::CHEVRON_UP, "上一个匹配", move || {
       if outcome
         .get()
@@ -339,7 +304,7 @@ fn toast(state: &Rc<AppState>) -> AnyElement {
     .child(
       view().px_3().py_2().child(
         text(message)
-          .text_size(ui_text(12.0))
+          .text_size(text_body())
           .text_color(move || color(zhimaterm_ui::theme::tokens().fg_secondary)),
       ),
     )

@@ -8,7 +8,7 @@
 use crate::state::{AppState, Modal};
 use nsh_core::prelude::*;
 use std::rc::Rc;
-use zhimaterm_ui::scale::ui_text;
+use zhimaterm_ui::scale::text_body;
 use zhimaterm_ui::widgets::{color, info_hint, section_label};
 
 mod connect;
@@ -67,7 +67,7 @@ fn section(label: &'static str) -> impl IntoElement {
 
 fn field_label(label: &'static str) -> AnyElement {
   text(label)
-    .text_size(ui_text(10.0))
+    .text_size(text_body())
     .text_color(move || color(zhimaterm_ui::theme::tokens().fg_muted))
     .into_element()
 }
@@ -77,7 +77,7 @@ fn field_label(label: &'static str) -> AnyElement {
 fn stacked(label: &'static str, control: impl IntoElement) -> AnyElement {
   view()
     .flex_col()
-    .gap(px(4.0))
+    .gap_1()
     .child(field_label(label))
     .child(control)
     .into_element()
@@ -86,12 +86,12 @@ fn stacked(label: &'static str, control: impl IntoElement) -> AnyElement {
 fn stacked_hint(label: &'static str, hint: impl Into<SharedString>, control: impl IntoElement) -> AnyElement {
   view()
     .flex_col()
-    .gap(px(4.0))
+    .gap_1()
     .child(
       view()
         .flex_row()
         .items_center()
-        .gap(px(4.0))
+        .gap_1()
         .child(field_label(label))
         .child(info_hint(format!("「{label}」的说明"), hint)),
     )

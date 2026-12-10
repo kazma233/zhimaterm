@@ -49,7 +49,7 @@ Windows 首次构建需从源码编译 vendored OpenSSL，先安装 Strawberry P
 ## 文档
 
 需求、决策、验证记录的完整目录见 [docs/README.md](docs/README.md)。
-入口：[需求规格](docs/context/requirements.md)、[开发指南](docs/context/development.md)、[术语表](GLOSSARY.md)。
+入口：[需求规格](docs/context/requirements.md)、[设计系统](DESIGN.md)、[开发指南](docs/context/development.md)、[术语表](GLOSSARY.md)。
 
 ## 许可
 

@@ -5,7 +5,7 @@ use nsh_core::prelude::*;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use zhimaterm_recording::history::{ProgressUnit, TaskItem, TaskState};
-use zhimaterm_ui::scale::ui_text;
+use zhimaterm_ui::scale::{text_body, text_caption, text_meta};
 use zhimaterm_ui::widgets::{color, error_text, modal_card, primary_button, secondary_button, text_input};
 
 use super::overlay;
@@ -136,7 +136,7 @@ pub(super) fn sftp_rename_modal(state: Rc<AppState>, entry_id: usize, row: Remot
         .gap_2()
         .child(
           text(format!("{display_path} →"))
-            .text_size(ui_text(10.0))
+            .text_size(text_caption())
             .text_color(move || color(zhimaterm_ui::theme::tokens().fg_muted)),
         )
         .child(
@@ -307,12 +307,12 @@ pub(super) fn sftp_delete_modal(state: Rc<AppState>, entry_id: usize, row: Remot
         .gap_2()
         .child(
           text(remote)
-            .text_size(ui_text(12.0))
+            .text_size(text_body())
             .text_color(move || color(zhimaterm_ui::theme::tokens().fg)),
         )
         .child(
           text(warning)
-            .text_size(ui_text(11.0))
+            .text_size(text_meta())
             .text_color(move || color(zhimaterm_ui::theme::tokens().danger_text)),
         )
         // 错误在自己的 region 里读：裸读会让 ModalLayer 的外层 region 重跑，
@@ -419,7 +419,7 @@ pub(super) fn sftp_transfer_modal(state: Rc<AppState>, entry: usize) -> AnyEleme
         .gap_2()
         .child(
           text(pending.message())
-            .text_size(ui_text(11.0))
+            .text_size(text_meta())
             .text_color(move || color(zhimaterm_ui::theme::tokens().fg)),
         )
         .child(dynamic(move || match error.get() {

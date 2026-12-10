@@ -154,3 +154,12 @@ nsh 接续口径），叠放确认/提示 Dialog 改页内确认条与红字/普
 目录选择由 GPUI 的 rfd 换 nsh `file_dialog`（无新依赖）；领域层
 `local::wsl` 未动。领域层纯逻辑（枚举/解析/合并/安装参数）沿用既有
 单测，新增视图侧测试只守版本摘要与 wsl.conf 布尔草稿语义。
+
+## 修订（2026-12-10：设计尺度与图标收口）
+
+§2 中「界面字号用 `scale::ui_text` 按比例缩放」的调用方式被 ADR-075 §1
+取代：字号收为 `text_caption/text_meta/text_body/text_title` 四档语义角色，
+`ui_text` 改为私有；缩放语义（只缩放文字、控件尺寸/间距不跟随）不变。
+§5 的文字图标按钮 `icon_button`/`header_icon_button` 已删除，通用图标统一走
+`widgets::icon(markup, size)` 的 SVG；响铃、目录/文件、进程树与删除按钮不再
+使用字形或 emoji（ADR-075 §2）。

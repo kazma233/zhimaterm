@@ -12,13 +12,14 @@ use zhimaterm_connections::connect::{
 use zhimaterm_connections::connections::{SavedConnection, SavedCredentials, SavedForward, SavedJump};
 use zhimaterm_connections::forward_rules::{ForwardKind, build_flow, saved_forward};
 use zhimaterm_session::{ForwardRule, SshAuth, SshJump, SshTarget};
-use zhimaterm_ui::scale::ui_text;
+use zhimaterm_ui::scale::{radius, radius_lg, text_body, text_caption, text_meta, text_title};
 use zhimaterm_ui::widgets::{
-  banner, color, empty_state_panel, kv_row, modal_card, modal_card_sized, note, primary_button, secondary_button,
-  segment, text_input,
+  banner, chip_toggle, color, empty_state_panel, header_icon_svg, kv_row, modal_card, modal_card_sized, note,
+  primary_button, secondary_button, segment, text_input,
 };
 
 use super::{check_row, field_label, half, overlay, stacked};
+use crate::icons;
 
 fn text_action(label: &'static str, tint: fn() -> AdaptiveColor, on_press: impl Fn() + 'static) -> impl IntoElement {
   zhimaterm_ui::widgets::text_action(label, tint, on_press)
@@ -136,21 +137,21 @@ struct ConnectFields {
 fn connect_section(title: &'static str, hint: Option<&'static str>) -> AnyElement {
   view()
     .flex_col()
-    .gap(px(6.0))
+    .gap_2()
     .child(
       view()
         .flex_row()
         .items_center()
-        .gap(px(8.0))
+        .gap_2()
         .child(
           text(title)
-            .text_size(ui_text(13.0))
+            .text_size(text_title())
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(move || color(zhimaterm_ui::theme::tokens().fg)),
         )
         .children(hint.map(|hint| {
           text(hint)
-            .text_size(ui_text(10.0))
+            .text_size(text_meta())
             .text_color(move || color(zhimaterm_ui::theme::tokens().fg_muted))
         })),
     )
@@ -165,7 +166,7 @@ fn connect_section(title: &'static str, hint: Option<&'static str>) -> AnyElemen
 
 fn field_error(message: impl IntoReactive<SharedString>) -> AnyElement {
   text(message)
-    .text_size(ui_text(10.0))
+    .text_size(text_body())
     .text_color(move || color(zhimaterm_ui::theme::tokens().danger_text))
     .into_element()
 }
@@ -177,12 +178,12 @@ fn stacked_error(
 ) -> AnyElement {
   view()
     .flex_col()
-    .gap(px(4.0))
+    .gap_1()
     .child(
       view()
         .flex_row()
         .items_center()
-        .gap(px(6.0))
+        .gap_2()
         .min_w(px(0.0))
         .child(field_label(label))
         .child(dynamic(move || match error() {
@@ -201,7 +202,7 @@ fn check_row_caption(label: &'static str, hint: impl IntoReactive<SharedString>,
     .child(check_row(label, value))
     .child(
       text(hint)
-        .text_size(ui_text(10.0))
+        .text_size(text_meta())
         .text_color(move || color(zhimaterm_ui::theme::tokens().fg_muted)),
     )
     .into_element()
@@ -497,30 +498,11 @@ fn connect_password_input(fields: ConnectFields, state: Rc<AppState>) -> AnyElem
         .bottom_0()
         .items_center()
         .justify_center()
-        .child(
-          view()
-            .h(px(22.0))
-            .px(px(5.0))
-            .items_center()
-            .justify_center()
-            .rounded(px(4.0))
-            .role(nsh_core::AccessibilityRole::Button)
-            .label(move || {
-              if fields.revealed.get() {
-                "隐藏密码"
-              } else {
-                "显示密码"
-              }
-            })
-            .hover(move |s| s.bg(move || color(zhimaterm_ui::theme::tokens().bg_row_hover)))
-            .active(|s| s.opacity(0.75))
-            .on_press(move || toggle_reveal(fields))
-            .child(
-              text(move || if fields.revealed.get() { "隐藏" } else { "显示" })
-                .text_size(ui_text(10.0))
-                .text_color(move || color(zhimaterm_ui::theme::tokens().fg_muted)),
-            ),
-        ),
+        .child(chip_toggle(
+          move || if fields.revealed.get() { "隐藏" } else { "显示" },
+          move || fields.revealed.get(),
+          move || toggle_reveal(fields),
+        )),
     )
     .into_element()
 }
@@ -661,7 +643,7 @@ fn submit_on_enter(
 fn connect_target_section(fields: ConnectFields, state: Rc<AppState>) -> AnyElement {
   view()
     .flex_col()
-    .gap(px(8.0))
+    .gap_2()
     .child(connect_section("目标", None))
     .child(stacked(
       "名称",
@@ -698,7 +680,7 @@ fn connect_target_section(fields: ConnectFields, state: Rc<AppState>) -> AnyElem
     .child(
       view()
         .flex_row()
-        .gap(px(8.0))
+        .gap_2()
         .child(half(stacked_error(
           "端口",
           port_error(fields),
@@ -737,7 +719,7 @@ fn connect_auth_section(fields: ConnectFields, state: Rc<AppState>, owner: Rc<Ow
   };
   view()
     .flex_col()
-    .gap(px(8.0))
+    .gap_2()
     .child(connect_section(
       "认证信息",
       Some("都可选；按 agent → 私钥 → 密码 顺序尝试"),
@@ -745,7 +727,7 @@ fn connect_auth_section(fields: ConnectFields, state: Rc<AppState>, owner: Rc<Ow
     .child(
       view()
         .flex_row()
-        .gap(px(8.0))
+        .gap_2()
         .child(half(check_row_caption(
           "使用本地 ssh-agent",
           agent_hint,
@@ -761,7 +743,7 @@ fn connect_auth_section(fields: ConnectFields, state: Rc<AppState>, owner: Rc<Ow
       view()
         .flex_row()
         .items_end()
-        .gap(px(6.0))
+        .gap_2()
         .child(half(stacked(
           "私钥文件",
           submit_on_enter(
@@ -789,7 +771,7 @@ fn connect_auth_section(fields: ConnectFields, state: Rc<AppState>, owner: Rc<Ow
     .child(
       view()
         .flex_row()
-        .gap(px(8.0))
+        .gap_2()
         .child(half(stacked(
           "私钥口令",
           submit_on_enter(
@@ -825,7 +807,7 @@ fn connect_jump_section(fields: ConnectFields, state: Rc<AppState>) -> AnyElemen
   };
   view()
     .flex_col()
-    .gap(px(8.0))
+    .gap_2()
     .child(connect_section(
       "跳板机",
       Some("连接经跳板转发（ProxyJump）；跳板密码只在内存，不进钥匙串"),
@@ -834,7 +816,7 @@ fn connect_jump_section(fields: ConnectFields, state: Rc<AppState>) -> AnyElemen
     .child(
       view()
         .flex_row()
-        .gap(px(8.0))
+        .gap_2()
         .child(half(stacked_error(
           "跳板主机[:端口]",
           jump_target_error(fields),
@@ -879,7 +861,7 @@ fn connect_jump_section(fields: ConnectFields, state: Rc<AppState>) -> AnyElemen
     .child(
       view()
         .flex_row()
-        .gap(px(8.0))
+        .gap_2()
         .child(half(stacked(
           "跳板私钥口令",
           submit_on_enter(
@@ -920,20 +902,20 @@ fn connect_forward_row(index: usize, draft: ForwardDraft, fields: ConnectFields,
   let listen_line = view()
     .flex_row()
     .items_center()
-    .gap(px(6.0))
+    .gap_2()
     .child(
       view().w(px(52.0)).flex_none().child(
         text("监听")
-          .text_size(ui_text(10.0))
+          .text_size(text_caption())
           .text_color(move || color(zhimaterm_ui::theme::tokens().fg_muted)),
       ),
     )
     .child(
       view()
         .flex_row()
-        .gap(px(1.0))
+        .gap(px(2.0))
         .p(px(2.0))
-        .rounded(px(5.0))
+        .rounded(radius())
         .bg(move || color(zhimaterm_ui::theme::tokens().bg_row))
         .children(ForwardKind::ALL.iter().copied().map(|kind| {
           segment(
@@ -958,30 +940,18 @@ fn connect_forward_row(index: usize, draft: ForwardDraft, fields: ConnectFields,
       )),
     )
     .child(view().flex_1())
-    .child(
-      view()
-        .px(px(6.0))
-        .py(px(2.0))
-        .rounded(px(4.0))
-        .hover(move |s| s.bg(move || color(zhimaterm_ui::theme::tokens().bg_row_hover)))
-        .on_press(remove)
-        .child(
-          text("✕")
-            .text_size(ui_text(11.0))
-            .text_color(move || color(zhimaterm_ui::theme::tokens().fg_muted)),
-        ),
-    );
+    .child(header_icon_svg(icons::CLOSE, "删除转发规则", remove));
   let target_line = when(
     move || draft.kind.get().needs_target(),
     move || {
       view()
         .flex_row()
         .items_center()
-        .gap(px(6.0))
+        .gap_2()
         .child(
           view().w(px(52.0)).flex_none().child(
             text("转发到")
-              .text_size(ui_text(10.0))
+              .text_size(text_caption())
               .text_color(move || color(zhimaterm_ui::theme::tokens().fg_muted)),
           ),
         )
@@ -1010,9 +980,9 @@ fn connect_forward_row(index: usize, draft: ForwardDraft, fields: ConnectFields,
   );
   view()
     .flex_col()
-    .gap(px(6.0))
-    .p(px(8.0))
-    .rounded(px(6.0))
+    .gap_2()
+    .p_2()
+    .rounded(radius_lg())
     .border_1()
     .border_color(move || color(zhimaterm_ui::theme::tokens().border_divider))
     .child(listen_line)
@@ -1032,13 +1002,13 @@ fn connect_forward_row(index: usize, draft: ForwardDraft, fields: ConnectFields,
 fn connect_forward_section(fields: ConnectFields, state: Rc<AppState>, owner: Rc<Owner>) -> AnyElement {
   view()
     .flex_col()
-    .gap(px(8.0))
+    .gap_2()
     .child(connect_section("端口转发", Some("建立连接时生效；单条失败不影响会话")))
     .child(dynamic(move || {
       let rows = fields.forwards.get();
       view()
         .flex_col()
-        .gap(px(6.0))
+        .gap_2()
         .children(
           rows
             .into_iter()
@@ -1059,7 +1029,7 @@ fn connect_list_body(state: Rc<AppState>, fields: ConnectFields, owner: Rc<Owner
   let items = fields.saved.get();
   if let Some(message) = fields.store_error.get() {
     return view()
-      .p(px(14.0))
+      .p_3()
       .child(banner(format!("保存的连接不可用：{message}"), true))
       .into_element();
   }
@@ -1102,7 +1072,7 @@ fn connect_list_body(state: Rc<AppState>, fields: ConnectFields, owner: Rc<Owner
                     .flex_row()
                     .items_center()
                     .gap_1()
-                    .rounded(px(5.0))
+                    .rounded(radius())
                     .bg(move || color(zhimaterm_ui::theme::tokens().bg_row))
                     .hover(|s| s.bg(move || color(zhimaterm_ui::theme::tokens().bg_row_hover)))
                     .child(
@@ -1114,7 +1084,7 @@ fn connect_list_body(state: Rc<AppState>, fields: ConnectFields, owner: Rc<Owner
                         .child(
                           text(connection.display_name())
                             .number_of_lines(1)
-                            .text_size(ui_text(11.0))
+                            .text_size(text_meta())
                             .text_color(move || color(zhimaterm_ui::theme::tokens().fg)),
                         )
                         .child(
@@ -1136,7 +1106,7 @@ fn connect_list_body(state: Rc<AppState>, fields: ConnectFields, owner: Rc<Owner
                             parts.join(" · ")
                           })
                           .number_of_lines(1)
-                          .text_size(ui_text(9.0))
+                          .text_size(text_caption())
                           .text_color(move || color(zhimaterm_ui::theme::tokens().fg_muted)),
                         ),
                     )
@@ -1187,7 +1157,7 @@ fn connect_list_body(state: Rc<AppState>, fields: ConnectFields, owner: Rc<Owner
         .test_id("connect-list")
         .h_full()
         .mx(px(-16.0))
-        .child(view().px(px(16.0)).child(body)),
+        .child(view().px_4().child(body)),
     )
     .into_element()
 }
@@ -1199,7 +1169,7 @@ fn connect_list_actions(state: Rc<AppState>, fields: ConnectFields) -> AnyElemen
     .w_full()
     .flex_row()
     .items_center()
-    .gap(px(8.0))
+    .gap_2()
     .child(secondary_button("新建连接", move || {
       reset_connect_form(fields);
       new_state.connect_view.set(ConnectView::Edit);
@@ -1219,7 +1189,7 @@ fn connect_edit_actions(state: Rc<AppState>, fields: ConnectFields) -> AnyElemen
     .w_full()
     .flex_row()
     .items_center()
-    .gap(px(8.0))
+    .gap_2()
     .child(primary_button("保存 ⏎", move || {
       commit_connect(fields, save_state.clone(), false);
     }))
@@ -1245,7 +1215,7 @@ fn connect_edit_body(fields: ConnectFields, state: Rc<AppState>, owner: Rc<Owner
   let form = view()
     .w_full()
     .flex_col()
-    .gap(px(16.0))
+    .gap_4()
     .child(connect_target_section(fields, state.clone()))
     .child(connect_auth_section(fields, state.clone(), owner.clone()))
     .child(connect_jump_section(fields, state.clone()))
@@ -1255,7 +1225,7 @@ fn connect_edit_body(fields: ConnectFields, state: Rc<AppState>, owner: Rc<Owner
     .flex_1()
     .min_h(px(0.0))
     // 同列表：表单滚动区铺到卡片边缘，内边距在表单内容层。
-    .child(scroll().h_full().mx(px(-16.0)).child(view().px(px(16.0)).child(form)))
+    .child(scroll().h_full().mx(px(-16.0)).child(view().px_4().child(form)))
     .into_element()
 }
 
@@ -1380,7 +1350,7 @@ pub(super) fn trust_modal(state: Rc<AppState>, id: usize) -> AnyElement {
       } else {
         "首次连接这台主机，请核对 SHA-256 指纹后决定是否信任。"
       })
-      .text_size(ui_text(11.0))
+      .text_size(text_meta())
       .text_color(move || color(zhimaterm_ui::theme::tokens().warn)),
     )
     .child(field_info("主机", format!("{}:{}", request.host, request.port)))
@@ -1443,7 +1413,7 @@ pub(super) fn password_modal(state: Rc<AppState>, id: usize) -> AnyElement {
         .gap_2()
         .child(
           text(format!("{}@{}:{} 需要密码", account.user, account.host, account.port))
-            .text_size(ui_text(11.0))
+            .text_size(text_meta())
             .text_color(move || color(zhimaterm_ui::theme::tokens().fg_secondary)),
         )
         .child(

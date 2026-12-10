@@ -31,7 +31,7 @@ type ImageCache = Rc<RefCell<HashMap<(u32, u64, ImageSourceRect), ImageSrc>>>;
 use crate::icons;
 use crate::state::AppState;
 use crate::workspace::PaneId;
-use zhimaterm_ui::scale::ui_text;
+use zhimaterm_ui::scale::{text_body, text_caption, text_meta};
 use zhimaterm_ui::widgets::{color, floating_card, icon_svg, primary_button, secondary_button};
 
 /// 快照驱动的 emulator：`line()` 按需把 worker 的一行转成 nsh 的样式行。
@@ -272,7 +272,21 @@ pub fn TerminalPane(props: TerminalPaneProps) -> impl IntoElement {
   // 观察；只有这里为真时才挂按键接管表，侧栏/搜索框/模态的键不会被抢走。
   let terminal_focused = signal(false);
   let term_focus_ref = element_ref();
-  term_focus_ref.on_focus_in(move || terminal_focused.set(true));
+  let focus_in_state = state.clone();
+  let focus_in_tab = props.tab;
+  let focus_in_pane = props.pane;
+  term_focus_ref.on_focus_in(move || {
+    terminal_focused.set(true);
+    // nsh Terminal 的 on_press 只聚焦它自己的隐藏输入框，按压不会冒泡到
+    // 外层；键盘焦点进入本格时把 AppState 的 focused_pane 一起同步，焦点
+    // 描边、按键接管与 PTY 焦点上报才不会停在旧格。
+    let already = focus_in_state
+      .active_tab()
+      .is_some_and(|tab| tab.id == focus_in_tab && tab.focused_pane() == focus_in_pane);
+    if !already {
+      focus_in_state.focus_pane(focus_in_tab, focus_in_pane);
+    }
+  });
   term_focus_ref.on_focus_out(move || terminal_focused.set(false));
   let keys_active = signal(false);
   let window = current_window();
@@ -639,6 +653,8 @@ pub fn TerminalPane(props: TerminalPaneProps) -> impl IntoElement {
         .flex_1()
         .min_w(px(0.0))
         .min_h(px(0.0))
+        .test_id(&format!("terminal-grid:{pane}"))
+        // 网格内边距 6pt 是 ADR-064 的绘制/命中/PTY 同源口径，不并入间距档位。
         .p(px(6.0))
         .element_ref(&term_focus_ref)
         .child(image_layer_view(
@@ -676,6 +692,7 @@ pub fn TerminalPane(props: TerminalPaneProps) -> impl IntoElement {
           view().key(key).flex_1().min_h(px(0.0)).flex_col().child(
             terminal()
               .component_ref(&term)
+              .test_id(&format!("terminal-view:{pane}"))
               .flex_1()
               .scrollback(0u32)
               .font_family(move || font_family.get().map(SharedString::from))
@@ -824,8 +841,9 @@ pub fn TerminalPane(props: TerminalPaneProps) -> impl IntoElement {
         let focused = focused.clone();
         move || focused() && multi_pane
       },
-      || {
+      move || {
         view()
+          .test_id(&format!("pane-focus-ring:{pane}"))
           .absolute()
           .top_0()
           .bottom_0()
@@ -891,7 +909,7 @@ fn forward_panel(state: &Rc<AppState>, entry: &Rc<crate::state::SessionEntry>) -
         .child(
           text("端口转发")
             .flex_1()
-            .text_size(ui_text(12.0))
+            .text_size(text_body())
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(move || color(zhimaterm_ui::theme::tokens().fg)),
         )
@@ -908,7 +926,7 @@ fn forward_panel(state: &Rc<AppState>, entry: &Rc<crate::state::SessionEntry>) -
         return view()
           .child(
             text("还没有转发规则")
-              .text_size(ui_text(10.0))
+              .text_size(text_caption())
               .text_color(move || color(zhimaterm_ui::theme::tokens().fg_muted)),
           )
           .into_element();
@@ -945,7 +963,7 @@ fn forward_panel(state: &Rc<AppState>, entry: &Rc<crate::state::SessionEntry>) -
                     .flex_1()
                     .min_w(px(0.0))
                     .number_of_lines(2)
-                    .text_size(ui_text(10.0))
+                    .text_size(text_caption())
                     .text_color(move || color(zhimaterm_ui::theme::tokens().fg_secondary)),
                 )
                 .child(icon_svg(icons::CLOSE, "删除转发规则", move || {
@@ -968,7 +986,7 @@ fn forward_panel(state: &Rc<AppState>, entry: &Rc<crate::state::SessionEntry>) -
     }))
     .child(dynamic(move || match agent_error.get() {
       Some(reason) => text(format!("agent 转发失败：{reason}"))
-        .text_size(ui_text(10.0))
+        .text_size(text_caption())
         .text_color(move || color(zhimaterm_ui::theme::tokens().danger_text))
         .into_element(),
       None => view().into_element(),
@@ -1076,7 +1094,7 @@ fn session_notice(
       .child(
         text(format!("检测到未结束的 {tool} 会话，可恢复上次工作。"))
           .flex_1()
-          .text_size(ui_text(11.0))
+          .text_size(text_meta())
           .text_color(move || color(zhimaterm_ui::theme::tokens().warn_strong)),
       )
       .child(secondary_button("忽略", move || {
@@ -1121,7 +1139,7 @@ fn session_notice(
       text(message)
         .flex_1()
         .number_of_lines(2)
-        .text_size(ui_text(11.0))
+        .text_size(text_meta())
         .text_color(move || {
           if over {
             color(zhimaterm_ui::theme::tokens().danger_text)

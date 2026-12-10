@@ -159,6 +159,18 @@ pub const SHORTCUTS: &[Shortcut] = &[
     scope: Scope::Terminal,
   },
   Shortcut {
+    mac: "cmd-alt-left",
+    other: "ctrl-alt-left",
+    description: "聚焦上一个分屏",
+    scope: Scope::Terminal,
+  },
+  Shortcut {
+    mac: "cmd-alt-right",
+    other: "ctrl-alt-right",
+    description: "聚焦下一个分屏",
+    scope: Scope::Terminal,
+  },
+  Shortcut {
     mac: "cmd-d",
     other: "ctrl-shift-d",
     description: "左右分屏",

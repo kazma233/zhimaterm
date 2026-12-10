@@ -6,10 +6,10 @@ use std::rc::Rc;
 use zhimaterm_base::format::human_bytes;
 use zhimaterm_base::input::{Scope, shortcut_reference};
 use zhimaterm_recording::history::state_marker;
-use zhimaterm_ui::scale::ui_text;
+use zhimaterm_ui::scale::{text_caption, text_meta};
 use zhimaterm_ui::widgets::{
   color, danger_button, empty_state_panel, floating_card, key_badge, modal_card, modal_card_sized, primary_button,
-  scroll_area, secondary_button, text_input,
+  scroll_area, secondary_button, text_input, theme_option,
 };
 
 use super::{overlay, section};
@@ -62,7 +62,7 @@ fn shortcut_row(description: &'static str, keys: String) -> AnyElement {
     .gap_2()
     .child(
       text(description)
-        .text_size(ui_text(11.0))
+        .text_size(text_meta())
         .text_color(move || color(zhimaterm_ui::theme::tokens().fg_secondary)),
     )
     .child(key_badge(keys))
@@ -91,7 +91,7 @@ pub(super) fn process_detail_modal(state: Rc<AppState>, entry_id: usize) -> AnyE
     .children(if row.depth == 0 {
       Some(
         text("会话 shell 自身不能结束")
-          .text_size(ui_text(10.0))
+          .text_size(text_caption())
           .text_color(move || color(zhimaterm_ui::theme::tokens().fg_muted))
           .into_element(),
       )
@@ -112,7 +112,7 @@ pub(super) fn process_detail_modal(state: Rc<AppState>, entry_id: usize) -> AnyE
               .gap_1()
               .child(
                 text("确认结束该进程？")
-                  .text_size(ui_text(10.0))
+                  .text_size(text_caption())
                   .text_color(move || color(zhimaterm_ui::theme::tokens().danger_text)),
               )
               .child(danger_button("结束", {
@@ -197,12 +197,12 @@ fn detail_row(label: &'static str, value: String) -> AnyElement {
     .flex_col()
     .child(
       text(label)
-        .text_size(ui_text(10.0))
+        .text_size(text_caption())
         .text_color(move || color(zhimaterm_ui::theme::tokens().fg_muted)),
     )
     .child(
       text(value)
-        .text_size(ui_text(10.0))
+        .text_size(text_caption())
         .text_color(move || color(zhimaterm_ui::theme::tokens().fg_secondary)),
     )
     .into_element()
@@ -245,71 +245,17 @@ pub(super) fn theme_modal(state: Rc<AppState>) -> AnyElement {
                   let scheme = zhimaterm_base::theme::builtin(name)
                     .map(|theme| theme.scheme)
                     .unwrap_or_else(|| zhimaterm_base::theme::default_theme().scheme);
-                  view()
-                    .h(px(28.0))
-                    .px_2()
-                    .flex_row()
-                    .items_center()
-                    .gap_2()
-                    .rounded(px(4.0))
-                    .role(nsh_core::AccessibilityRole::Button)
-                    .label(name)
-                    .accessibility_state(move || nsh_core::AccessibilityState {
-                      selected: zhimaterm_ui::theme::name() == name,
-                      ..nsh_core::AccessibilityState::default()
-                    })
-                    .bg(move || {
-                      // 选中态并入全仓单选语言（bg_accent + readable_on，
-                      // 与列表行/分段一致），不再用弱底色加圆点。
-                      if zhimaterm_ui::theme::name() == name {
-                        color(zhimaterm_ui::theme::tokens().bg_accent)
-                      } else {
-                        AdaptiveColor::TRANSPARENT
-                      }
-                    })
-                    .hover(|s| {
-                      s.bg(move || {
-                        if zhimaterm_ui::theme::name() == name {
-                          color(zhimaterm_ui::theme::tokens().bg_accent)
-                        } else {
-                          color(zhimaterm_ui::theme::tokens().bg_hover)
-                        }
-                      })
-                    })
-                    .on_press(move || {
+                  theme_option(
+                    name,
+                    scheme,
+                    move || zhimaterm_ui::theme::name() == name,
+                    move || {
                       if let Err(error) = state.set_theme_name(name) {
                         state.settings_error.set(Some(format!("主题已切换，但{error}")));
                       }
-                    })
-                    .child(
-                      view()
-                        .w(px(24.0))
-                        .h(px(14.0))
-                        .flex_none()
-                        .flex_row()
-                        .overflow_hidden()
-                        .rounded(px(3.0))
-                        .border_1()
-                        .border_color(move || color(zhimaterm_ui::theme::tokens().border_control))
-                        .child(view().flex_1().h_full().bg(move || color(scheme.background)))
-                        .child(view().flex_1().h_full().bg(move || color(scheme.foreground)))
-                        .child(
-                          view()
-                            .flex_1()
-                            .h_full()
-                            .bg(move || color(scheme.ui_accent.unwrap_or(scheme.cursor))),
-                        ),
-                    )
-                    .child(text(name).flex_1().text_size(ui_text(11.0)).text_color(move || {
-                      if zhimaterm_ui::theme::name() == name {
-                        color(zhimaterm_base::theme::readable_on(
-                          zhimaterm_ui::theme::tokens().bg_accent,
-                        ))
-                      } else {
-                        color(zhimaterm_ui::theme::tokens().fg)
-                      }
-                    }))
-                    .into_element()
+                    },
+                  )
+                  .into_element()
                 })),
             ),
         ),
@@ -367,19 +313,19 @@ pub(super) fn history_modal(state: Rc<AppState>, id: usize) -> AnyElement {
           .flex_row()
           .items_center()
           .gap_2()
-          .child(text(mark).text_size(ui_text(10.0)).text_color(move || color(tint)))
+          .child(text(mark).text_size(text_caption()).text_color(move || color(tint)))
           .child(
             text(text_value)
               .flex_1()
               .min_w(px(0.0))
               .truncate()
-              .text_size(ui_text(10.0))
+              .text_size(text_caption())
               .text_color(move || color(tint)),
           )
           .child(
             text(time)
               .flex_none()
-              .text_size(ui_text(10.0))
+              .text_size(text_caption())
               .text_color(move || color(zhimaterm_ui::theme::tokens().fg_dim)),
           )
           .into_element()
@@ -477,12 +423,12 @@ pub(super) fn confirm_close(state: Rc<AppState>, tab: usize, pane: Option<crate:
             Some(_) => format!("关闭这个分屏格。{reason}"),
             None => format!("关闭标签及其中的全部格。{reason}"),
           })
-          .text_size(ui_text(11.0))
+          .text_size(text_meta())
           .text_color(move || color(zhimaterm_ui::theme::tokens().fg_secondary)),
         )
         .children(sources.into_iter().map(|source| {
           text(source)
-            .text_size(ui_text(10.0))
+            .text_size(text_caption())
             .text_color(move || color(zhimaterm_ui::theme::tokens().fg))
             .into_element()
         })),

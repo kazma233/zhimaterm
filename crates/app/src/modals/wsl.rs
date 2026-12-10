@@ -2,13 +2,16 @@
 //! 模块只在 Windows 编译（见 `modals/mod.rs`），WSL 域在其他平台不存在。
 
 use crate::state::{AppState, Modal, WslView};
-use nsh_base::{SelectEvent, SelectItem, select};
+use nsh_base::{SelectEvent, SelectItem, button, select, switch};
 use nsh_core::file_dialog::OpenDialog;
 use nsh_core::prelude::*;
 use std::rc::Rc;
 use zhimaterm_base::format::human_bytes;
 use zhimaterm_local::wsl::WslConfSettings;
-use zhimaterm_ui::scale::ui_text;
+use zhimaterm_ui::scale::{
+  CONTROL_SM, CONTROL_XS, ControlMotion, PRESS_SCALE, SPACE_0_5, SPACE_1, focus_ring, radius, radius_lg, radius_sm,
+  text_body, text_caption, text_meta,
+};
 use zhimaterm_ui::widgets::{
   SELECT_ITEM_CLASS, SELECT_LIST_CLASS, banner, color, h_divider, kv_row, modal_card_sized, secondary_button,
   select_popup_style, text_input, v_divider,
@@ -418,7 +421,7 @@ pub(super) fn WslManagerModal() -> impl IntoElement {
                 } else {
                   "本机还没有已安装的 Distribution——点下方「新增 WSL」从官方候选安装。"
                 })
-                .text_size(ui_text(11.0))
+                .text_size(text_meta())
                 .text_color(move || color(zhimaterm_ui::theme::tokens().fg_muted)),
               )
               .into_element();
@@ -461,7 +464,7 @@ pub(super) fn WslManagerModal() -> impl IntoElement {
               if let Some(base_path) = &distro.base_path {
                 parts.push(base_path.clone());
               }
-              let mut actions = view().flex_none().flex_row().items_center().gap(px(4.0));
+              let mut actions = view().flex_none().flex_row().items_center().gap_1();
               if !distro.is_default {
                 actions = actions.child(wsl_row_button("默认", false, !busy_now, move || {
                   let label = format!("设置 {default_name} 为默认");
@@ -487,7 +490,7 @@ pub(super) fn WslManagerModal() -> impl IntoElement {
               view()
                 .flex_col()
                 .p_2()
-                .rounded(px(5.0))
+                .rounded(radius())
                 .border_1()
                 .border_color(move || color(zhimaterm_ui::theme::tokens().border_subtle))
                 .bg(move || color(zhimaterm_ui::theme::tokens().bg_row))
@@ -498,46 +501,46 @@ pub(super) fn WslManagerModal() -> impl IntoElement {
                     .gap_2()
                     .child(
                       // 行主体点击开会话并收掉管理弹窗；行尾按钮在主体之外
-                      view()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .flex_col()
-                        .gap(px(2.0))
-                        .role(nsh_core::AccessibilityRole::Button)
-                        .label({
-                          let label_name = connect_name.clone();
-                          move || format!("打开 {label_name}")
-                        })
-                        .on_press(move || {
-                          connect_state.open_wsl(connect_name.clone());
-                          connect_state.modal.set(Modal::None);
-                        })
-                        .child(
-                          view()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(6.0))
-                            .child(
-                              text(name)
-                                .flex_1()
-                                .min_w(px(0.0))
-                                .truncate()
-                                .text_size(ui_text(12.0))
-                                .text_color(move || color(zhimaterm_ui::theme::tokens().fg)),
-                            )
-                            .children(distro.is_default.then(wsl_default_tag))
-                            .child(wsl_status_chip(running)),
-                        )
-                        .children((!parts.is_empty()).then(|| {
-                          // 副行可能拼进很长的安装路径，截断保行高稳定。
-                          text(parts.join(" · "))
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .truncate()
-                            .text_size(ui_text(10.0))
-                            .text_color(move || color(zhimaterm_ui::theme::tokens().fg_muted))
-                            .into_element()
-                        })),
+                      {
+                        let open_label = format!("打开 {connect_name}");
+                        button()
+                          .flex_1()
+                          .min_w(px(0.0))
+                          .flex_col()
+                          .gap(px(2.0))
+                          .focus_visible(focus_ring)
+                          .accessibility_label(SharedString::from(open_label))
+                          .on_press(move || {
+                            connect_state.open_wsl(connect_name.clone());
+                            connect_state.modal.set(Modal::None);
+                          })
+                          .child(
+                            view()
+                              .flex_row()
+                              .items_center()
+                              .gap_2()
+                              .child(
+                                text(name)
+                                  .flex_1()
+                                  .min_w(px(0.0))
+                                  .truncate()
+                                  .text_size(text_body())
+                                  .text_color(move || color(zhimaterm_ui::theme::tokens().fg)),
+                              )
+                              .children(distro.is_default.then(wsl_default_tag))
+                              .child(wsl_status_chip(running)),
+                          )
+                          .children((!parts.is_empty()).then(|| {
+                            // 副行可能拼进很长的安装路径，截断保行高稳定。
+                            text(parts.join(" · "))
+                              .flex_1()
+                              .min_w(px(0.0))
+                              .truncate()
+                              .text_size(text_caption())
+                              .text_color(move || color(zhimaterm_ui::theme::tokens().fg_muted))
+                              .into_element()
+                          }))
+                      },
                     )
                     .child(actions),
                 )
@@ -738,6 +741,7 @@ pub(super) fn WslManagerModal() -> impl IntoElement {
               .popup_style(select_popup_style)
               .list_class(SELECT_LIST_CLASS)
               .item_class(SELECT_ITEM_CLASS)
+              .cover(false)
               .items(items)
               .value(move || {
                 install_selected
@@ -811,7 +815,7 @@ pub(super) fn WslManagerModal() -> impl IntoElement {
             .child(check_row(label, value))
             .child(
               text(explanation)
-                .text_size(ui_text(10.0))
+                .text_size(text_meta())
                 .text_color(move || color(zhimaterm_ui::theme::tokens().fg_muted)),
             )
             .into_element()
@@ -860,7 +864,7 @@ pub(super) fn WslManagerModal() -> impl IntoElement {
             } else {
               "wsl --install -d；确认后开始下载安装，进度与结果在管理页头部状态行。自定义用户名在装完后创建并设为默认（会短暂启动一次该 Distribution），勾选「装完不自动启动」时随后终止。"
             })
-            .text_size(ui_text(10.0))
+            .text_size(text_meta())
             .text_color(move || color(zhimaterm_ui::theme::tokens().fg_muted)),
           )
           .children(install_notice.get().map(|notice| banner(notice, true).into_element()))
@@ -928,7 +932,7 @@ pub(super) fn WslManagerModal() -> impl IntoElement {
           .flex_none()
           .child(
             text("以下为 /etc/wsl.conf 的 Distribution 级配置；修改保存后需终止并重新打开 Distribution 才生效。来源：learn.microsoft.com/windows/wsl/wsl-config")
-              .text_size(ui_text(10.0))
+              .text_size(text_meta())
               .text_color(move || color(zhimaterm_ui::theme::tokens().fg_muted)),
           )
           .into_element();
@@ -938,12 +942,12 @@ pub(super) fn WslManagerModal() -> impl IntoElement {
             .gap_1()
             .child(
               text(format!("{distro} 当前未运行。"))
-                .text_size(ui_text(11.0))
+                .text_size(text_meta())
                 .text_color(move || color(zhimaterm_ui::theme::tokens().fg)),
             )
             .child(
               text("读取 /etc/wsl.conf 需要启动 Distribution（通常需要数秒）。点下方「启动并读取」确认后开始；只想改配置、不想现在启动的话，先关闭这个窗口。")
-                .text_size(ui_text(10.0))
+                .text_size(text_meta())
                 .text_color(move || color(zhimaterm_ui::theme::tokens().fg_muted)),
             )
             .into_element(),
@@ -952,7 +956,7 @@ pub(super) fn WslManagerModal() -> impl IntoElement {
             wsl_conf_ready_body(&draft, busy_now, &execute, settings_notice, pending_confirm)
           }
           _ => text("正在读取 /etc/wsl.conf")
-            .text_size(ui_text(11.0))
+            .text_size(text_meta())
             .text_color(move || color(zhimaterm_ui::theme::tokens().fg_muted))
             .into_element(),
         };
@@ -1512,7 +1516,7 @@ fn wsl_conf_ready_body(
         .gap_2()
         .child(
           text("稀疏 VHD（自动回收磁盘空间）：")
-            .text_size(ui_text(10.0))
+            .text_size(text_caption())
             .text_color(move || color(zhimaterm_ui::theme::tokens().fg_muted)),
         )
         .child(wsl_row_button("设为稀疏", false, !busy_now, sparse_on))
@@ -1584,15 +1588,15 @@ fn wsl_conf_ready_body(
 fn wsl_default_badge() -> AnyElement {
   view()
     .flex_none()
-    .px(px(5.0))
-    .py(px(1.0))
-    .rounded(px(4.0))
+    .px(px(SPACE_1))
+    .py(px(SPACE_0_5))
+    .rounded(radius_sm())
     .border_1()
     .border_color(move || color(zhimaterm_ui::theme::tokens().border_subtle))
     .bg(move || color(zhimaterm_ui::theme::tokens().bg_row))
     .child(
       text("默认")
-        .text_size(ui_text(10.0))
+        .text_size(text_caption())
         .text_color(move || color(zhimaterm_ui::theme::tokens().fg_muted)),
     )
     .into_element()
@@ -1603,11 +1607,11 @@ fn wsl_default_badge() -> AnyElement {
 fn wsl_default_tag() -> AnyElement {
   view()
     .flex_none()
-    .px(px(5.0))
-    .py(px(1.0))
-    .rounded(px(3.0))
+    .px(px(SPACE_1))
+    .py(px(SPACE_0_5))
+    .rounded(radius_sm())
     .bg(move || color(zhimaterm_ui::theme::tokens().bg_success))
-    .child(text("默认").text_size(ui_text(10.0)).text_color(move || {
+    .child(text("默认").text_size(text_caption()).text_color(move || {
       color(zhimaterm_base::theme::readable_on(
         zhimaterm_ui::theme::tokens().bg_success,
       ))
@@ -1620,9 +1624,9 @@ fn wsl_default_tag() -> AnyElement {
 fn wsl_status_chip(running: bool) -> AnyElement {
   view()
     .flex_none()
-    .px(px(5.0))
-    .py(px(1.0))
-    .rounded(px(3.0))
+    .px(px(SPACE_1))
+    .py(px(SPACE_0_5))
+    .rounded(radius_sm())
     .bg(move || {
       color(if running {
         zhimaterm_ui::theme::tokens().bg_success
@@ -1632,7 +1636,7 @@ fn wsl_status_chip(running: bool) -> AnyElement {
     })
     .child(
       text(if running { "运行中" } else { "已停止" })
-        .text_size(ui_text(10.0))
+        .text_size(text_caption())
         .text_color(move || {
           color(if running {
             zhimaterm_base::theme::readable_on(zhimaterm_ui::theme::tokens().bg_success)
@@ -1647,41 +1651,42 @@ fn wsl_status_chip(running: bool) -> AnyElement {
 /// 自绘开关：胶囊+圆点，激活时 accent 底圆点居右；样式只由当前值决定
 /// （未显式设置时展示默认值同样实色，「默认」由徽标标注）。
 #[cfg(windows)]
-fn wsl_toggle(active: bool, on_press: impl Fn() + 'static) -> AnyElement {
-  let pill = view()
-    .w(px(30.0))
-    .h(px(16.0))
-    .flex_none()
-    .flex_row()
-    .items_center()
-    .px(px(2.0))
-    .rounded(px(8.0))
-    .border_1()
-    .border_color(move || {
-      color(if active {
-        zhimaterm_ui::theme::tokens().bg_accent
-      } else {
-        zhimaterm_ui::theme::tokens().border_control
-      })
+fn wsl_toggle(active: bool, label: &'static str, on_press: impl Fn() + 'static) -> AnyElement {
+  switch()
+    .checked(active)
+    .accessibility_label(label)
+    .focus_visible(focus_ring)
+    .control_motion()
+    .on_change(move |_: &bool| on_press())
+    .track_style(move |s| {
+      s.w(px(30.0))
+        .h(px(16.0))
+        .flex_none()
+        .items_center()
+        .px(px(2.0))
+        .rounded_full()
+        .border_1()
+        .border_color(color(if active {
+          zhimaterm_ui::theme::tokens().bg_accent
+        } else {
+          zhimaterm_ui::theme::tokens().border_control
+        }))
+        .bg(color(if active {
+          zhimaterm_ui::theme::tokens().bg_accent
+        } else {
+          zhimaterm_ui::theme::tokens().bg_row
+        }))
     })
-    .bg(move || {
-      color(if active {
-        zhimaterm_ui::theme::tokens().bg_accent
-      } else {
-        zhimaterm_ui::theme::tokens().bg_row
-      })
+    .thumb_style(move |s| {
+      s.size(px(10.0))
+        .rounded_full()
+        .bg(color(if active {
+          zhimaterm_base::theme::readable_on(zhimaterm_ui::theme::tokens().bg_accent)
+        } else {
+          zhimaterm_ui::theme::tokens().fg_muted
+        }))
+        .when(active, |s| s.translate_x(px(16.0)))
     })
-    .role(nsh_core::AccessibilityRole::Button)
-    .on_press(on_press);
-  let pill = if active { pill.justify_end() } else { pill };
-  pill
-    .child(view().size(px(10.0)).rounded_full().bg(move || {
-      color(if active {
-        zhimaterm_base::theme::readable_on(zhimaterm_ui::theme::tokens().bg_accent)
-      } else {
-        zhimaterm_ui::theme::tokens().fg_muted
-      })
-    }))
     .into_element()
 }
 
@@ -1704,17 +1709,17 @@ fn wsl_bool_item(
         .flex_row()
         .items_center()
         .gap_2()
-        .child(wsl_toggle(value, on_toggle))
+        .child(wsl_toggle(value, label, on_toggle))
         .child(
           text(label)
-            .text_size(ui_text(11.0))
+            .text_size(text_meta())
             .text_color(move || color(zhimaterm_ui::theme::tokens().fg)),
         )
         .children((!is_set).then(wsl_default_badge)),
     )
     .child(
       text(desc)
-        .text_size(ui_text(10.0))
+        .text_size(text_meta())
         .text_color(move || color(zhimaterm_ui::theme::tokens().fg_muted)),
     )
     .child(
@@ -1723,7 +1728,7 @@ fn wsl_bool_item(
       } else {
         "未设置 — 默认值临时生效，点击覆盖"
       })
-      .text_size(ui_text(10.0))
+      .text_size(text_caption())
       .text_color(move || color(zhimaterm_ui::theme::tokens().fg_faint)),
     )
     .into_element()
@@ -1748,7 +1753,7 @@ fn wsl_text_item(
         .gap_2()
         .child(
           text(label)
-            .text_size(ui_text(11.0))
+            .text_size(text_meta())
             .text_color(move || color(zhimaterm_ui::theme::tokens().fg_secondary)),
         )
         .children((!is_set).then(wsl_default_badge)),
@@ -1760,12 +1765,12 @@ fn wsl_text_item(
     )
     .child(
       text(desc)
-        .text_size(ui_text(10.0))
+        .text_size(text_meta())
         .text_color(move || color(zhimaterm_ui::theme::tokens().fg_muted)),
     )
     .children(is_set.then(|| {
       text("已设置（保存后写入 wsl.conf）")
-        .text_size(ui_text(10.0))
+        .text_size(text_caption())
         .text_color(move || color(zhimaterm_ui::theme::tokens().fg_faint))
         .into_element()
     }))
@@ -1788,13 +1793,13 @@ fn wsl_action_button(
   enabled: bool,
   on_press: impl Fn() + 'static,
 ) -> AnyElement {
-  view()
-    .h(px(26.0))
-    .px(px(10.0))
+  button()
+    .h(px(CONTROL_SM))
+    .px_2()
     .flex_none()
     .items_center()
     .justify_center()
-    .rounded(px(5.0))
+    .rounded(radius())
     .border_1()
     .border_color(move || {
       color(if !enabled {
@@ -1819,18 +1824,13 @@ fn wsl_action_button(
       })
     })
     .hover(move |s| if enabled { s.opacity(0.85) } else { s })
-    .accessibility_state(move || nsh_core::AccessibilityState {
-      disabled: !enabled,
-      ..nsh_core::AccessibilityState::default()
-    })
-    .role(nsh_core::AccessibilityRole::Button)
-    .label(label)
-    .on_press(move || {
-      if enabled {
-        on_press();
-      }
-    })
-    .child(text(label).text_size(ui_text(12.0)).text_color(move || {
+    .active(|s| s.scale(PRESS_SCALE))
+    .focus_visible(focus_ring)
+    .control_motion()
+    .disabled(!enabled)
+    .accessibility_label(label)
+    .on_press(on_press)
+    .child(text(label).text_size(text_body()).text_color(move || {
       color(if !enabled {
         zhimaterm_ui::theme::tokens().fg_muted
       } else {
@@ -1848,13 +1848,13 @@ fn wsl_action_button(
 /// 行操作小按钮：危险项（删除）红字；禁用（忙碌中）只降视觉不触发。
 #[cfg(windows)]
 fn wsl_row_button(label: &'static str, danger: bool, enabled: bool, on_press: impl Fn() + 'static) -> AnyElement {
-  view()
-    .h(px(22.0))
-    .px(px(8.0))
+  button()
+    .h(px(CONTROL_XS))
+    .px_2()
     .flex_none()
     .items_center()
     .justify_center()
-    .rounded(px(4.0))
+    .rounded(radius_sm())
     .border_1()
     .border_color(move || {
       color(if !enabled || danger {
@@ -1865,18 +1865,13 @@ fn wsl_row_button(label: &'static str, danger: bool, enabled: bool, on_press: im
       })
     })
     .hover(move |s| if enabled { s.opacity(0.85) } else { s })
-    .accessibility_state(move || nsh_core::AccessibilityState {
-      disabled: !enabled,
-      ..nsh_core::AccessibilityState::default()
-    })
-    .role(nsh_core::AccessibilityRole::Button)
-    .label(label)
-    .on_press(move || {
-      if enabled {
-        on_press();
-      }
-    })
-    .child(text(label).text_size(ui_text(10.0)).text_color(move || {
+    .active(|s| s.scale(PRESS_SCALE))
+    .focus_visible(focus_ring)
+    .control_motion()
+    .disabled(!enabled)
+    .accessibility_label(label)
+    .on_press(on_press)
+    .child(text(label).text_size(text_caption()).text_color(move || {
       color(match (enabled, danger) {
         (false, _) => zhimaterm_ui::theme::tokens().fg_muted,
         (true, false) => zhimaterm_ui::theme::tokens().fg_secondary,
@@ -1936,7 +1931,7 @@ fn wsl_footer_status(status: Option<(String, WslStatusTone)>) -> AnyElement {
   view()
     .flex_1()
     .min_w(px(0.0))
-    .child(text(value).text_size(ui_text(11.0)).text_color(move || {
+    .child(text(value).text_size(text_meta()).text_color(move || {
       color(match tone {
         WslStatusTone::Busy => zhimaterm_ui::theme::tokens().fg_secondary,
         WslStatusTone::Notice => zhimaterm_ui::theme::tokens().warn,

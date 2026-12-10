@@ -3,6 +3,7 @@
 use crate::state::{AppState, Modal};
 use nsh_core::prelude::*;
 use std::rc::Rc;
+use zhimaterm_ui::scale::radius;
 use zhimaterm_ui::widgets::{color, error_text, modal_card, primary_button, secondary_button, segment, text_input};
 
 use super::{half, overlay, stacked};
@@ -79,7 +80,7 @@ pub(super) fn ForwardFormModal(props: ForwardFormModalProps) -> impl IntoElement
             .flex_row()
             .gap_1()
             .p(px(2.0))
-            .rounded(px(5.0))
+            .rounded(radius())
             .bg(move || color(zhimaterm_ui::theme::tokens().bg_row))
             .children(
               ForwardKind::ALL
