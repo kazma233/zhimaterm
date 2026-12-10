@@ -14,6 +14,7 @@ zhimaterm-local = { path = "../local" }
 zhimaterm-recording = { path = "../recording" }
 zhimaterm-session = { path = "../session" }
 zhimaterm-connections = { path = "../connections" }
+zhimaterm-ui = { path = "../ui" }
 anyhow = "1"
 chrono = "0.4"
 # kitty 图像纹理构造（ADR-065）：Frame/RgbaImage 与 gpui 内部解码共用同一
@@ -25,6 +26,8 @@ log = "0.4"
 regex = "1"
 serde = { version = "=1.0.229", features = ["derive"] }
 smallvec = "1.6"
+# 探针面板的复制提示定时器（views::probe_panel）
+smol = "2"
 serde_json = "=1.0.151"
 unicode-segmentation = "1"
 unicode-width = "0.2"

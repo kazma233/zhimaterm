@@ -164,7 +164,7 @@ impl Settings {
   pub fn font_size_or_default(&self) -> f32 {
     self
       .font_size
-      .unwrap_or(zhimaterm_base::font::DEFAULT_FONT_SIZE)
+      .unwrap_or(zhimaterm_ui::font::DEFAULT_FONT_SIZE)
       .clamp(MIN_FONT_SIZE, MAX_FONT_SIZE)
   }
 
@@ -199,7 +199,7 @@ impl Settings {
   pub fn ui_font_size_or_default(&self) -> f32 {
     self
       .ui_font_size
-      .unwrap_or(zhimaterm_base::ui::DEFAULT_UI_FONT_SIZE)
+      .unwrap_or(zhimaterm_ui::DEFAULT_UI_FONT_SIZE)
       .clamp(MIN_UI_FONT_SIZE, MAX_UI_FONT_SIZE)
   }
 
@@ -751,11 +751,8 @@ mod tests {
   fn a_missing_file_means_defaults_and_partial_files_keep_defaults() {
     let missing = Settings::load_at(temp_path("missing")).expect("文件不存在就是默认值");
     assert_eq!(missing, Settings::default());
-    assert_eq!(missing.font_size_or_default(), zhimaterm_base::font::DEFAULT_FONT_SIZE);
-    assert_eq!(
-      missing.ui_font_size_or_default(),
-      zhimaterm_base::ui::DEFAULT_UI_FONT_SIZE
-    );
+    assert_eq!(missing.font_size_or_default(), zhimaterm_ui::font::DEFAULT_FONT_SIZE);
+    assert_eq!(missing.ui_font_size_or_default(), zhimaterm_ui::DEFAULT_UI_FONT_SIZE);
 
     // 只写了字号的文件（手改或旧版本）：其余字段回落到默认，不因缺字段而报错
     let path = temp_path("partial");

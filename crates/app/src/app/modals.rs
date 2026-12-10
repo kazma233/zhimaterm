@@ -12,10 +12,6 @@ use crate::settings::{self, SettingsValues, merge_font_features};
 use crate::views::shell;
 use crate::views::terminal_view::TerminalView;
 use crate::views::theme_picker;
-use zhimaterm_base::font::{self, CellMetrics, FontConfig};
-use zhimaterm_base::ui::WindowAction;
-use zhimaterm_base::ui::dialog::{self, Dialog, DialogAnswer};
-use zhimaterm_base::ui::overlay::overlay_host;
 use zhimaterm_connections::connect::{self, ConnectForm, ConnectModal, ConnectView};
 use zhimaterm_connections::connections;
 use zhimaterm_connections::connections::{SavedSources, StoreWriteError};
@@ -23,6 +19,10 @@ use zhimaterm_session::SessionTarget;
 use zhimaterm_session::agent_hook::{AgentHookStore, AgentHookTool};
 use zhimaterm_session::agent_hook_install::{self, InstallOutcome};
 use zhimaterm_terminal::DEFAULT_SCROLLING_HISTORY;
+use zhimaterm_ui::WindowAction;
+use zhimaterm_ui::dialog::{self, Dialog, DialogAnswer};
+use zhimaterm_ui::font::{self, CellMetrics, FontConfig};
+use zhimaterm_ui::overlay::overlay_host;
 
 use super::{ZhimaTermApp, update_app};
 
@@ -328,7 +328,7 @@ impl ZhimaTermApp {
       form.update(cx, |form, cx| form.refresh_agent_hook_status(cx));
     }
     if outcomes.is_empty() {
-      zhimaterm_base::ui::toast::info(cx, "未检测到已安装的 Agent；可用各行的“安装”".to_owned());
+      zhimaterm_ui::toast::info(cx, "未检测到已安装的 Agent；可用各行的“安装”".to_owned());
       return;
     }
     self.report_install_outcomes(&outcomes, "安装", None, cx);
@@ -382,7 +382,7 @@ impl ZhimaTermApp {
     let succeeded = outcomes.len().saturating_sub(failed);
     if failed == 0 {
       if let Some(note) = note {
-        zhimaterm_base::ui::toast::error(cx, format!("已{verb} {succeeded} 个 Agent hooks，但{note}"));
+        zhimaterm_ui::toast::error(cx, format!("已{verb} {succeeded} 个 Agent hooks，但{note}"));
         return;
       }
       let suffix = if verb == "安装" && outcomes.iter().any(|outcome| outcome.tool() == AgentHookTool::Codex) {
@@ -390,7 +390,7 @@ impl ZhimaTermApp {
       } else {
         ""
       };
-      zhimaterm_base::ui::toast::info(cx, format!("已{verb} {succeeded} 个 Agent hooks{suffix}"));
+      zhimaterm_ui::toast::info(cx, format!("已{verb} {succeeded} 个 Agent hooks{suffix}"));
     } else if succeeded == 0 {
       let detail = outcomes
         .iter()
@@ -398,10 +398,10 @@ impl ZhimaTermApp {
         .map(InstallOutcome::message)
         .unwrap_or_default();
       let note = note.map(|note| format!("；{note}")).unwrap_or_default();
-      zhimaterm_base::ui::toast::error(cx, format!("{verb}失败：{detail}{note}"));
+      zhimaterm_ui::toast::error(cx, format!("{verb}失败：{detail}{note}"));
     } else {
       let note = note.map(|note| format!("；{note}")).unwrap_or_default();
-      zhimaterm_base::ui::toast::error(cx, format!("{succeeded} 个已{verb}，{failed} 个失败，详见设置页{note}"));
+      zhimaterm_ui::toast::error(cx, format!("{succeeded} 个已{verb}，{failed} 个失败，详见设置页{note}"));
     }
   }
 
@@ -610,11 +610,11 @@ impl ZhimaTermApp {
 
   /// 把主题应用到全局状态与所有活动会话。点击下拉项切换走这一条路。
   fn apply_theme(&mut self, name: &str, cx: &mut Context<Self>) {
-    let Some(theme) = zhimaterm_base::theme::builtin(name) else {
+    let Some(theme) = zhimaterm_ui::theme::builtin(name) else {
       return;
     };
     let theme = Arc::new(theme.clone());
-    zhimaterm_base::theme::set_theme(theme.clone(), cx);
+    zhimaterm_ui::theme::set_theme(theme.clone(), cx);
     let scheme = Arc::new(theme.scheme);
     for view in self.views() {
       view.update(cx, |view, _| view.apply_theme(scheme.clone()));
@@ -1028,8 +1028,8 @@ fn connect_modal_actions(cx: &Context<ZhimaTermApp>) -> connect::ModalActions {
 pub(super) fn theme_picker_actions(cx: &Context<ZhimaTermApp>) -> theme_picker::PickerActions {
   let app = cx.entity();
   // 字母序不变；当前主题只作为打开时的键盘高亮与居中目标。
-  let current = zhimaterm_base::theme::current(cx).name;
-  let current_index = zhimaterm_base::theme::builtin_names_sorted()
+  let current = zhimaterm_ui::theme::current(cx).name;
+  let current_index = zhimaterm_ui::theme::builtin_names_sorted()
     .iter()
     .position(|name| *name == current);
   theme_picker::PickerActions {

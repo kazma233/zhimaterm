@@ -8,7 +8,7 @@
 use gpui::prelude::*;
 use gpui::{Svg, div};
 
-use crate::ui::ui_rems;
+use crate::ui_rems;
 
 const CLOSE: &str = r#"<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" xmlns="http://www.w3.org/2000/svg"><path d="M4 4l8 8M12 4l-8 8"/></svg>"#;
 const CHECK: &str = r#"<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" xmlns="http://www.w3.org/2000/svg"><path d="M3.5 8.5l3 3 6-7"/></svg>"#;

@@ -73,11 +73,11 @@ impl ZhimaTermApp {
     // 模态自动退出，不让用户再按一次 Esc
     let on_pick: crate::views::wsl_page::PickAction = Rc::new(|name, window, cx| {
       super::update_app(window, cx, |app, window, cx| {
-        zhimaterm_base::ui::overlay::overlay_close_top(window, cx);
+        zhimaterm_ui::overlay::overlay_close_top(window, cx);
         app.open_wsl_distro(name, window, cx);
       });
     });
-    let font = zhimaterm_base::font::terminal_font(&self.font.family);
+    let font = zhimaterm_ui::font::terminal_font(&self.font.family);
     let page = cx.new(|cx| crate::views::wsl_page::WslManagerPage::new(font, on_pick, cx));
     // 页面构造时自起首屏加载（注册表 + 磁盘占用），先渲染空态不卡入口。
     // 外壳方法已在自身 update 里，入栈必须走 self.overlay_open（无钩子通道）：
@@ -546,7 +546,7 @@ impl ZhimaTermApp {
   pub(crate) fn confirm_close_target(&mut self, target: CloseTarget, window: &mut Window, cx: &mut Context<Self>) {
     // 出栈不归还焦点：关闭路径自己落焦点（丢掉打开前的持有者是对的——
     // 那个会话马上就要没了）
-    zhimaterm_base::ui::overlay::overlay_host(cx).update(cx, |host, cx| {
+    zhimaterm_ui::overlay::overlay_host(cx).update(cx, |host, cx| {
       if host.drop_top() {
         cx.notify();
       }

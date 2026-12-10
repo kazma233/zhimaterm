@@ -30,8 +30,8 @@ use std::rc::Rc;
 use gpui::{App, AppContext as _, Context, Entity, FocusHandle, Font};
 
 use crate::connections::{SavedConnection, SavedForward, SavedJump};
-use zhimaterm_base::ui::input::TextInput;
 use zhimaterm_session::SshTarget;
+use zhimaterm_ui::input::TextInput;
 
 use crate::forward_draft::{ForwardKind, ForwardRuleDraft, parse_port};
 

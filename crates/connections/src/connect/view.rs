@@ -6,12 +6,12 @@ use gpui::prelude::*;
 use gpui::{AnyElement, App, Entity, FocusHandle, Keystroke, Window, div, px, relative};
 
 use crate::connections::SavedConnection;
-use zhimaterm_base::ui::WindowAction;
-use zhimaterm_base::ui::card;
-use zhimaterm_base::ui::input;
-use zhimaterm_base::ui::overlay::{KeyHandling, ModalView, Species};
-use zhimaterm_base::ui::panel;
-use zhimaterm_base::ui::ui_rems;
+use zhimaterm_ui::WindowAction;
+use zhimaterm_ui::card;
+use zhimaterm_ui::input;
+use zhimaterm_ui::overlay::{KeyHandling, ModalView, Species};
+use zhimaterm_ui::panel;
+use zhimaterm_ui::ui_rems;
 
 use super::forward::{ForwardEdit, forward_rule_row};
 use super::{ConnectForm, ConnectToggle};
@@ -71,7 +71,7 @@ pub struct ConnectModal {
 impl ConnectModal {
   /// 列表视图主体：已保存连接一行一条。已保存列表与读盘错误经外壳读取
   /// （归属源在外壳，模态不复制状态，见 ADR-044）。
-  fn list_body(&self, tokens: &zhimaterm_base::theme::UiTokens, cx: &App) -> gpui::Div {
+  fn list_body(&self, tokens: &zhimaterm_ui::theme::UiTokens, cx: &App) -> gpui::Div {
     let actions = &self.actions;
     let sources = self.saved.read(cx);
     let (items, saved_error) = (sources.items(), sources.error());
@@ -121,7 +121,7 @@ impl ConnectModal {
 
   /// 编辑视图主体：一条连接的全部字段，单栏纵向滚动；四个分区常显，用大标题
   /// 与横线分隔。
-  fn edit_body(&self, tokens: &zhimaterm_base::theme::UiTokens, cx: &App) -> gpui::Div {
+  fn edit_body(&self, tokens: &zhimaterm_ui::theme::UiTokens, cx: &App) -> gpui::Div {
     let form = self.form.read(cx);
     let actions = &self.actions;
     // 逐控件交互直调表单实体（ADR-026，与设置表单同一纪律）：外壳只收
@@ -370,7 +370,7 @@ impl ConnectModal {
   }
 
   /// 列表视图底栏：「新建连接」靠左，「关闭」靠右（弹窗底部动作区的统一规范）。
-  fn list_bar(&self, tokens: &zhimaterm_base::theme::UiTokens) -> gpui::Div {
+  fn list_bar(&self, tokens: &zhimaterm_ui::theme::UiTokens) -> gpui::Div {
     let actions = &self.actions;
     let new_entry = panel::secondary_button(tokens, "connect-new-entry", "新建连接", None, {
       let new_entry = actions.new_entry.clone();
@@ -385,7 +385,7 @@ impl ConnectModal {
 
   /// 编辑视图底栏：「保存」是主按钮（回车），「保存并连接」次之，「返回」靠右
   /// （Esc）。表单错误行占中间，有无都不改变任何按钮的位置。
-  fn edit_bar(&self, tokens: &zhimaterm_base::theme::UiTokens, cx: &App) -> gpui::Div {
+  fn edit_bar(&self, tokens: &zhimaterm_ui::theme::UiTokens, cx: &App) -> gpui::Div {
     let form = self.form.read(cx);
     let actions = &self.actions;
     let save = panel::primary_button(tokens, "connect-save", "保存", Some("⏎"), {
@@ -436,7 +436,7 @@ impl ModalView for ConnectModal {
   }
 
   fn content(&self, _window: &Window, cx: &App) -> AnyElement {
-    let tokens = zhimaterm_base::theme::tokens(cx);
+    let tokens = zhimaterm_ui::theme::tokens(cx);
     match self.view {
       ConnectView::List => self.list_body(&tokens, cx).into_any_element(),
       ConnectView::Edit => self.edit_body(&tokens, cx).into_any_element(),
@@ -444,7 +444,7 @@ impl ModalView for ConnectModal {
   }
 
   fn actions(&self, cx: &App) -> AnyElement {
-    let tokens = zhimaterm_base::theme::tokens(cx);
+    let tokens = zhimaterm_ui::theme::tokens(cx);
     match self.view {
       ConnectView::List => self.list_bar(&tokens).into_any_element(),
       ConnectView::Edit => self.edit_bar(&tokens, cx).into_any_element(),
@@ -456,7 +456,7 @@ impl ModalView for ConnectModal {
   /// 八成窗高封顶后内部滚动；编辑视图定高八成——切转发类型、增删规则时弹窗
   /// 尺寸不跳。内容区不套内边距、纵向伸展（视图自带 padding）。
   fn card(&self, window: &Window, cx: &App) -> gpui::Div {
-    let tokens = zhimaterm_base::theme::tokens(cx);
+    let tokens = zhimaterm_ui::theme::tokens(cx);
     let title = self.title().unwrap_or_default();
     let card = card::Card::new(&tokens)
       .header(card::title(&tokens, &title))
@@ -477,9 +477,9 @@ impl ModalView for ConnectModal {
   /// 之下的第二层，退一层才合直觉。列表视图走默认裁决（Esc 关弹窗）。
   fn key_action(&self, key: &Keystroke, _cx: &App) -> KeyHandling {
     match self.view {
-      ConnectView::List => zhimaterm_base::ui::overlay::default_key_action(key),
+      ConnectView::List => zhimaterm_ui::overlay::default_key_action(key),
       ConnectView::Edit => {
-        if zhimaterm_base::ui::overlay::bare_key(key) {
+        if zhimaterm_ui::overlay::bare_key(key) {
           if key.key.eq_ignore_ascii_case("enter") {
             let save = self.actions.save.clone();
             return KeyHandling::Action(Rc::new(move |window, cx| save(window, cx)));
@@ -512,7 +512,7 @@ impl ModalView for ConnectModal {
 }
 /// 比段标题更暗一档的说明文字（段标题本身走共享的
 /// [`panel::section_header`]）。
-fn muted(tokens: &zhimaterm_base::theme::UiTokens, text: &str) -> gpui::Div {
+fn muted(tokens: &zhimaterm_ui::theme::UiTokens, text: &str) -> gpui::Div {
   div()
     .text_size(ui_rems(10.))
     .text_color(gpui::rgb(tokens.fg_faint))
@@ -521,7 +521,7 @@ fn muted(tokens: &zhimaterm_base::theme::UiTokens, text: &str) -> gpui::Div {
 
 /// 分区标题：大号题名 + 右侧说明，下面一条横线把标题与字段隔开。段与段之间
 /// 只靠横线与留白区分——所有字段常显，不做收起展开。
-fn section_heading(tokens: &zhimaterm_base::theme::UiTokens, title: &str, note: Option<&str>) -> gpui::Div {
+fn section_heading(tokens: &zhimaterm_ui::theme::UiTokens, title: &str, note: Option<&str>) -> gpui::Div {
   div()
     .flex()
     .flex_col()
@@ -539,7 +539,7 @@ fn section_heading(tokens: &zhimaterm_base::theme::UiTokens, title: &str, note: 
         )
         .children(note.map(|note| muted(tokens, note))),
     )
-    .child(zhimaterm_base::ui::horizontal_divider(tokens))
+    .child(zhimaterm_ui::horizontal_divider(tokens))
 }
 
 /// 一行保存的连接：行本身不可点，动作全是行右侧的文字按钮——「连接」进会话、
@@ -548,7 +548,7 @@ fn section_heading(tokens: &zhimaterm_base::theme::UiTokens, title: &str, note: 
 ///
 /// 两行：上行是名称（没起名就是目标串），下行是目标串（起过名时）与素材摘要。
 fn saved_row(
-  tokens: &zhimaterm_base::theme::UiTokens,
+  tokens: &zhimaterm_ui::theme::UiTokens,
   index: usize,
   entry: &SavedConnection,
   actions: &ModalActions,

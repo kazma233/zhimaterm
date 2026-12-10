@@ -7,8 +7,9 @@ use std::time::{Duration, Instant};
 use gpui::prelude::*;
 use gpui::{App, Context, Entity, Global, Render, Role, Window, div, px};
 
+use crate::text;
 use crate::theme::UiTokens;
-use crate::ui::{panel, ui_rems};
+use crate::{panel, ui_rems};
 
 /// 普通回执的停留时长。
 const INFO_DURATION: Duration = Duration::from_millis(2_500);
@@ -205,7 +206,7 @@ fn render_toast(tokens: &UiTokens, toast: &Toast, cx: &mut Context<ToastHost>) -
         .px(px(10.))
         .py(px(8.))
         .whitespace_normal()
-        .text_size(ui_rems(12.))
+        .text_size(ui_rems(text::BODY))
         .text_color(gpui::rgb(tokens.fg_secondary))
         .child(toast.text.clone()),
     )

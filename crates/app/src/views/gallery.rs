@@ -5,9 +5,10 @@
 use gpui::prelude::*;
 use gpui::{AnyElement, App, Window, div, px};
 
-use zhimaterm_base::theme::tokens;
-use zhimaterm_base::ui::overlay::{ModalView, Species, overlay_close_top};
-use zhimaterm_base::ui::{icon, panel, ui_rems};
+use zhimaterm_ui::overlay::{ModalView, Species, overlay_close_top};
+use zhimaterm_ui::text;
+use zhimaterm_ui::theme::tokens;
+use zhimaterm_ui::{icon, panel, ui_rems};
 
 pub struct GalleryModal;
 
@@ -25,7 +26,7 @@ impl ModalView for GalleryModal {
     let section = |title: &str| {
       div()
         .flex_none()
-        .text_size(ui_rems(10.))
+        .text_size(ui_rems(text::CAPTION))
         .text_color(gpui::rgb(tokens.fg_muted))
         .child(title.to_owned())
     };

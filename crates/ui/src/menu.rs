@@ -11,10 +11,11 @@ use gpui::{
   App, ElementId, Keystroke, MouseButton, MouseDownEvent, Pixels, Point, Role, Size, Window, div, point, px, size,
 };
 
+use crate::overlay::bare_key;
+use crate::text;
 use crate::theme::UiTokens;
-use crate::ui::overlay::bare_key;
-use crate::ui::ui_rems;
-use crate::ui::{popover_shadow, radius, space};
+use crate::ui_rems;
+use crate::{popover_shadow, radius, space};
 
 /// 菜单固定宽度：条目都是短词，给足中文四字加余量即可。
 const MENU_WIDTH: f32 = 120.0;
@@ -206,7 +207,7 @@ pub fn context_menu(
         .rounded(px(radius::CONTROL))
         .role(Role::MenuItem)
         .aria_label(item.label.clone())
-        .text_size(ui_rems(11.))
+        .text_size(ui_rems(text::META))
         .text_color(gpui::rgb(tokens.fg))
         .when_some(cursor.get().filter(|&i| i == index), |row, _| {
           row.bg(gpui::rgb(tokens.bg_row_hover))

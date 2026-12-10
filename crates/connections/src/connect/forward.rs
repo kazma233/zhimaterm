@@ -5,8 +5,8 @@
 use gpui::prelude::*;
 use gpui::{App, Context, Entity, Font, div, px};
 
-use zhimaterm_base::ui::{icon, panel, ui_rems};
 use zhimaterm_session::ForwardRule;
+use zhimaterm_ui::{icon, panel, ui_rems};
 
 use crate::forward_draft::{ForwardKind, ForwardRuleDraft};
 
@@ -127,7 +127,7 @@ impl ConnectForm {
 /// 会和旁边的 chip 错位，句法式排布才排得整齐。规则行没有标签可贴，校验错误画在
 /// 盒子里的最后一行。
 pub(super) fn forward_rule_row(
-  tokens: &zhimaterm_base::theme::UiTokens,
+  tokens: &zhimaterm_ui::theme::UiTokens,
   index: usize,
   draft: &ForwardRuleDraft,
   form: &Entity<ConnectForm>,

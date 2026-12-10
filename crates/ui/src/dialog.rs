@@ -1,4 +1,4 @@
-//! 通用确认/输入对话框（ADR-044）：在 [`crate::ui::overlay::ModalView`] 之上
+//! 通用确认/输入对话框（ADR-044）：在 [`crate::overlay::ModalView`] 之上
 //! 封装的最小弹窗——两按钮确认、可选单行输入。简单场景不必写新模态类型，
 //! 调用点一行呼出，回调拿结果。
 //!
@@ -15,10 +15,11 @@ use std::rc::Rc;
 use gpui::prelude::*;
 use gpui::{AnyElement, App, Entity, Keystroke, Window, div, px};
 
-use crate::ui::card::Tone;
-use crate::ui::input::TextInput;
-use crate::ui::overlay::{KeyHandling, ModalView, Species};
-use crate::ui::{panel, ui_rems};
+use crate::card::Tone;
+use crate::input::TextInput;
+use crate::overlay::{KeyHandling, ModalView, Species};
+use crate::text;
+use crate::{panel, ui_rems};
 
 /// 对话框的结果：确认（可能带用户输入）或取消。
 #[derive(Debug, PartialEq)]
@@ -143,7 +144,7 @@ pub fn modal(dialog: Dialog, on_answer: OnAnswer) -> Box<dyn ModalView> {
 
 /// 呼出对话框：任意（非外壳）视图的事件回调里一行调用。
 pub fn open(dialog: Dialog, on_answer: OnAnswer, window: &mut Window, cx: &mut App) {
-  crate::ui::overlay::overlay_open(modal(dialog, on_answer), window, cx);
+  crate::overlay::overlay_open(modal(dialog, on_answer), window, cx);
 }
 
 struct DialogModal {
@@ -158,7 +159,7 @@ impl DialogModal {
     let input = self.dialog.input.clone();
     let on_answer = self.on_answer.clone();
     KeyHandling::Action(Rc::new(move |window, cx| {
-      crate::ui::overlay::overlay_close_top(window, cx);
+      crate::overlay::overlay_close_top(window, cx);
       on_answer(answer_of(confirmed, input.as_ref(), cx), window, cx);
     }))
   }
@@ -199,7 +200,7 @@ impl ModalView for DialogModal {
     };
     let mut content = div().flex().flex_col().gap(px(8.)).child(
       div()
-        .text_size(ui_rems(12.))
+        .text_size(ui_rems(text::BODY))
         .text_color(gpui::rgb(message_color))
         .child(self.dialog.message.clone()),
     );
@@ -213,7 +214,7 @@ impl ModalView for DialogModal {
     let tokens = crate::theme::tokens(cx);
     let dispatch = |handling: KeyHandling| {
       move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
-        crate::ui::overlay::overlay_dispatch(handling.clone(), window, cx)
+        crate::overlay::overlay_dispatch(handling.clone(), window, cx)
       }
     };
     let confirm_button = if self.dialog.danger {
@@ -248,7 +249,7 @@ impl ModalView for DialogModal {
   }
 
   fn key_action(&self, key: &Keystroke, _cx: &App) -> KeyHandling {
-    if crate::ui::overlay::bare_key(key) {
+    if crate::overlay::bare_key(key) {
       if key.key.eq_ignore_ascii_case("enter") {
         return self.handling(true);
       }

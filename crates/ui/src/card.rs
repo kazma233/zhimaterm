@@ -7,8 +7,9 @@
 use gpui::prelude::*;
 use gpui::{AnyElement, Div, Pixels, div, px, relative};
 
+use crate::text;
 use crate::theme::UiTokens;
-use crate::ui::ui_rems;
+use crate::ui_rems;
 
 /// 卡片宽度按界面字号缩放：字号调大时内容等比变宽，固定像素会把内容挤爆。
 /// 默认根字号下等于 420px，与原固定宽度一致。
@@ -214,7 +215,7 @@ pub fn title(tokens: &UiTokens, text: &str) -> Div {
 /// 区域里的小标题（"已保存"、"认证方式"这种）。
 pub fn label(tokens: &UiTokens, text: &str) -> Div {
   div()
-    .text_size(ui_rems(10.))
+    .text_size(ui_rems(text::CAPTION))
     .text_color(gpui::rgb(tokens.fg_muted))
     .child(text.to_owned())
 }

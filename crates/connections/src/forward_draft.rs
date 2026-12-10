@@ -5,8 +5,8 @@
 
 use gpui::{App, AppContext as _, Entity, Font};
 
-use zhimaterm_base::ui::input::TextInput;
 use zhimaterm_session::{ForwardFlow, ForwardId, ForwardRule};
+use zhimaterm_ui::input::TextInput;
 
 /// 端口文本 → u16。错误文案带字段名给用户看。
 pub(crate) fn parse_port(text: &str, field: &str) -> Result<u16, String> {
@@ -176,7 +176,7 @@ mod tests {
   use super::*;
 
   fn font() -> Font {
-    zhimaterm_base::font::terminal_font("monospace")
+    zhimaterm_ui::font::terminal_font("monospace")
   }
 
   fn draft(

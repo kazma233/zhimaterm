@@ -14,15 +14,16 @@ use std::rc::Rc;
 use gpui::prelude::*;
 use gpui::{AnyElement, App, AppContext, Bounds, Context, Entity, FocusHandle, Keystroke, Pixels, Window, div, px};
 
-use zhimaterm_base::theme::{self, UiTokens};
-use zhimaterm_base::ui::dialog::{self, Dialog, DialogAnswer};
-use zhimaterm_base::ui::human_bytes;
-use zhimaterm_base::ui::input::{TextInput, field as input_field, field_with_hint as input_field_with_hint};
-use zhimaterm_base::ui::overlay::{KeyHandling, ModalView, Species, bare_key};
-use zhimaterm_base::ui::panel;
-use zhimaterm_base::ui::scrollbar::Scrollbar;
-use zhimaterm_base::ui::select::{plain_select_popover, plain_select_row, select_backdrop};
-use zhimaterm_base::ui::ui_rems;
+use zhimaterm_ui::dialog::{self, Dialog, DialogAnswer};
+use zhimaterm_ui::human_bytes;
+use zhimaterm_ui::input::{TextInput, field as input_field, field_with_hint as input_field_with_hint};
+use zhimaterm_ui::overlay::{KeyHandling, ModalView, Species, bare_key};
+use zhimaterm_ui::panel;
+use zhimaterm_ui::scrollbar::Scrollbar;
+use zhimaterm_ui::select::{plain_select_popover, plain_select_row, select_backdrop};
+use zhimaterm_ui::text;
+use zhimaterm_ui::theme::{self, UiTokens};
+use zhimaterm_ui::ui_rems;
 
 /// 页面要执行的语义命令：wsl.exe 子命令的薄包装。危险/耗时项由
 /// [`WslManagerPage::run`] 先叠确认对话框再执行。
@@ -595,7 +596,7 @@ impl WslManagerPage {
     if matches!(self.online, Online::NotLoaded) {
       self.load_online(cx);
     }
-    zhimaterm_base::ui::overlay::overlay_open(Box::new(WslInstallModal { page: cx.entity() }), window, cx);
+    zhimaterm_ui::overlay::overlay_open(Box::new(WslInstallModal { page: cx.entity() }), window, cx);
   }
 
   /// 切换安装设置档位（no_launch / web_download / fixed_vhd）。
@@ -679,7 +680,7 @@ impl WslManagerPage {
       fixed_vhd: self.install_fixed_vhd,
       vhd_size: optional(&self.install_vhd_size),
     };
-    zhimaterm_base::ui::overlay::overlay_close_top(window, cx);
+    zhimaterm_ui::overlay::overlay_close_top(window, cx);
     self.execute(command, window.window_handle(), cx);
   }
 
@@ -696,7 +697,7 @@ impl WslManagerPage {
     } else {
       SettingsState::NotRunning { distro: distro.clone() }
     });
-    zhimaterm_base::ui::overlay::overlay_open(Box::new(WslSettingsModal { page: cx.entity() }), window, cx);
+    zhimaterm_ui::overlay::overlay_open(Box::new(WslSettingsModal { page: cx.entity() }), window, cx);
     if running {
       self.load_distro_conf(distro, cx);
     }
@@ -817,7 +818,7 @@ impl WslManagerPage {
       user_default: optional(&session.user),
     };
     self.distro_settings = None;
-    zhimaterm_base::ui::overlay::overlay_close_top(window, cx);
+    zhimaterm_ui::overlay::overlay_close_top(window, cx);
     let window_handle = window.window_handle();
     cx.spawn(async move |_this, cx| {
       let outcome = cx
@@ -957,7 +958,7 @@ impl WslManagerPage {
     .px(px(7.))
     .py(px(2.))
     .rounded(px(4.))
-    .text_size(ui_rems(10.))
+    .text_size(ui_rems(text::CAPTION))
     .border_1()
     .border_color(gpui::rgb(if enabled {
       if danger {
@@ -1011,7 +1012,7 @@ impl WslManagerModal {
     if let Some(label) = &page.busy {
       body = body.child(
         div()
-          .text_size(ui_rems(11.))
+          .text_size(ui_rems(text::META))
           .text_color(gpui::rgb(tokens.fg_secondary))
           .child(format!("正在{label}")),
       );
@@ -1055,10 +1056,10 @@ impl WslManagerModal {
       })
     };
     let close = panel::secondary_button(&tokens, "wsl-manager-close", "关闭", Some("esc"), |_, window, cx| {
-      zhimaterm_base::ui::overlay::overlay_close_top(window, cx);
+      zhimaterm_ui::overlay::overlay_close_top(window, cx);
     });
     // 按职责分三组，组间竖线：创建 │ 批量维护 │ 危险动作
-    let divider = || zhimaterm_base::ui::vertical_divider(&tokens).into_any_element();
+    let divider = || zhimaterm_ui::vertical_divider(&tokens).into_any_element();
     panel::dialog_actions(
       [
         install.into_any_element(),
@@ -1085,13 +1086,13 @@ impl WslManagerModal {
       .items_center()
       .gap(px(10.))
       .min_w(px(0.))
-      .child(zhimaterm_base::ui::card::title(&tokens, "WSL 管理"))
+      .child(zhimaterm_ui::card::title(&tokens, "WSL 管理"))
       .children(version.map(|text| {
         div()
           .min_w(px(0.))
           .flex_1()
           .truncate()
-          .text_size(ui_rems(10.))
+          .text_size(ui_rems(text::CAPTION))
           .text_color(gpui::rgb(tokens.fg_muted))
           .child(text)
       }))
@@ -1106,7 +1107,7 @@ impl ModalView for WslManagerModal {
   /// 卡片组装覆写：只为加宽（滚动与八成视高封顶是 Card 默认行为）。
   fn card(&self, _window: &Window, cx: &App) -> gpui::Div {
     let tokens = theme::tokens(cx);
-    zhimaterm_base::ui::card::Card::new(&tokens)
+    zhimaterm_ui::card::Card::new(&tokens)
       .header(self.header(cx))
       .content(self.content(cx))
       .actions(self.actions(cx))
@@ -1159,7 +1160,7 @@ impl WslManagerPage {
     if self.distros.is_empty() {
       body = body.child(
         div()
-          .text_size(ui_rems(11.))
+          .text_size(ui_rems(text::META))
           .text_color(gpui::rgb(tokens.fg_muted))
           .child("本机还没有已安装的 Distribution——点下方「新增 WSL」从官方候选安装。"),
       );
@@ -1212,7 +1213,7 @@ impl WslManagerPage {
                 .gap(px(6.))
                 .child(
                   div()
-                    .text_size(ui_rems(12.))
+                    .text_size(ui_rems(text::BODY))
                     .text_color(gpui::rgb(tokens.fg_value))
                     .child(distro.name.clone()),
                 )
@@ -1225,7 +1226,7 @@ impl WslManagerPage {
                     .rounded(px(3.))
                     .bg(gpui::rgb(tokens.bg_success))
                     .text_color(gpui::rgb(theme::readable_on(tokens.bg_success)))
-                    .text_size(ui_rems(10.))
+                    .text_size(ui_rems(text::CAPTION))
                     .child("默认")
                 }))
                 // 运行状态 chip：一眼可辨（运行中绿 / 已停止灰）
@@ -1242,13 +1243,13 @@ impl WslManagerPage {
                     .rounded(px(3.))
                     .bg(gpui::rgb(bg))
                     .text_color(gpui::rgb(fg))
-                    .text_size(ui_rems(10.))
+                    .text_size(ui_rems(text::CAPTION))
                     .child(label)
                 }),
             )
             .children((!parts.is_empty()).then(|| {
               div()
-                .text_size(ui_rems(10.))
+                .text_size(ui_rems(text::CAPTION))
                 .text_color(gpui::rgb(tokens.fg_muted))
                 .child(parts.join(" · "))
             })),
@@ -1433,7 +1434,7 @@ impl WslSettingsModal {
       .bg(gpui::rgb(tokens.bg_row))
       .border_1()
       .border_color(gpui::rgb(tokens.border_subtle))
-      .text_size(ui_rems(10.))
+      .text_size(ui_rems(text::CAPTION))
       .text_color(gpui::rgb(tokens.fg_muted))
       .child("默认")
   }
@@ -1490,7 +1491,7 @@ impl WslSettingsModal {
       .child(Self::toggle(tokens, id, value, on_toggle))
       .child(
         div()
-          .text_size(ui_rems(11.))
+          .text_size(ui_rems(text::META))
           .text_color(gpui::rgb(tokens.fg))
           .child(label.to_owned()),
       );
@@ -1504,13 +1505,13 @@ impl WslSettingsModal {
       .child(head)
       .child(
         div()
-          .text_size(ui_rems(10.))
+          .text_size(ui_rems(text::CAPTION))
           .text_color(gpui::rgb(tokens.fg_muted))
           .child(description.to_owned()),
       )
       .child(
         div()
-          .text_size(ui_rems(10.))
+          .text_size(ui_rems(text::CAPTION))
           .text_color(gpui::rgb(tokens.fg_faint))
           .child(if is_set {
             "已设置（保存后写入 wsl.conf）"
@@ -1538,14 +1539,14 @@ impl WslSettingsModal {
       .child(input_field_with_hint(tokens, cx, label, hint, input))
       .child(
         div()
-          .text_size(ui_rems(10.))
+          .text_size(ui_rems(text::CAPTION))
           .text_color(gpui::rgb(tokens.fg_muted))
           .child(description.to_owned()),
       );
     if is_set {
       item = item.child(
         div()
-          .text_size(ui_rems(10.))
+          .text_size(ui_rems(text::CAPTION))
           .text_color(gpui::rgb(tokens.fg_faint))
           .child("已设置（保存后写入 wsl.conf）"),
       );
@@ -1564,9 +1565,9 @@ impl WslSettingsModal {
   }
 }
 
-impl zhimaterm_base::ui::overlay::ModalView for WslSettingsModal {
-  fn species(&self) -> zhimaterm_base::ui::overlay::Species {
-    zhimaterm_base::ui::overlay::Species::Modal
+impl zhimaterm_ui::overlay::ModalView for WslSettingsModal {
+  fn species(&self) -> zhimaterm_ui::overlay::Species {
+    zhimaterm_ui::overlay::Species::Modal
   }
 
   /// 卡片组装覆写：只为加宽（滚动与八成视高封顶是 Card 默认行为）。
@@ -1581,8 +1582,8 @@ impl zhimaterm_base::ui::overlay::ModalView for WslSettingsModal {
       Some(SettingsState::Ready(session)) => &session.distro,
       None => "",
     };
-    zhimaterm_base::ui::card::Card::new(&tokens)
-      .header(zhimaterm_base::ui::card::title(
+    zhimaterm_ui::card::Card::new(&tokens)
+      .header(zhimaterm_ui::card::title(
         &tokens,
         &format!("Distribution 设置 — {distro}"),
       ))
@@ -1606,16 +1607,16 @@ impl zhimaterm_base::ui::overlay::ModalView for WslSettingsModal {
         .flex()
         .flex_col()
         .gap(px(6.))
-        .text_size(ui_rems(11.))
+        .text_size(ui_rems(text::META))
         .child(format!("{distro} 当前未运行。"))
         .child(
           div()
-            .text_size(ui_rems(10.))
+            .text_size(ui_rems(text::CAPTION))
             .text_color(gpui::rgb(tokens.fg_muted))
             .child("读取 /etc/wsl.conf 需要启动 Distribution（通常需要数秒）。点下方「启动并读取」确认后开始；只想改配置、不想现在启动的话，先关闭这个窗口。"),
         ),
       None | Some(SettingsState::Loading { .. }) => div()
-        .text_size(ui_rems(11.))
+        .text_size(ui_rems(text::META))
         .text_color(gpui::rgb(tokens.fg_muted))
         .child("正在读取 /etc/wsl.conf"),
       Some(SettingsState::Failed { message, .. }) => div()
@@ -1637,7 +1638,7 @@ impl zhimaterm_base::ui::overlay::ModalView for WslSettingsModal {
           content.child(
             div()
               .flex_none()
-              .text_size(ui_rems(10.))
+              .text_size(ui_rems(text::CAPTION))
               .text_color(gpui::rgb(tokens.fg_muted))
               .child("以下为 /etc/wsl.conf 的 Distribution 级配置；修改保存后需终止并重新打开 Distribution 才生效。来源：learn.microsoft.com/windows/wsl/wsl-config"),
           )
@@ -1686,7 +1687,7 @@ impl zhimaterm_base::ui::overlay::ModalView for WslSettingsModal {
           Some("esc"),
           move |_, window, cx| {
             close.update(cx, |page, cx| page.close_distro_settings(cx));
-            zhimaterm_base::ui::overlay::overlay_close_top(window, cx);
+            zhimaterm_ui::overlay::overlay_close_top(window, cx);
           },
         )
         .into_any_element(),
@@ -1917,7 +1918,7 @@ impl WslSettingsModal {
           .gap(px(6.))
           .child(
             div()
-              .text_size(ui_rems(10.))
+              .text_size(ui_rems(text::CAPTION))
               .text_color(gpui::rgb(tokens.fg_muted))
               .child("稀疏 VHD（自动回收磁盘空间）："),
           )
@@ -1974,7 +1975,7 @@ impl WslSettingsModal {
       );
 
     // 组间横线分隔：八组条目连排时组边界一眼可辨
-    let divider = || zhimaterm_base::ui::horizontal_divider(tokens);
+    let divider = || zhimaterm_ui::horizontal_divider(tokens);
     div()
       .flex()
       .flex_col()
@@ -2005,9 +2006,9 @@ struct WslInstallModal {
   page: Entity<WslManagerPage>,
 }
 
-impl zhimaterm_base::ui::overlay::ModalView for WslInstallModal {
-  fn species(&self) -> zhimaterm_base::ui::overlay::Species {
-    zhimaterm_base::ui::overlay::Species::Modal
+impl zhimaterm_ui::overlay::ModalView for WslInstallModal {
+  fn species(&self) -> zhimaterm_ui::overlay::Species {
+    zhimaterm_ui::overlay::Species::Modal
   }
 
   fn title(&self) -> Option<gpui::SharedString> {
@@ -2120,7 +2121,7 @@ impl zhimaterm_base::ui::overlay::ModalView for WslInstallModal {
       .child(
         div()
           .flex_none()
-          .text_size(ui_rems(10.))
+          .text_size(ui_rems(text::CAPTION))
           .text_color(gpui::rgb(tokens.fg_muted))
           .child(if busy {
             "有命令在运行，操作已暂停"
@@ -2150,7 +2151,7 @@ impl zhimaterm_base::ui::overlay::ModalView for WslInstallModal {
         // 关闭 = 关浮层栈顶（与 Esc/遮罩同一语义）；页面安装态在重开时重置。
         // 此前误只翻页面内的下拉标志，浮层不出栈，模态关不掉
         panel::secondary_button(&tokens, "wsl-install-close", "关闭", Some("esc"), |_, window, cx| {
-          zhimaterm_base::ui::overlay::overlay_close_top(window, cx);
+          zhimaterm_ui::overlay::overlay_close_top(window, cx);
         })
         .into_any_element(),
       ),
@@ -2233,7 +2234,7 @@ impl zhimaterm_base::ui::overlay::ModalView for WslInstallModal {
         _ => KeyHandling::None,
       };
     }
-    zhimaterm_base::ui::overlay::default_key_action(key)
+    zhimaterm_ui::overlay::default_key_action(key)
   }
 
   fn as_any(&self) -> &dyn std::any::Any {

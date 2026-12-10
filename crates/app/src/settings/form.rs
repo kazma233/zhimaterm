@@ -26,19 +26,20 @@ use crate::settings::{
   validate_font_features, validate_font_size, validate_local_shell, validate_local_workdir, validate_scrolling_history,
   validate_text_editor, validate_ui_font_size,
 };
-use zhimaterm_base::font;
-use zhimaterm_base::ui::card;
-use zhimaterm_base::ui::icon;
-use zhimaterm_base::ui::input::{self, TextInput};
-use zhimaterm_base::ui::overlay::{KeyHandling, ModalView, Species};
-use zhimaterm_base::ui::panel;
-use zhimaterm_base::ui::scrollbar::Scrollbar;
-use zhimaterm_base::ui::select;
-use zhimaterm_base::ui::select::{plain_select_popover, plain_select_row, select_backdrop, select_popover, select_row};
-use zhimaterm_base::ui::{DEFAULT_UI_FONT_SIZE, WindowAction, ui_rems};
 use zhimaterm_session::agent_hook::AgentHookTool;
 use zhimaterm_session::agent_hook_install::{HookInstallState, HookIntegrationStatus};
 use zhimaterm_terminal::backend::BackendKind;
+use zhimaterm_ui::card;
+use zhimaterm_ui::font;
+use zhimaterm_ui::icon;
+use zhimaterm_ui::input::{self, TextInput};
+use zhimaterm_ui::overlay::{KeyHandling, ModalView, Species};
+use zhimaterm_ui::panel;
+use zhimaterm_ui::scrollbar::Scrollbar;
+use zhimaterm_ui::select;
+use zhimaterm_ui::select::{plain_select_popover, plain_select_row, select_backdrop, select_popover, select_row};
+use zhimaterm_ui::text;
+use zhimaterm_ui::{DEFAULT_UI_FONT_SIZE, WindowAction, ui_rems};
 
 /// 带工具参数的窗口动作（逐工具安装/卸载）。
 pub type ToolWindowAction = Rc<dyn Fn(AgentHookTool, &mut Window, &mut App)>;
@@ -1002,7 +1003,7 @@ fn resolve_editor_choice(editors: &[String], configured: Option<&str>) -> (Regis
 
 /// 页面标题：分类名，其后的说明按钮承载这一类的生效时机（ADR-071 修订）。
 /// 比左栏的行大一号——它是右栏这一页的题名。
-fn page_header(tokens: &zhimaterm_base::theme::UiTokens, section: SettingsSection) -> gpui::Div {
+fn page_header(tokens: &zhimaterm_ui::theme::UiTokens, section: SettingsSection) -> gpui::Div {
   let title = section.title();
   div()
     .flex()
@@ -1020,7 +1021,7 @@ fn page_header(tokens: &zhimaterm_base::theme::UiTokens, section: SettingsSectio
 /// 标签行：名字 + 其后的说明按钮（ADR-071 修订：静态说明不再铺在界面上）。
 /// `owner` 是被说明的那一项，说明按钮的 id 由它派生；没有说明的项只画名字。
 fn label_row(
-  tokens: &zhimaterm_base::theme::UiTokens,
+  tokens: &zhimaterm_ui::theme::UiTokens,
   owner: &'static str,
   title: &str,
   hint: Option<&str>,
@@ -1036,7 +1037,7 @@ fn label_row(
 /// 一列「标签 + 控件」，用于等宽两列行。标签在控件上方，两列顶对齐；
 /// `hint` 是标签的说明，收在标签后的说明按钮里。
 fn field_column(
-  tokens: &zhimaterm_base::theme::UiTokens,
+  tokens: &zhimaterm_ui::theme::UiTokens,
   owner: &'static str,
   title: &str,
   hint: Option<&str>,
@@ -1142,12 +1143,12 @@ fn hook_rows(
 
 /// 状态标签：圆角小底色块（WSL 管理页的运行状态 chip 同款），四种状态四种色。
 /// 未安装落在行卡片的底色上，用输入框底色才看得出一块标签。
-fn hook_state_chip(tokens: &zhimaterm_base::theme::UiTokens, state: &str, tone: HookTone) -> gpui::Div {
+fn hook_state_chip(tokens: &zhimaterm_ui::theme::UiTokens, state: &str, tone: HookTone) -> gpui::Div {
   let (background, foreground) = match tone {
     HookTone::Neutral => (tokens.bg_input, tokens.fg_secondary),
-    HookTone::Success => (tokens.bg_success, zhimaterm_base::theme::readable_on(tokens.bg_success)),
-    HookTone::Warn => (tokens.bg_warn, zhimaterm_base::theme::readable_on(tokens.bg_warn)),
-    HookTone::Danger => (tokens.bg_danger, zhimaterm_base::theme::readable_on(tokens.bg_danger)),
+    HookTone::Success => (tokens.bg_success, zhimaterm_ui::theme::readable_on(tokens.bg_success)),
+    HookTone::Warn => (tokens.bg_warn, zhimaterm_ui::theme::readable_on(tokens.bg_warn)),
+    HookTone::Danger => (tokens.bg_danger, zhimaterm_ui::theme::readable_on(tokens.bg_danger)),
   };
   div()
     .flex_none()
@@ -1156,7 +1157,7 @@ fn hook_state_chip(tokens: &zhimaterm_base::theme::UiTokens, state: &str, tone: 
     .rounded(px(3.))
     .bg(gpui::rgb(background))
     .text_color(gpui::rgb(foreground))
-    .text_size(ui_rems(10.))
+    .text_size(ui_rems(text::CAPTION))
     .child(state.to_owned())
 }
 
@@ -1164,7 +1165,7 @@ fn hook_state_chip(tokens: &zhimaterm_base::theme::UiTokens, state: &str, tone: 
 /// 配置文件路径与状态说明。安装会改工具自己的配置；卸载只删本应用写入的
 /// handler。
 fn hook_row(
-  tokens: &zhimaterm_base::theme::UiTokens,
+  tokens: &zhimaterm_ui::theme::UiTokens,
   index: usize,
   row: &HookRow,
   focuses: &[FocusHandle],
@@ -1176,14 +1177,14 @@ fn hook_row(
     .gap(px(8.))
     .child(
       div()
-        .text_size(ui_rems(12.))
+        .text_size(ui_rems(text::BODY))
         .text_color(gpui::rgb(tokens.fg_value))
         .child(row.tool.label()),
     )
     .child(hook_state_chip(tokens, row.state, row.tone))
     .children((!row.detected).then(|| {
       div()
-        .text_size(ui_rems(10.))
+        .text_size(ui_rems(text::CAPTION))
         .text_color(gpui::rgb(tokens.fg_faint))
         .child("未检测到")
     }))
@@ -1223,7 +1224,7 @@ fn hook_row(
     .child(head)
     .children((!row.path.is_empty()).then(|| {
       div()
-        .text_size(ui_rems(10.))
+        .text_size(ui_rems(text::CAPTION))
         .text_color(gpui::rgb(tokens.fg_muted))
         .child(row.path.clone())
     }))
@@ -1237,9 +1238,9 @@ fn hook_row(
     .children(row.caveat.map(|caveat| hint_line(tokens, caveat)))
 }
 
-fn hint_line(tokens: &zhimaterm_base::theme::UiTokens, text: &str) -> gpui::Div {
+fn hint_line(tokens: &zhimaterm_ui::theme::UiTokens, text: &str) -> gpui::Div {
   div()
-    .text_size(ui_rems(11.))
+    .text_size(ui_rems(text::META))
     .text_color(gpui::rgb(tokens.fg_muted))
     .child(text.to_owned())
 }
@@ -1275,7 +1276,7 @@ impl ToggleHint<'_> {
 /// 修订），按 [`ToggleHint`] 的三行写。整行可点，与下拉选择行的交互重量
 /// 一致。调用方：连字、⌥ 键（仅 macOS）、PowerShell 同步与两个恢复开关。
 fn checkbox_row(
-  tokens: &zhimaterm_base::theme::UiTokens,
+  tokens: &zhimaterm_ui::theme::UiTokens,
   focus: &FocusHandle,
   id: &'static str,
   title: &str,
@@ -1294,7 +1295,7 @@ fn checkbox_row(
         .border_color(gpui::rgb(tokens.border_control))
     }
   };
-  zhimaterm_base::ui::panel::clickable(tokens, id, move |event, window, cx| on_toggle(event, window, cx))
+  zhimaterm_ui::panel::clickable(tokens, id, move |event, window, cx| on_toggle(event, window, cx))
     .track_focus(focus)
     .role(Role::CheckBox)
     .aria_label(title.to_owned())
@@ -1307,14 +1308,14 @@ fn checkbox_row(
     .child(
       box_style(div())
         .flex_none()
-        .w(ui_rems(14.))
-        .h(ui_rems(14.))
+        .w(ui_rems(text::TITLE))
+        .h(ui_rems(text::TITLE))
         .rounded(px(4.))
         .flex()
         .items_center()
         .justify_center()
         .when(checked, |it| {
-          it.child(icon::check(10., zhimaterm_base::theme::readable_on(tokens.bg_accent)))
+          it.child(icon::check(10., zhimaterm_ui::theme::readable_on(tokens.bg_accent)))
         }),
     )
     .child(card::title(tokens, title))
@@ -1326,7 +1327,7 @@ fn checkbox_row(
 /// 表单值（生效由「应用」触发）；选中态走 accent 边框，与连字开关同一套
 /// 高亮语言。
 fn backend_picker(
-  tokens: &zhimaterm_base::theme::UiTokens,
+  tokens: &zhimaterm_ui::theme::UiTokens,
   current: BackendKind,
   alacritty_focus: &FocusHandle,
   ghostty_focus: &FocusHandle,
@@ -1342,7 +1343,7 @@ fn backend_picker(
     // 全彩官方图标走 img（svg_renderer 栅格化保留原色，ADR-060）；svg()
     // 的单色染色会把官方 logo 塌成剪影。名称文字仍按选中态换色。
     let name_color = if selected { tokens.fg } else { tokens.fg_secondary };
-    zhimaterm_base::ui::panel::clickable(tokens, id, move |_, _, cx| on_pick(backend, cx))
+    zhimaterm_ui::panel::clickable(tokens, id, move |_, _, cx| on_pick(backend, cx))
       .track_focus(focus)
       .role(Role::RadioButton)
       .aria_label(name)
@@ -1413,7 +1414,7 @@ const NAV_WIDTH: f32 = 136.0;
 
 impl SettingsModal {
   /// 读盘失败的横幅：设置文件的状态是全局的，不属于某一类，贯穿两栏之上。
-  fn error_banner(&self, tokens: &zhimaterm_base::theme::UiTokens) -> Option<gpui::Div> {
+  fn error_banner(&self, tokens: &zhimaterm_ui::theme::UiTokens) -> Option<gpui::Div> {
     let message = self.error_banner.as_deref()?;
     Some(
       div()
@@ -1435,7 +1436,7 @@ impl SettingsModal {
             "打开设置文件",
             move |_, window, cx| open_file(window, cx),
           )
-          .text_size(ui_rems(11.))
+          .text_size(ui_rems(text::META))
           .text_color(gpui::rgb(tokens.accent))
           .hover(|style| style.text_color(gpui::rgb(tokens.fg)))
           .child("打开设置文件")
@@ -1446,7 +1447,7 @@ impl SettingsModal {
   /// 左栏分类导航（ADR-071）：标签页语义的单选列表，点行换页；导航自己持焦，
   /// 持焦时 ↑/↓ 循环换页（侧栏会话列表同款）。点行时焦点落到导航上——切走
   /// 那一页的输入框已不在树上，焦点留在那里会让后续按键全部落空。
-  fn nav_column(&self, tokens: &zhimaterm_base::theme::UiTokens, cx: &App) -> gpui::Div {
+  fn nav_column(&self, tokens: &zhimaterm_ui::theme::UiTokens, cx: &App) -> gpui::Div {
     let current = self.form.read(cx).section();
     let rows = SettingsSection::ALL.iter().copied().map(|section| {
       let selected = section == current;
@@ -1461,7 +1462,7 @@ impl SettingsModal {
       .px(px(8.))
       .py(px(5.))
       .rounded(px(5.))
-      .text_size(ui_rems(12.))
+      .text_size(ui_rems(text::BODY))
       .text_color(gpui::rgb(if selected { tokens.fg } else { tokens.fg_secondary }))
       .when(selected, |row| row.bg(gpui::rgb(tokens.bg_accent)))
       .when(!selected, |row| {
@@ -1483,7 +1484,7 @@ impl SettingsModal {
           _ => return,
         };
         // 与浮层键裁决同一口径：不与 platform/control/alt 修饰组合
-        if !zhimaterm_base::ui::overlay::bare_key(&event.keystroke) {
+        if !zhimaterm_ui::overlay::bare_key(&event.keystroke) {
           return;
         }
         move_form.update(cx, |form, cx| form.move_section(step, cx));
@@ -1514,7 +1515,7 @@ impl SettingsModal {
   /// 内边距）：padding 与字段间距由滚动容器自带（与卡片默认内边距同源），
   /// 字段超过内容区高度时在栏内滚动。滚动容器的 id 带分类——gpui 按元素 id
   /// 存滚动偏移，各页共用一个 id 会让长页滚到底后切到另一长页时停在中段。
-  fn pane(&self, tokens: &zhimaterm_base::theme::UiTokens, cx: &App) -> AnyElement {
+  fn pane(&self, tokens: &zhimaterm_ui::theme::UiTokens, cx: &App) -> AnyElement {
     let section = self.form.read(cx).section();
     let fields = match section {
       SettingsSection::Font => self.font_fields(tokens, cx),
@@ -1556,7 +1557,7 @@ impl SettingsModal {
 
   /// 「字体」页：界面与终端两组字体各占一行（下拉占剩余宽度，字号框定宽在
   /// 右），其下是只作用终端网格的连字开关与手输特性（ADR-059）。
-  fn font_fields(&self, tokens: &zhimaterm_base::theme::UiTokens, cx: &App) -> gpui::Div {
+  fn font_fields(&self, tokens: &zhimaterm_ui::theme::UiTokens, cx: &App) -> gpui::Div {
     let form = self.form.read(cx);
     let terminal_font_section = if form.candidates.is_empty() {
       panel::error_line(tokens, "未找到已安装的等宽字体")
@@ -1706,7 +1707,7 @@ impl SettingsModal {
 
   /// 「终端」页。生效时机在页面标题后的说明按钮里；终端核心是例外（只影响
   /// 新会话），说明挂在它自己的标签后。
-  fn terminal_fields(&self, tokens: &zhimaterm_base::theme::UiTokens, cx: &App) -> gpui::Div {
+  fn terminal_fields(&self, tokens: &zhimaterm_ui::theme::UiTokens, cx: &App) -> gpui::Div {
     let form = self.form.read(cx);
     let mut fields = div()
       .flex()
@@ -1813,7 +1814,7 @@ impl SettingsModal {
   }
 
   /// 「新会话」页：生效时机在页面标题后的说明按钮里，字段标签只写名字。
-  fn new_session_fields(&self, tokens: &zhimaterm_base::theme::UiTokens, cx: &App) -> gpui::Div {
+  fn new_session_fields(&self, tokens: &zhimaterm_ui::theme::UiTokens, cx: &App) -> gpui::Div {
     let form = self.form.read(cx);
     let mut fields = div().flex().flex_col().gap(px(8.)).child(field_column(
       tokens,
@@ -1888,7 +1889,7 @@ impl SettingsModal {
   /// 「会话记录」页（ADR-039）：关掉即停记录并清空目录——运行中的本地会话
   /// 立即停写，新会话也不恢复。目录行常显，用来查看与清理记录；目录不存在时
   /// 由点击路径的动作建好再开。Agent 会话恢复不在这里，在「Agent hooks」页。
-  fn recording_fields(&self, tokens: &zhimaterm_base::theme::UiTokens, cx: &App) -> gpui::Div {
+  fn recording_fields(&self, tokens: &zhimaterm_ui::theme::UiTokens, cx: &App) -> gpui::Div {
     let form = self.form.read(cx);
     div()
       .flex()
@@ -1928,7 +1929,7 @@ impl SettingsModal {
                 .role(Role::Link)
                 .aria_label("打开回滚记录目录")
                 .debug_selector(|| "open-scrollback-dir".into())
-                .text_size(ui_rems(11.))
+                .text_size(ui_rems(text::META))
                 .text_color(gpui::rgb(tokens.accent))
                 .hover(|style| style.text_color(gpui::rgb(tokens.fg)))
                 .child(dir.display().to_string()),
@@ -1943,7 +1944,7 @@ impl SettingsModal {
   /// 状态行。安装、卸载、修复点一下就生效——它们改的是工具自己的配置，不是
   /// 本应用的设置——状态由外壳重扫；开关走「应用」。静态说明收在页面标题与
   /// 「工具」后的说明按钮里；行里只留动态内容（路径、状态、按状态出现的待办）。
-  fn agent_hooks_fields(&self, tokens: &zhimaterm_base::theme::UiTokens, cx: &App) -> gpui::Div {
+  fn agent_hooks_fields(&self, tokens: &zhimaterm_ui::theme::UiTokens, cx: &App) -> gpui::Div {
     let form = self.form.read(cx);
     let install_all = self.actions.install_agent_hooks.clone();
     let uninstall_all = self.actions.uninstall_agent_hooks.clone();
@@ -2032,7 +2033,7 @@ impl ModalView for SettingsModal {
   /// 两栏之上是贯穿全宽的读盘失败横幅（全局状态，不属于某一类）；两栏各自
   /// 可滚——最小窗口（640×320）下内容区只有约 165px 高。
   fn content(&self, _window: &Window, cx: &App) -> AnyElement {
-    let tokens = &zhimaterm_base::theme::tokens(cx);
+    let tokens = &zhimaterm_ui::theme::tokens(cx);
     let mut content = div().flex_1().min_h(px(0.)).flex().flex_col();
     if let Some(banner) = self.error_banner(tokens) {
       content = content.child(banner);
@@ -2053,7 +2054,7 @@ impl ModalView for SettingsModal {
   /// 窗宽，小窗口下不溢出；定高八成窗高，换分类时卡片不跳，放不下的页在
   /// 栏内滚动。不设最小高度——最小窗口只有 320 高，八成窗高已是装得下的上限。
   fn card(&self, window: &Window, cx: &App) -> gpui::Div {
-    let tokens = zhimaterm_base::theme::tokens(cx);
+    let tokens = zhimaterm_ui::theme::tokens(cx);
     let mut card = card::Card::new(&tokens)
       .full_content()
       .content(self.content(window, cx))
@@ -2072,7 +2073,7 @@ impl ModalView for SettingsModal {
   }
 
   fn footer(&self, cx: &App) -> Option<AnyElement> {
-    let tokens = &zhimaterm_base::theme::tokens(cx);
+    let tokens = &zhimaterm_ui::theme::tokens(cx);
     self
       .form
       .read(cx)
@@ -2083,7 +2084,7 @@ impl ModalView for SettingsModal {
   }
 
   fn actions(&self, cx: &App) -> AnyElement {
-    let tokens = &zhimaterm_base::theme::tokens(cx);
+    let tokens = &zhimaterm_ui::theme::tokens(cx);
     let actions = &self.actions;
     // 只有表单有未应用的改动才高亮「应用」；干净态用次按钮皮肤，仍可点
     //（重复应用是无操作）。应用后按钮随基线推进自动失去高亮。
@@ -2125,7 +2126,7 @@ impl ModalView for SettingsModal {
   /// 不受卡片 overflow_hidden 裁剪，也画在卡片上层。下拉互斥，同一时间
   /// 最多一个浮层。浮层弹出方向按视口高判定：下方放不下时贴选择框上方展开。
   fn floaters(&self, window: &Window, cx: &App) -> Vec<AnyElement> {
-    let tokens = &zhimaterm_base::theme::tokens(cx);
+    let tokens = &zhimaterm_ui::theme::tokens(cx);
     let form = self.form.read(cx);
     let viewport = window.viewport_size();
 
@@ -2249,7 +2250,7 @@ impl ModalView for SettingsModal {
     if form.dropdown_dragging {
       let move_form = self.form.clone();
       let up_form = self.form.clone();
-      layers.push(zhimaterm_base::ui::canvas::mouse_listener_canvas(
+      layers.push(zhimaterm_ui::canvas::mouse_listener_canvas(
         move |event: &gpui::MouseMoveEvent, _, cx| {
           move_form.update(cx, |form, cx| {
             form.drag_pos = event.position;
@@ -2296,8 +2297,8 @@ impl ModalView for SettingsModal {
   /// 下拉展开时上下键移动键盘高亮、Enter 拾取高亮项、Esc 先收下拉，再按一次
   /// 才关表单；没有下拉展开时 Enter 应用整个表单。
   fn key_action(&self, key: &Keystroke, cx: &App) -> KeyHandling {
-    if !zhimaterm_base::ui::overlay::bare_key(key) {
-      return zhimaterm_base::ui::overlay::default_key_action(key);
+    if !zhimaterm_ui::overlay::bare_key(key) {
+      return zhimaterm_ui::overlay::default_key_action(key);
     }
     if self.form.read(cx).dropdown_open() {
       match key.key.as_str() {
@@ -2376,7 +2377,7 @@ impl ModalView for SettingsModal {
         }
       }));
     }
-    zhimaterm_base::ui::overlay::default_key_action(key)
+    zhimaterm_ui::overlay::default_key_action(key)
   }
 
   fn focus_ring(&self, cx: &App) -> Vec<FocusHandle> {
@@ -2863,12 +2864,18 @@ mod tests {
 
       form.update(cx, |form, cx| form.select_section(SettingsSection::NewSession, cx));
       let ring = form.read(cx).focus_ring(cx);
-      assert_eq!(ring.len(), 4, "新会话页 = 左栏 + Shell 下拉 + 工作目录 + 重置");
+      // PowerShell cwd 同步开关只在 Windows 渲染（ADR-070），排在工作目录之后
+      let new_session_base = 4 + usize::from(cfg!(windows));
+      assert_eq!(
+        ring.len(),
+        new_session_base,
+        "新会话页 = 左栏 + Shell 下拉 + 工作目录 + cwd 同步开关（仅 Windows）+ 重置"
+      );
       assert_eq!(ring[2], form.read(cx).workdir.read(cx).focus_handle());
       // Shell 选「自定义…」：路径框排在 Shell 行与工作目录之间
       form.update(cx, |form, cx| form.pick(DropdownField::Shell, 3, cx));
       let ring = form.read(cx).focus_ring(cx);
-      assert_eq!(ring.len(), 5);
+      assert_eq!(ring.len(), new_session_base + 1);
       assert_eq!(ring[2], form.read(cx).custom_shell.read(cx).focus_handle());
 
       form.update(cx, |form, cx| form.select_section(SettingsSection::Recording, cx));
@@ -3081,7 +3088,7 @@ mod tests {
       ..effective()
     };
 
-    cx.update(|cx| zhimaterm_base::theme::init(None, cx));
+    cx.update(|cx| zhimaterm_ui::theme::init(None, cx));
     let form = cx.new(|cx| SettingsForm::new(lists, current, cx));
     let window = cx.add_window(|_, _| Harness { form: form.clone() });
     let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
@@ -3201,7 +3208,7 @@ mod tests {
       }
     }
 
-    cx.update(|cx| zhimaterm_base::theme::init(None, cx));
+    cx.update(|cx| zhimaterm_ui::theme::init(None, cx));
     let form = cx.new(|cx| SettingsForm::new(lists(), effective(), cx));
     let opened = Rc::new(Cell::new(0usize));
     let opened_dir = Rc::new(Cell::new(0usize));
@@ -3395,7 +3402,7 @@ mod tests {
     cx: &mut gpui::TestAppContext,
     section: SettingsSection,
   ) -> (Entity<SettingsForm>, gpui::VisualTestContext) {
-    cx.update(|cx| zhimaterm_base::theme::init(None, cx));
+    cx.update(|cx| zhimaterm_ui::theme::init(None, cx));
     let form = cx.new(|cx| SettingsForm::new(lists(), effective(), cx));
     cx.update(|cx| {
       form.update(cx, |form, cx| form.select_section(section, cx));
@@ -3423,7 +3430,7 @@ mod tests {
     cx.update(|window, cx| window.draw(cx).clear(cx));
     let tip = cx.debug_bounds("tooltip-note").expect("移上去立即出说明");
     let rem_size = cx.update(|window, _| window.rem_size());
-    let cap = ui_rems(zhimaterm_base::ui::tooltip::NOTE_MAX_WIDTH).to_pixels(rem_size);
+    let cap = ui_rems(zhimaterm_ui::tooltip::NOTE_MAX_WIDTH).to_pixels(rem_size);
     assert!(
       tip.size.width <= cap + px(1.),
       "长说明限宽折行（实测宽 {:?}，上限 {:?}）",
@@ -3522,7 +3529,7 @@ mod tests {
       }
     }
 
-    cx.update(|cx| zhimaterm_base::theme::init(None, cx));
+    cx.update(|cx| zhimaterm_ui::theme::init(None, cx));
     let form = cx.new(|cx| SettingsForm::new(lists(), effective(), cx));
     let home = tester_home();
     cx.update(|cx| {
@@ -3611,7 +3618,7 @@ mod tests {
       }
     }
 
-    cx.update(|cx| zhimaterm_base::theme::init(None, cx));
+    cx.update(|cx| zhimaterm_ui::theme::init(None, cx));
     let form = cx.new(|cx| SettingsForm::new(lists(), effective(), cx));
     let bubbled = Rc::new(RefCell::new(Vec::new()));
     let window = cx.add_window(|_, _| Harness {
@@ -3661,7 +3668,7 @@ mod tests {
       }
     }
 
-    cx.update(|cx| zhimaterm_base::theme::init(None, cx));
+    cx.update(|cx| zhimaterm_ui::theme::init(None, cx));
     let form = cx.new(|cx| SettingsForm::new(lists(), effective(), cx));
     let window = cx.add_window(|_, _| Harness { form: form.clone() });
     let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);

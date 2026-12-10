@@ -9,9 +9,10 @@ use std::collections::VecDeque;
 use gpui::prelude::*;
 use gpui::{div, px};
 
-use zhimaterm_base::theme::UiTokens;
-use zhimaterm_base::ui::{human_bytes, human_rate, panel, ui_rems};
 use zhimaterm_session::{LangStatus, MonitorSample};
+use zhimaterm_ui::text;
+use zhimaterm_ui::theme::UiTokens;
+use zhimaterm_ui::{human_bytes, human_rate, panel, ui_rems};
 
 /// 迷你图槽位数：2 秒一拍 × 30 拍 = 最近 1 分钟。历史容量与它同源。
 pub const SPARKLINE_SLOTS: usize = 30;
@@ -66,7 +67,7 @@ pub fn render_monitor(
           .flex_1()
           .min_w(px(0.))
           .text_ellipsis()
-          .text_size(ui_rems(11.))
+          .text_size(ui_rems(text::META))
           .text_color(gpui::rgb(tokens.fg_secondary))
           .child(source.to_owned()),
       ),
@@ -104,7 +105,7 @@ pub fn render_monitor(
             .flex_1()
             .min_w(px(0.))
             .text_ellipsis()
-            .text_size(ui_rems(11.))
+            .text_size(ui_rems(text::META))
             .text_color(gpui::rgb(if lang.applied {
               tokens.accent
             } else {
@@ -129,7 +130,7 @@ pub fn render_monitor(
           div()
             .flex_1()
             .min_w(px(0.))
-            .text_size(ui_rems(11.))
+            .text_size(ui_rems(text::META))
             .text_color(gpui::rgb(if failed > 0 {
               tokens.danger_text
             } else {
@@ -167,13 +168,13 @@ pub fn unavailable(tokens: &UiTokens, reason: &str) -> gpui::Stateful<gpui::Div>
     .gap(px(6.))
     .child(
       div()
-        .text_size(ui_rems(12.))
+        .text_size(ui_rems(text::BODY))
         .text_color(gpui::rgb(tokens.warn))
         .child("远端监控不可用"),
     )
     .child(
       div()
-        .text_size(ui_rems(11.))
+        .text_size(ui_rems(text::META))
         .text_color(gpui::rgb(tokens.fg_muted))
         .child(reason.to_owned()),
     )
@@ -192,13 +193,13 @@ pub fn empty(tokens: &UiTokens, title: &str, note: &str) -> gpui::Div {
     .px(px(16.))
     .child(
       div()
-        .text_size(ui_rems(12.))
+        .text_size(ui_rems(text::BODY))
         .text_color(gpui::rgb(tokens.fg_muted))
         .child(title.to_owned()),
     )
     .child(
       div()
-        .text_size(ui_rems(11.))
+        .text_size(ui_rems(text::META))
         .text_color(gpui::rgb(tokens.fg_faint))
         .text_center()
         .child(note.to_owned()),
@@ -212,7 +213,7 @@ fn label(tokens: &UiTokens, text: &str) -> gpui::Div {
     // 大字号下不能折成 ME/M。
     .w(ui_rems(34.))
     .whitespace_nowrap()
-    .text_size(ui_rems(11.))
+    .text_size(ui_rems(text::META))
     .text_color(gpui::rgb(tokens.fg_muted))
     .child(text.to_owned())
 }
@@ -240,7 +241,7 @@ fn percent_block(
         .flex_none()
         .min_w(ui_rems(38.))
         .whitespace_nowrap()
-        .text_size(ui_rems(12.))
+        .text_size(ui_rems(text::BODY))
         .text_color(gpui::rgb(color))
         .child(value),
     );
@@ -250,7 +251,7 @@ fn percent_block(
         .flex_1()
         .min_w(px(0.))
         .text_ellipsis()
-        .text_size(ui_rems(10.))
+        .text_size(ui_rems(text::CAPTION))
         .text_color(gpui::rgb(tokens.fg_faint))
         .child(usage),
     );
@@ -278,7 +279,7 @@ fn usage_row(tokens: &UiTokens, name: &str, usage: Option<(u64, u64)>) -> gpui::
     .child(
       div()
         .whitespace_nowrap()
-        .text_size(ui_rems(11.))
+        .text_size(ui_rems(text::META))
         .text_color(gpui::rgb(tokens.fg_value))
         .child(text),
     )
@@ -293,7 +294,7 @@ fn rate_row(tokens: &UiTokens, rx: f64, tx: f64) -> gpui::Div {
     .child(
       div()
         .whitespace_nowrap()
-        .text_size(ui_rems(11.))
+        .text_size(ui_rems(text::META))
         .text_color(gpui::rgb(tokens.fg_value))
         .child(format!("↓ {}  ↑ {}", human_rate(rx), human_rate(tx))),
     )
@@ -347,7 +348,7 @@ fn sparkline_ratio(value: f32) -> f32 {
 #[cfg(test)]
 mod tests {
   use super::{load_color, sparkline_ratio};
-  use zhimaterm_base::theme::default_theme;
+  use zhimaterm_ui::theme::default_theme;
 
   #[test]
   fn load_color_marks_load_tiers() {

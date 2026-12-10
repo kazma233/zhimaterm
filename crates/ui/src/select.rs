@@ -15,9 +15,9 @@ use gpui::{
   div, point, px,
 };
 
+use crate::scrollbar::Scrollbar;
 use crate::theme::UiTokens;
-use crate::ui::scrollbar::Scrollbar;
-use crate::ui::{CONTROL_HEIGHT, focus_ring, icon, popover_shadow, radius, ui_rems};
+use crate::{CONTROL_HEIGHT, focus_ring, icon, popover_shadow, radius, ui_rems};
 
 /// 选择框 bounds 槽位：渲染帧写入，展开的浮层按它定位。
 type BoundsSlot = Rc<Cell<Bounds<Pixels>>>;
@@ -115,7 +115,7 @@ fn select_row_with(
       icon::chevron_down(10., tokens.fg_muted).into_any_element()
     })
     // 记录这一行的窗口 bounds：展开的浮层按它定位到正下方
-    .child(crate::ui::canvas::bounds_recorder(bounds_slot.clone()))
+    .child(crate::canvas::bounds_recorder(bounds_slot.clone()))
 }
 
 /// 下拉展开期间的全窗口点击遮罩：点哪里都交给 `on_dismiss`（通常是收起下拉）。
@@ -624,7 +624,7 @@ mod tests {
   /// 「标签 + 控件」列同构摆放，量的是最终布局不是组件声明。
   #[gpui::test]
   fn select_and_single_line_input_render_equal_heights(cx: &mut gpui::TestAppContext) {
-    use crate::ui::input::TextInput;
+    use crate::input::TextInput;
     use gpui::prelude::*;
 
     struct Harness {
@@ -640,7 +640,7 @@ mod tests {
             .flex()
             .flex_col()
             .gap(px(3.))
-            .child(div().text_size(ui_rems(10.)).child(label.to_owned()))
+            .child(div().text_size(ui_rems(crate::text::CAPTION)).child(label.to_owned()))
             .child(control)
         };
         div()

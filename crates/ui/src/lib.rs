@@ -1,19 +1,30 @@
-//! 自己写的 UI 组件。
+//! 界面层基础（ADR-007 修订十四）：进程级主题状态、字体解析、通用组件与按键桥。
 //!
-//! 这里只放"和终端无关、可以被别的界面直接复用"的组件：输入框、模态外壳、canvas 注册辅助
-//! 这类。终端会话的渲染（run 画法、格尺寸）与会话业务不进来，保持这层不依赖终端模块。
+//! 与终端无关、可被任何界面复用的部分住在这里：输入框、模态外壳、下拉、
+//! 浮层栈、canvas 注册辅助、设计尺度 token。终端会话的渲染（run 画法、格
+//! 尺寸）与会话业务不进来，保持这层不依赖终端模块，也不认识任何业务类型。
+//!
+//! gpui 只出现在本 crate 与 app 两个 crate（ADR-007 修订十四）：
+//! - [`theme`]：进程级主题状态（gpui Global）与主题纯数据的 UI 侧门面；
+//! - [`font`]：终端字体领域（候选、回退链、`FontConfig`、`CellMetrics`）；
+//! - [`keys`]：gpui 事件 → 终端输入语义的桥，与应用快捷键表（keymap 绑定
+//!   与设置页参考表同源）。纯终端输入语义类型仍在 [`zhimaterm_base::input`]，
+//!   worker 与会话域只依赖那份纯数据。
 
 pub mod canvas;
 pub mod card;
 pub mod dialog;
+pub mod font;
 pub mod icon;
 pub mod input;
+pub mod keys;
 pub mod menu;
 pub mod motion;
 pub mod overlay;
 pub mod panel;
 pub mod scrollbar;
 pub mod select;
+pub mod theme;
 pub mod toast;
 pub mod tooltip;
 
@@ -43,6 +54,23 @@ pub mod radius {
   pub const CONTROL: f32 = 4.0;
   pub const CONTROL_LG: f32 = 5.0;
   pub const SURFACE: f32 = 8.0;
+}
+
+/// 界面文字的语义字号档位（设计 px，经 [`ui_rems`] 随根字号缩放）。
+/// 界面代码用角色而不是就地写数值：同一语义在所有页面必须同字号，
+/// 尺度之外的数值（终端网格 px、逐帧测量的行框）是记录在案的例外。
+///
+/// 档位与 nsh 设计指南的四档语义角色对齐（ADR-075 的 gpui 侧等价物），
+/// 但保持本产品既定的紧凑密度，不照搬 nsh 桌面默认档位。
+pub mod text {
+  /// 旁注/说明小字（弱色、斜体说明、时间戳）。
+  pub const CAPTION: f32 = 10.0;
+  /// 次要信息（列表副行、标签、元数据）。
+  pub const META: f32 = 11.0;
+  /// 正文（默认界面文字；即根字号基准 [`super::DEFAULT_UI_FONT_SIZE`]）。
+  pub const BODY: f32 = 12.0;
+  /// 区头/模态标题。
+  pub const TITLE: f32 = 14.0;
 }
 
 /// 表单类界面的回调动作：需要窗口上下文（关浮层、还焦点）的动作统一签名，
@@ -85,7 +113,7 @@ pub fn focus_ring(tokens: &UiTokens) -> Vec<gpui::BoxShadow> {
 
 /// 横向排列的两组元素之间的竖线。高度固定不随容器拉伸：它只是一条分组提示，
 /// 跟文字一样高就够，跟着按钮长满会看起来像分割线。
-pub fn vertical_divider(tokens: &crate::theme::UiTokens) -> gpui::Div {
+pub fn vertical_divider(tokens: &UiTokens) -> gpui::Div {
   div()
     .flex_none()
     .w(px(1.))
@@ -94,13 +122,13 @@ pub fn vertical_divider(tokens: &crate::theme::UiTokens) -> gpui::Div {
 }
 
 /// 上下两组设置之间的横向分组线：占满宽度，上下留一点呼吸。
-pub fn horizontal_divider(tokens: &crate::theme::UiTokens) -> gpui::Div {
+pub fn horizontal_divider(tokens: &UiTokens) -> gpui::Div {
   div().w_full().h(px(1.)).my(px(2.)).bg(gpui::rgb(tokens.border_subtle))
 }
 
 /// 浮层落影：右键菜单、下拉浮层这类悬浮小面板共用的投影。悬浮面板盖在
 /// 内容上，靠影子读出层级；颜色走 `shadow_popover` token，深浅主题各自推导。
-pub fn popover_shadow(tokens: &crate::theme::UiTokens) -> Vec<gpui::BoxShadow> {
+pub fn popover_shadow(tokens: &UiTokens) -> Vec<gpui::BoxShadow> {
   vec![
     gpui::BoxShadow::new(px(0.), px(6.), gpui::rgba(tokens.shadow_popover).into())
       .blur_radius(px(16.))
@@ -147,7 +175,7 @@ fn scaled_1024(mut value: f64, unit_count: usize) -> (f64, usize) {
 }
 
 /// 字节数的紧凑展示：按 1024 进位，B 以上保留一位小数。
-/// 底栏指标（`views::shell`）与本地探针面板（`local::probe_panel`，ADR-028）共用这一口径。
+/// 底栏指标（`views::shell`）与探针面板（`views::probe_panel`，ADR-028）共用这一口径。
 pub fn human_bytes(bytes: u64) -> String {
   const UNITS: [&str; 6] = ["B", "KB", "MB", "GB", "TB", "PB"];
   let (value, unit) = scaled_1024(bytes as f64, UNITS.len());
@@ -163,7 +191,7 @@ pub fn human_rate(bytes_per_sec: f64) -> String {
   const UNITS: [&str; 6] = ["B/s", "KB/s", "MB/s", "GB/s", "TB/s", "PB/s"];
   let (value, unit) = scaled_1024(bytes_per_sec.max(0.), UNITS.len());
   if unit == 0 {
-    format!("{value:.0} {}", UNITS[unit])
+    format!("{value:.0} B/s")
   } else {
     format!("{value:.1} {}", UNITS[unit])
   }
@@ -171,7 +199,7 @@ pub fn human_rate(bytes_per_sec: f64) -> String {
 
 #[cfg(test)]
 mod tests {
-  use super::{human_bytes, human_rate};
+  use super::{DEFAULT_UI_FONT_SIZE, human_bytes, human_rate, space, text, ui_rems};
 
   #[test]
   fn bytes_scale_by_1024_with_one_decimal() {
@@ -187,5 +215,40 @@ mod tests {
     assert_eq!(human_rate(0.), "0 B/s");
     assert_eq!(human_rate(340. * 1024.), "340.0 KB/s");
     assert_eq!(human_rate(-5.), "0 B/s");
+  }
+
+  /// 间距档位严格递增且互不相同（2/4/6/8/12/16/24）：档位之间必须可
+  /// 分辨，否则归一就没有意义。
+  #[test]
+  fn spacing_tiers_are_ascending_and_distinct() {
+    let tiers = [
+      space::XXS,
+      space::XS,
+      space::SM,
+      space::MD,
+      space::LG,
+      space::XL,
+      space::XXL,
+    ];
+    for pair in tiers.windows(2) {
+      assert!(pair[0] < pair[1], "间距档位必须严格递增：{pair:?}");
+    }
+  }
+
+  /// 字号档位严格递增且互不相同（10/11/12/14）：语义角色要能被眼睛区分。
+  #[test]
+  fn text_tiers_are_ascending_and_distinct() {
+    let tiers = [text::CAPTION, text::META, text::BODY, text::TITLE];
+    for pair in tiers.windows(2) {
+      assert!(pair[0] < pair[1], "字号档位必须严格递增：{pair:?}");
+    }
+  }
+
+  /// 正文档就是根字号基准：`ui_rems(BODY)` 恒等于 1rem，界面字号缩放
+  /// 才能以正文为锚整体生效。
+  #[test]
+  fn body_text_maps_to_one_rem() {
+    assert_eq!(ui_rems(text::BODY).0, 1.0);
+    assert_eq!(text::BODY, DEFAULT_UI_FONT_SIZE);
   }
 }

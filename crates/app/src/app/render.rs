@@ -14,15 +14,16 @@ use crate::views::shell;
 use crate::views::theme_picker;
 use crate::views::title_bar;
 use crate::workspace::SplitAxis;
-use zhimaterm_base::font;
-use zhimaterm_base::input::{
+use zhimaterm_ui::font;
+use zhimaterm_ui::icon;
+use zhimaterm_ui::keys::{
   CloseSession, FocusSidebar, NewSession, NextSession, OpenGallery, OpenRunPanel, OpenSearch, OpenSettings,
   OpenShortcuts, PrevSession, ShowAbout, SplitDown, SplitRight, ToggleSftp,
 };
-use zhimaterm_base::ui::icon;
-use zhimaterm_base::ui::menu;
-use zhimaterm_base::ui::overlay::{KeyHandling, overlay_host};
-use zhimaterm_base::ui::{panel, ui_rems};
+use zhimaterm_ui::menu;
+use zhimaterm_ui::overlay::{KeyHandling, overlay_host};
+use zhimaterm_ui::text;
+use zhimaterm_ui::{panel, ui_rems};
 
 use super::modals::theme_picker_actions;
 use super::{SidebarSegment, Tab, ZhimaTermApp};
@@ -45,7 +46,7 @@ struct DragGhost {
 
 impl Render for DragGhost {
   fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-    let tokens = zhimaterm_base::theme::tokens(cx);
+    let tokens = zhimaterm_ui::theme::tokens(cx);
     shell::render_sidebar_row(&tokens, &self.session.label, true, false, false)
       .w(px(self.session.width))
       .opacity(0.85)
@@ -68,7 +69,7 @@ impl ZhimaTermApp {
     open: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     cx: &mut Context<Self>,
   ) -> gpui::Stateful<gpui::Div> {
-    let tokens = zhimaterm_base::theme::tokens(cx);
+    let tokens = zhimaterm_ui::theme::tokens(cx);
     shell::header_button(
       &tokens,
       id,
@@ -78,7 +79,7 @@ impl ZhimaTermApp {
         open(this, window, cx)
       }),
     )
-    .tooltip(zhimaterm_base::ui::tooltip::tip(tip))
+    .tooltip(zhimaterm_ui::tooltip::tip(tip))
     .child(icons::icon(icon).text_color(gpui::rgb(color)))
     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
   }
@@ -112,7 +113,7 @@ impl ZhimaTermApp {
     viewport: Size<Pixels>,
     cx: &mut Context<Self>,
   ) -> Vec<gpui::AnyElement> {
-    let tokens = zhimaterm_base::theme::tokens(cx);
+    let tokens = zhimaterm_ui::theme::tokens(cx);
     let app = cx.entity();
     let rename = Rc::new(move |window: &mut Window, cx: &mut gpui::App| {
       app.update(cx, |this, cx| {
@@ -166,7 +167,7 @@ impl ZhimaTermApp {
     let area = self.pane_area.get();
     let actions = self.pane_area_actions(cx);
     Some(panes::render_area(
-      &zhimaterm_base::theme::tokens(cx),
+      &zhimaterm_ui::theme::tokens(cx),
       tab_index,
       area,
       &tab.tree,
@@ -224,7 +225,7 @@ impl ZhimaTermApp {
 
 impl Render for ZhimaTermApp {
   fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-    let tokens = zhimaterm_base::theme::tokens(cx);
+    let tokens = zhimaterm_ui::theme::tokens(cx);
     // 窗口标题跟随当前标签聚焦格的标题
     let title = tab_title(self, cx);
     if self.applied_title != title {
@@ -273,7 +274,7 @@ impl Render for ZhimaTermApp {
             .role(Role::ListItem)
             .aria_label(label.clone())
             .aria_selected(index == self.active)
-            .tooltip(zhimaterm_base::ui::tooltip::tip(label.clone()))
+            .tooltip(zhimaterm_ui::tooltip::tip(label.clone()))
             .on_mouse_down(
               MouseButton::Left,
               cx.listener(move |this, _, window, cx| {
@@ -351,13 +352,13 @@ impl Render for ZhimaTermApp {
           .gap(px(6.))
           .child(
             div()
-              .text_size(ui_rems(11.))
+              .text_size(ui_rems(text::META))
               .text_color(gpui::rgb(tokens.fg_muted))
               .child("无匹配会话"),
           )
           .child(
             panel::clickable_named(&tokens, "clear-session-filter", "清空搜索", clear)
-              .text_size(ui_rems(11.))
+              .text_size(ui_rems(text::META))
               .text_color(gpui::rgb(tokens.accent))
               .hover(|style| style.text_color(gpui::rgb(tokens.fg_bright)))
               .child("清空搜索"),
@@ -446,14 +447,14 @@ impl Render for ZhimaTermApp {
         .px(px(8.))
         .py(px(3.))
         .rounded(px(4.))
-        .text_size(ui_rems(11.))
+        .text_size(ui_rems(text::META))
         .flex()
         .items_center()
         .gap(px(4.))
         .when(active, |segment| {
           segment
             .bg(gpui::rgb(tokens.bg_accent))
-            .text_color(gpui::rgb(zhimaterm_base::theme::readable_on(tokens.bg_accent)))
+            .text_color(gpui::rgb(zhimaterm_ui::theme::readable_on(tokens.bg_accent)))
         })
         .when(!active, |segment| {
           segment
@@ -514,7 +515,7 @@ impl Render for ZhimaTermApp {
     let sidebar_resize_listeners = self.sidebar_resizing.is_some().then(|| {
       let app = cx.entity();
       let app_on_up = app.clone();
-      zhimaterm_base::ui::canvas::mouse_listener_canvas(
+      zhimaterm_ui::canvas::mouse_listener_canvas(
         move |event, _, cx| {
           let x = f32::from(event.position.x);
           app.update(cx, |this, cx| this.resize_sidebar_to(x, cx));
@@ -686,12 +687,12 @@ impl Render for ZhimaTermApp {
       // 侧栏右键菜单的遮罩与浮层：在侧栏与终端区之上、浮层栈之下
       .children(sidebar_menu)
       // 回执 toast 在内容之上、浮层栈之下：模态打开时不盖住确认对话框。
-      .children(zhimaterm_base::ui::toast::host(cx))
+      .children(zhimaterm_ui::toast::host(cx))
       // 浮层栈按栈序挂在根部末尾（ADR-044）：栈序即 z 序，遮罩、焦点壳
       // 与卡片组装统一在栈层；键裁决/遮罩点击经同一通道派发回栈服务
       .children({
         let dispatch = Rc::new(|handling: KeyHandling, window: &mut Window, cx: &mut App| {
-          zhimaterm_base::ui::overlay::overlay_dispatch(handling, window, cx);
+          zhimaterm_ui::overlay::overlay_dispatch(handling, window, cx);
         });
         overlay_host(cx)
           .read(cx)
@@ -718,7 +719,7 @@ impl Render for ZhimaTermApp {
 }
 
 /// 运行 / SFTP 段在会话类型不支持或面板未就绪时的空态。
-fn sidebar_empty(tokens: &zhimaterm_base::theme::UiTokens, title: &str, note: &str) -> gpui::Div {
+fn sidebar_empty(tokens: &zhimaterm_ui::theme::UiTokens, title: &str, note: &str) -> gpui::Div {
   div()
     .flex_1()
     .h_full()
@@ -730,13 +731,13 @@ fn sidebar_empty(tokens: &zhimaterm_base::theme::UiTokens, title: &str, note: &s
     .px(px(16.))
     .child(
       div()
-        .text_size(ui_rems(12.))
+        .text_size(ui_rems(text::BODY))
         .text_color(gpui::rgb(tokens.fg_muted))
         .child(title.to_owned()),
     )
     .child(
       div()
-        .text_size(ui_rems(11.))
+        .text_size(ui_rems(text::META))
         .text_color(gpui::rgb(tokens.fg_faint))
         .text_center()
         .child(note.to_owned()),

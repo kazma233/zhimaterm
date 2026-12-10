@@ -14,9 +14,10 @@ use std::time::Duration;
 use gpui::prelude::*;
 use gpui::{ClickEvent, ElementId, FocusHandle, MouseButton, Role, SharedString, Window, div, px};
 
+use crate::text;
 use crate::theme::{UiTokens, readable_on};
-use crate::ui::tooltip;
-use crate::ui::{focus_ring, radius, space, ui_rems};
+use crate::tooltip;
+use crate::{focus_ring, radius, space, ui_rems};
 
 /// 按钮基座：点击语义、键盘焦点与焦点环在这里统一（按下后拖出去松开不触发，
 /// 按下在别处拖进来松开也不触发），外观由调用方在返回的元素上继续叠加。
@@ -64,7 +65,7 @@ pub fn row_action(
     .px(px(space::SM))
     .py(px(space::XXS))
     .rounded(px(radius::CONTROL))
-    .text_size(ui_rems(11.))
+    .text_size(ui_rems(text::META))
     .text_color(gpui::rgb(color))
     .hover(|style| style.bg(gpui::rgb(tokens.bg_hover)))
     .active(|style| style.bg(gpui::rgb(tokens.bg_pressed)))
@@ -112,7 +113,7 @@ pub fn info_hint(
     .child(
       gpui::svg()
         .data(INFO_ICON.as_bytes())
-        .size(ui_rems(12.))
+        .size(ui_rems(text::BODY))
         .text_color(gpui::rgb(tokens.fg_muted))
         .hover(|style| style.text_color(gpui::rgb(tokens.fg))),
     )
@@ -248,7 +249,7 @@ pub fn key_badge(tokens: &UiTokens, text: &str) -> gpui::Div {
     .rounded(px(3.))
     .bg(gpui::rgb(tokens.bg_badge))
     .text_color(gpui::rgb(tokens.fg_badge))
-    .text_size(ui_rems(10.))
+    .text_size(ui_rems(text::CAPTION))
     .child(text.to_owned())
 }
 
@@ -285,7 +286,7 @@ pub fn segmented(
       .px(px(8.))
       .py(px(3.))
       .rounded(px(4.))
-      .text_size(ui_rems(11.))
+      .text_size(ui_rems(text::META))
       .when(selected, |segment| {
         segment
           .bg(gpui::rgb(tokens.bg_accent))
@@ -339,28 +340,28 @@ pub fn checkbox(
         .child(
           box_style(div())
             .flex_none()
-            .w(ui_rems(14.))
-            .h(ui_rems(14.))
+            .w(ui_rems(text::TITLE))
+            .h(ui_rems(text::TITLE))
             .rounded(px(4.))
             .flex()
             .items_center()
             .justify_center()
             .when(checked, |it| {
-              it.child(crate::ui::icon::check(10., readable_on(tokens.bg_accent)))
+              it.child(crate::icon::check(10., readable_on(tokens.bg_accent)))
             }),
         )
         .child(
           // 控件标签档（11rem，与各表单开关行的标题一致）——不是卡片标题
           // 档（13rem），勾选框是行内控件，标题不该比正文说明大两档
           div()
-            .text_size(ui_rems(11.))
+            .text_size(ui_rems(text::META))
             .text_color(gpui::rgb(tokens.fg))
             .child(title.to_owned()),
         ),
     )
     // 说明文字与勾选框左缘平齐：占满行宽自然换行，不缩进到标题下方
     .when(!description.is_empty(), |group| {
-      group.child(crate::ui::card::label(tokens, description))
+      group.child(crate::card::label(tokens, description))
     })
 }
 
@@ -380,14 +381,14 @@ fn button(
     // 内边距走 ui_rems（与文字、输入框同口径）：界面字号调大时留白跟着缩放，
     // 不会出现文字变大而框不动；py 与输入框同值，自然高度落在 CONTROL_HEIGHT
     // 一带，动作区里按钮与上方的输入框同排不再胖一圈
-    .px(ui_rems(10.))
+    .px(ui_rems(text::CAPTION))
     .py(ui_rems(3.))
     .rounded(px(radius::CONTROL_LG))
     .border_1()
     .flex()
     .items_center()
     .gap(px(space::XS))
-    .text_size(ui_rems(12.))
+    .text_size(ui_rems(text::BODY))
     .child(label.to_owned());
 
   if let Some(shortcut) = shortcut {
@@ -399,7 +400,7 @@ fn button(
 /// 错误提示行。
 pub fn error_line(tokens: &UiTokens, message: &str) -> gpui::Div {
   div()
-    .text_size(ui_rems(11.))
+    .text_size(ui_rems(text::META))
     .text_color(gpui::rgb(tokens.danger_text))
     .child(message.to_owned())
 }
@@ -414,13 +415,13 @@ pub fn section_header(tokens: &UiTokens, title: &str, note: Option<&str>) -> gpu
     .gap(px(6.))
     .child(
       div()
-        .text_size(ui_rems(11.))
+        .text_size(ui_rems(text::META))
         .text_color(gpui::rgb(tokens.fg_secondary))
         .child(title.to_owned()),
     )
     .children(note.map(|note| {
       div()
-        .text_size(ui_rems(10.))
+        .text_size(ui_rems(text::CAPTION))
         .text_color(gpui::rgb(tokens.fg_faint))
         .child(note.to_owned())
     }))

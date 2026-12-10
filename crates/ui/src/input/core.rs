@@ -17,7 +17,7 @@ use gpui::{
 };
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::ui::scrollbar;
+use crate::scrollbar;
 
 actions!(
   text_input,
@@ -1060,7 +1060,7 @@ pub(crate) trait TextWidget: EntityInputHandler + Focusable + Render {
       // 不依赖 flex_1
       .when(multiline, |d| d.flex_1().h_full())
       .when(!multiline, |d| {
-        d.h(crate::ui::ui_rems(crate::ui::CONTROL_HEIGHT)).items_center()
+        d.h(crate::ui_rems(crate::CONTROL_HEIGHT)).items_center()
       })
       // 多行内容超出框高时裁剪,滚出视口的部分由滚动偏移控制
       .overflow_hidden()
@@ -1086,10 +1086,10 @@ pub(crate) trait TextWidget: EntityInputHandler + Focusable + Render {
         gpui::rgb(border)
       })
       .rounded(px(5.))
-      .px(crate::ui::ui_rems(super::PADDING_X))
-      .py(crate::ui::ui_rems(super::PADDING_Y))
-      .line_height(crate::ui::ui_rems(super::LINE_HEIGHT))
-      .text_size(crate::ui::ui_rems(super::FONT_SIZE))
+      .px(crate::ui_rems(super::PADDING_X))
+      .py(crate::ui_rems(super::PADDING_Y))
+      .line_height(crate::ui_rems(super::LINE_HEIGHT))
+      .text_size(crate::ui_rems(super::FONT_SIZE))
       .text_color(gpui::rgb(text_color));
     // 聚焦时不再叠悬停色,否则悬停会把高亮盖掉,看起来像没聚焦;
     // 错误态同理,悬停不得盖掉红色警示
@@ -2148,7 +2148,7 @@ mod tests {
   /// 职责,不进本用例。
   #[gpui::test]
   fn single_line_input_releases_vertical_and_enter_keys(cx: &mut gpui::TestAppContext) {
-    use crate::ui::input::TextInput;
+    use crate::input::TextInput;
     use std::cell::RefCell;
 
     let bubbled: std::rc::Rc<RefCell<Vec<String>>> = Default::default();

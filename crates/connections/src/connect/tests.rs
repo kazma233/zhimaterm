@@ -20,7 +20,7 @@ use super::{ConnectForm, ConnectModal, ConnectToggle, ConnectView, Field, FormEr
 #[gpui::test]
 fn field_errors_live_on_inputs_and_revalidate_on_edit(cx: &mut gpui::TestAppContext) {
   let form = cx.update(|cx| {
-    let font = zhimaterm_base::font::terminal_font("monospace");
+    let font = zhimaterm_ui::font::terminal_font("monospace");
     cx.new(|cx| ConnectForm::new(font, cx))
   });
   {
@@ -147,7 +147,7 @@ fn field_errors_live_on_inputs_and_revalidate_on_edit(cx: &mut gpui::TestAppCont
 fn loaded_entry_keeps_errors_written_after_load(cx: &mut gpui::TestAppContext) {
   use crate::connections::{SavedConnection, SavedCredentials, SavedJump};
 
-  let font = zhimaterm_base::font::terminal_font("monospace");
+  let font = zhimaterm_ui::font::terminal_font("monospace");
   let form = cx.new(|cx| ConnectForm::new(font, cx));
   let saved = SavedConnection {
     id: crate::connections::new_id(),
@@ -201,7 +201,7 @@ fn loaded_entry_keeps_errors_written_after_load(cx: &mut gpui::TestAppContext) {
 /// 重算，且跳板目标的 `user@` 禁令与提交共用同一规则——改端口不丢禁令。
 #[gpui::test]
 fn jump_field_errors_survive_their_own_notifications(cx: &mut gpui::TestAppContext) {
-  let font = zhimaterm_base::font::terminal_font("monospace");
+  let font = zhimaterm_ui::font::terminal_font("monospace");
   let form = cx.new(|cx| ConnectForm::new(font, cx));
 
   form.update(cx, |form, cx| {
@@ -267,7 +267,7 @@ fn jump_field_errors_survive_their_own_notifications(cx: &mut gpui::TestAppConte
 /// 回到新建态是程序化清空，不是用户编辑：空表单不预报必填错误。
 #[gpui::test]
 fn reset_new_does_not_pre_report_required_fields(cx: &mut gpui::TestAppContext) {
-  let font = zhimaterm_base::font::terminal_font("monospace");
+  let font = zhimaterm_ui::font::terminal_font("monospace");
   let form = cx.new(|cx| ConnectForm::new(font, cx));
   form.update(cx, |form, cx| {
     form.host.update(cx, |input, cx| input.set_text("a.example.com", cx));
@@ -368,7 +368,7 @@ fn target_of_saved_requires_enough_credentials() {
 fn jump_target_splits_host_and_port(cx: &mut gpui::TestAppContext) {
   use crate::connections::{SavedConnection, SavedCredentials, SavedJump};
   cx.update(|cx| {
-    let font = zhimaterm_base::font::terminal_font("monospace");
+    let font = zhimaterm_ui::font::terminal_font("monospace");
     let form = cx.new(|cx| ConnectForm::new(font, cx));
     form.update(cx, |form, cx| {
       form
@@ -557,7 +557,7 @@ fn target_parsing_uses_the_fields_as_is() {
 fn saved_entry_round_trips_through_load_saved(cx: &mut gpui::TestAppContext) {
   use crate::connections::{SavedConnection, SavedCredentials, SavedForward, SavedJump};
   cx.update(|cx| {
-    let font = zhimaterm_base::font::terminal_font("monospace");
+    let font = zhimaterm_ui::font::terminal_font("monospace");
     let form = cx.new(|cx| ConnectForm::new(font, cx));
     let saved = SavedConnection {
       id: crate::connections::new_id(),
@@ -607,7 +607,7 @@ fn saved_entry_round_trips_through_load_saved(cx: &mut gpui::TestAppContext) {
 fn remembered_entry_saves_without_retyped_password_and_reveal_only_unmasks(cx: &mut gpui::TestAppContext) {
   use crate::connections::{SavedConnection, SavedCredentials};
   cx.update(|cx| {
-    let font = zhimaterm_base::font::terminal_font("monospace");
+    let font = zhimaterm_ui::font::terminal_font("monospace");
     let form = cx.new(|cx| ConnectForm::new(font, cx));
     // 新建态：认证素材可以为空（ADR-048 修订，连接期问密码）；
     // remember 标记由保存折算派生，表单不再自持开关
@@ -666,7 +666,7 @@ fn remembered_entry_saves_without_retyped_password_and_reveal_only_unmasks(cx: &
 fn blank_name_normalizes_to_none(cx: &mut gpui::TestAppContext) {
   use crate::connections::{SavedConnection, SavedCredentials};
   cx.update(|cx| {
-    let font = zhimaterm_base::font::terminal_font("monospace");
+    let font = zhimaterm_ui::font::terminal_font("monospace");
     let form = cx.new(|cx| ConnectForm::new(font, cx));
     form.update(cx, |form, cx| {
       form.host.update(cx, |input, cx| input.set_text("a.example.com", cx));
@@ -713,7 +713,7 @@ fn every_section_is_reachable_without_folding(cx: &mut gpui::TestAppContext) {
   use crate::connections::{SavedConnection, SavedCredentials, SavedForward, SavedJump};
 
   cx.update(|cx| {
-    let font = zhimaterm_base::font::terminal_font("monospace");
+    let font = zhimaterm_ui::font::terminal_font("monospace");
 
     // 新建态：目标 4 + 认证 3 + 跳板 5（尚无转发规则）
     let form = cx.new(|cx| ConnectForm::new(font.clone(), cx));
@@ -783,7 +783,7 @@ fn every_section_is_reachable_without_folding(cx: &mut gpui::TestAppContext) {
 #[gpui::test]
 fn expand_host_fills_empty_fields_and_conflicts_report(cx: &mut gpui::TestAppContext) {
   cx.update(|cx| {
-    let font = zhimaterm_base::font::terminal_font("monospace");
+    let font = zhimaterm_ui::font::terminal_font("monospace");
     let form = cx.new(|cx| ConnectForm::new(font, cx));
     form.update(cx, |form, cx| {
       form
@@ -827,7 +827,7 @@ fn expand_host_fills_empty_fields_and_conflicts_report(cx: &mut gpui::TestAppCon
 #[gpui::test]
 fn keys_route_by_view(cx: &mut gpui::TestAppContext) {
   use gpui::{App, Window};
-  use zhimaterm_base::ui::overlay::{KeyHandling, ModalView};
+  use zhimaterm_ui::overlay::{KeyHandling, ModalView};
 
   let noop = Rc::new(|_: &mut Window, _: &mut App| {});
   let actions = ModalActions {
@@ -842,7 +842,7 @@ fn keys_route_by_view(cx: &mut gpui::TestAppContext) {
     close: noop,
   };
   cx.update(|cx| {
-    let font = zhimaterm_base::font::terminal_font("monospace");
+    let font = zhimaterm_ui::font::terminal_font("monospace");
     let form = cx.new(|cx| ConnectForm::new(font, cx));
     // 键裁决不读已保存连接,给个空源即可
     let saved = cx.new(|_| crate::connections::SavedSources::empty_for_test());
@@ -894,7 +894,7 @@ fn keys_route_by_view(cx: &mut gpui::TestAppContext) {
 #[cfg(test)]
 fn new_save_form(cx: &mut gpui::TestAppContext) -> gpui::Entity<ConnectForm> {
   cx.update(|cx| {
-    let font = zhimaterm_base::font::terminal_font("monospace");
+    let font = zhimaterm_ui::font::terminal_font("monospace");
     cx.new(|cx| ConnectForm::new(font, cx))
   })
 }

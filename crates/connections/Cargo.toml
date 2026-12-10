@@ -9,6 +9,7 @@ description = "ZhimaTerm SSH 连接管理域：连接表单与目标解析、保
 [dependencies]
 zhimaterm-base = { path = "../base" }
 zhimaterm-session = { path = "../session" }
+zhimaterm-ui = { path = "../ui" }
 anyhow = "1"
 gpui = { version = "=0.3.0" }
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service"] }

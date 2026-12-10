@@ -23,10 +23,11 @@ use gpui::{
 #[cfg(not(target_os = "windows"))]
 use gpui::WindowButton;
 
-use zhimaterm_base::theme::UiTokens;
 #[cfg(not(target_os = "windows"))]
-use zhimaterm_base::ui::icon;
-use zhimaterm_base::ui::ui_rems;
+use zhimaterm_ui::icon;
+use zhimaterm_ui::text;
+use zhimaterm_ui::theme::UiTokens;
+use zhimaterm_ui::ui_rems;
 
 /// 顶栏高度：定值像素。红绿灯与窗口控制按钮都不随界面字号缩放，跟随缩放
 /// 只会让三平台高度与按钮命中区失配。
@@ -123,11 +124,11 @@ pub fn render(
     .whitespace_nowrap()
     .text_ellipsis()
     .px(px(6.))
-    .text_size(ui_rems(12.))
+    .text_size(ui_rems(text::BODY))
     .text_color(gpui::rgb(tokens.fg_secondary))
     .children(title_tip.clone());
   if let Some(tip) = title_tip {
-    title_el = title_el.tooltip(zhimaterm_base::ui::tooltip::tip(tip));
+    title_el = title_el.tooltip(zhimaterm_ui::tooltip::tip(tip));
   }
   let bar = bar.child(title_el);
   let bar = bar.child(

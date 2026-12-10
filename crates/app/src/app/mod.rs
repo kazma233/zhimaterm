@@ -31,12 +31,12 @@ use crate::views::shell;
 use crate::views::terminal_view::TerminalView;
 use crate::views::theme_picker::ThemePicker;
 use crate::workspace::{self, PaneId};
-use zhimaterm_base::font::{self, CellMetrics, FontConfig};
-use zhimaterm_base::ui::input::TextInput;
-use zhimaterm_base::ui::menu;
-use zhimaterm_base::ui::overlay::{KeyHandling, ModalView};
 use zhimaterm_connections::connections;
 use zhimaterm_connections::connections::SavedSources;
+use zhimaterm_ui::font::{self, CellMetrics, FontConfig};
+use zhimaterm_ui::input::TextInput;
+use zhimaterm_ui::menu;
+use zhimaterm_ui::overlay::{KeyHandling, ModalView};
 
 use self::sessions::REAP_INTERVAL_MS;
 
@@ -210,12 +210,12 @@ impl ZhimaTermApp {
     let ui_font_size = settings_store
       .settings()
       .map(|store| store.ui_font_size_or_default())
-      .unwrap_or(zhimaterm_base::ui::DEFAULT_UI_FONT_SIZE);
+      .unwrap_or(zhimaterm_ui::DEFAULT_UI_FONT_SIZE);
     let ui_font_family = settings_store.settings().and_then(|store| store.ui_font_family.clone());
     // 界面字号就是 rem 根：界面文字全部用 rem 标定，这里设一次全局生效
     window.set_rem_size(px(ui_font_size));
     // 主题按保存的名字装载；名字不存在（手改坏）回落默认
-    zhimaterm_base::theme::init(settings_store.settings().and_then(|s| s.theme.as_deref()), cx);
+    zhimaterm_ui::theme::init(settings_store.settings().and_then(|s| s.theme.as_deref()), cx);
     // 编辑器档位（ADR-055）解释一次存壳：新会话建立与设置应用都从这里带
     let text_editor = crate::editor::EditorChoice::from_setting(
       settings_store.settings().and_then(|store| store.text_editor.as_deref()),
@@ -276,13 +276,13 @@ impl ZhimaTermApp {
     }
     // 浮层栈（ADR-044 修订）建在窗口级 Global：任意层经 `ui::overlay` 的
     // 原语呼出，本实体只是栈的消费方（读栈顶、装配渲染）。
-    zhimaterm_base::ui::overlay::overlay_init(cx);
+    zhimaterm_ui::overlay::overlay_init(cx);
     // 窗口级回执 toast：视图只推文案，宿主挂在根层（见 ui::toast）。
-    zhimaterm_base::ui::toast::init(cx);
+    zhimaterm_ui::toast::init(cx);
     // 入栈互斥（ADR-044 单点写入的联动）：任何层入栈都收起锚定浮层
     // （主题下拉 + 侧栏右键菜单），等价两者的「点外部收起」。钩子经
     // AppRoot 回到本实体执行——anchored 状态的所有者在这里。
-    zhimaterm_base::ui::overlay::overlay_on_open(
+    zhimaterm_ui::overlay::overlay_on_open(
       Rc::new(|_window, cx| {
         let root = cx.global::<AppRoot>().0.clone();
         root.update(cx, |app, cx| {
@@ -396,17 +396,17 @@ impl ZhimaTermApp {
   /// 各视图）不经本方法，它们经钩子回到这里收起锚定浮层。
   pub(super) fn overlay_open(&mut self, view: Box<dyn ModalView>, window: &mut Window, cx: &mut Context<Self>) {
     self.dismiss_anchored();
-    zhimaterm_base::ui::overlay::overlay_open_without_hooks(view, window, cx);
+    zhimaterm_ui::overlay::overlay_open_without_hooks(view, window, cx);
   }
 
   /// 出栈栈顶并归还焦点（关闭路径统一走这里，ADR-043 归还单点）。
   pub(super) fn overlay_close_top(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-    zhimaterm_base::ui::overlay::overlay_close_top(window, cx);
+    zhimaterm_ui::overlay::overlay_close_top(window, cx);
   }
 
   /// 执行一层给出的键裁决或遮罩点击语义（键盘、遮罩、按钮共用同一通道）。
-  /// Action 推迟到下一帧执行的原因与约束见 [`zhimaterm_base::ui::overlay::overlay_dispatch`]。
+  /// Action 推迟到下一帧执行的原因与约束见 [`zhimaterm_ui::overlay::overlay_dispatch`]。
   pub(super) fn overlay_dispatch(&mut self, handling: KeyHandling, window: &mut Window, cx: &mut Context<Self>) {
-    zhimaterm_base::ui::overlay::overlay_dispatch(handling, window, cx);
+    zhimaterm_ui::overlay::overlay_dispatch(handling, window, cx);
   }
 }

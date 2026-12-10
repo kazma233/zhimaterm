@@ -26,18 +26,18 @@ use gpui::{App, AppContext, Bounds, WindowBounds, WindowOptions, point, px, size
 #[cfg(target_os = "macos")]
 use gpui::{Menu, MenuItem, SystemMenuType};
 #[cfg(target_os = "macos")]
-use zhimaterm_base::input::{
-  CloseSession, FocusSidebar, NewSession, NextSession, OpenRunPanel, OpenSearch, OpenSettings, OpenShortcuts,
-  PrevSession, ShowAbout, ToggleSftp,
-};
-#[cfg(target_os = "macos")]
-use zhimaterm_base::ui::input::{
+use zhimaterm_ui::input::{
   Copy as InputCopy, Cut as InputCut, Paste as InputPaste, Redo as InputRedo, SelectAll as InputSelectAll,
   Undo as InputUndo,
 };
+#[cfg(target_os = "macos")]
+use zhimaterm_ui::keys::{
+  CloseSession, FocusSidebar, NewSession, NextSession, OpenRunPanel, OpenSearch, OpenSettings, OpenShortcuts,
+  PrevSession, ShowAbout, ToggleSftp,
+};
 
 use app::ZhimaTermApp;
-use zhimaterm_base::input::{Quit, app_key_bindings};
+use zhimaterm_ui::keys::{Quit, app_key_bindings};
 
 fn main() {
   // hook helper 是 Agent 子进程里的内部 CLI：必须在诊断与 GUI 初始化之前
@@ -67,7 +67,7 @@ fn main() {
     cx.bind_keys(app_key_bindings());
     // 输入组件的编辑键位（选区、剪贴板、撤销重做、多行换行等）：
     // 命中即被输入框消费，终端等其他焦点位置没有处理器时按键回落给 on_key_down
-    cx.bind_keys(zhimaterm_base::ui::input::bindings());
+    cx.bind_keys(zhimaterm_ui::input::bindings());
     cx.on_action::<Quit>(|_, cx| cx.quit());
     #[cfg(target_os = "macos")]
     set_app_menu(cx);
@@ -192,6 +192,6 @@ fn help_menu_items() -> Vec<MenuItem> {
   let mut items = vec![MenuItem::action("快捷键", OpenShortcuts)];
   // 组件 gallery 只给开发构建：正式用户不需要一个展示内部控件的入口。
   #[cfg(debug_assertions)]
-  items.push(MenuItem::action("界面组件（调试）", zhimaterm_base::input::OpenGallery));
+  items.push(MenuItem::action("界面组件（调试）", zhimaterm_ui::keys::OpenGallery));
   items
 }

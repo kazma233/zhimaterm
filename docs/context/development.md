@@ -129,7 +129,8 @@ manifest 保持纯声明，不写选型说明；新增或更换依赖时同步�
 ### crate 总览
 
 ```
-crates/base         zhimaterm-base         叶子与基础层
+crates/base         zhimaterm-base         基础层（纯数据与语义，零 UI 框架依赖）
+crates/ui           zhimaterm-ui           界面层基础（gpui 只允许出现在本 crate 与 app）
 crates/terminal     zhimaterm-terminal     终端模型（零 gpui 直接引用）
 crates/local        zhimaterm-local        本地终端域（PTY/Shell/WSL/探针）
 crates/recording    zhimaterm-recording    会话留痕域（任务/操作历史）
@@ -138,9 +139,11 @@ crates/connections  zhimaterm-connections  SSH 连接管理域（不实现 SSH �
 crates/app          zhimaterm-app          外壳与视图（workspace 唯一 bin，bin 名 zhimaterm）
 ```
 
-依赖边：`app → connections → session → terminal → base`；`session → local`
-（只依赖 base，机制保持叶子地位）；`recording` 是只被 app 消费的叶域
-（操作记录模型与模态）；app 另可用全部 crate。SSH 协议本体（libssh2 会话、认证、pump）在
+依赖边：`app → connections → session → terminal → base`、`app/connections →
+ui → base`；`session → local`（只依赖 base，机制保持叶子地位）；`recording`
+是只被 app 消费的叶域（操作记录模型）。gpui 只出现在 `ui` 与 `app`；
+`connections` 的表单实体保留 gpui（记录在案的例外，ADR-007 修订十四）。
+app 另可用全部 crate。SSH 协议本体（libssh2 会话、认证、pump）在
 `zhimaterm-session` 的 `transport::ssh`，连接的表单/保存/钥匙串在
 `zhimaterm-connections`。
 
@@ -149,20 +152,34 @@ crates/app          zhimaterm-app          外壳与视图（workspace 唯一 bi
 ```
 config_paths.rs            应用配置目录（主机密钥记录与保存的连接都在这里）
 diagnostics.rs             进程诊断：按次运行文件日志、panic hook 与崩溃报告（ADR-068）
-font.rs                    字体领域：等宽候选实测、回退链、格尺寸测量（CellMetrics）与默认字号
-input.rs                   输入提取与语义类型：KeyInput、鼠标手势、快捷键绑定（keymap）与滚轮判定
+input.rs                   终端输入语义的纯数据类型：KeyInput、鼠标手势、滚轮方向；
+                           gpui 事件桥与快捷键表在 zhimaterm-ui::keys（ADR-007 修订十四）
 wake.rs                    唤醒管道：WakeupHandle/WakeupRead/wakeup_pair 与 WakingSender；
                            std+libc 自包含，SFTP 与会话传输共用（断开 sftp → session 反向边）
-theme/                     配色方案、内置主题表、UI token 推导与进程级主题状态（ADR-022）；
-                           只依赖 gpui，不引用 ui/views/session
-ui/                        自己写的 UI 组件（与终端无关，可被别处直接复用）
-ui/input/                  文本输入组件：调色板、表单行助手（field）与模块组装；core.rs 编辑核心，ime.rs IME 状态机
-ui/overlay.rs              统一浮层栈：全窗口模态唯一归属，栈序即 z 序（ADR-043/044）
-ui/dialog.rs               通用确认/输入/密码对话框（ADR-044/048）
-ui/card.rs / panel.rs / menu.rs / select.rs   卡片四区、模态遮罩与按钮、右键菜单、收起式下拉；panel 另有说明按钮（标签/标题后的 ⓘ）
-ui/tooltip.rs               统一外观的 tooltip：短文案 tip 与限宽换行的长说明 note（悬停逻辑用 gpui 内置，自身拦截点击不穿透）
-ui/toast.rs                窗口级回执 toast：队列、去重、到期与根层渲染
-ui/canvas.rs               组件底座：鼠标监听、输入法处理器、bounds 记录
+theme/                     配色方案、内置主题表与 UI token 推导的纯数据（ADR-022）；
+                           零 gpui——进程级主题状态（init/current/tokens/set_theme）
+                           在 zhimaterm-ui::theme
+```
+
+### 界面层基础（`crates/ui/src/`，ADR-007 修订十四）
+
+```
+theme.rs                   进程级主题状态（gpui Global）：init/current/tokens/set_theme，
+                           主题纯数据的 UI 侧门面；set_theme 是唯一写入方
+font.rs                    字体领域：等宽候选实测、回退链、格尺寸测量（CellMetrics）与默认字号
+keys.rs                    gpui 事件 → 终端输入的桥：key_input/mouse_button/滚轮换算，
+                           应用快捷键表（actions、SHORTCUTS、keymap 绑定与设置页参考表同源）
+lib.rs                     设计尺度：text 字号档（caption/meta/body/title）、space 间距档、
+                           radius 圆角档、ui_rems、焦点环与浮层落影、human_bytes/human_rate
+input/                     文本输入组件：调色板、表单行助手（field）与模块组装；core.rs 编辑核心，ime.rs IME 状态机
+overlay.rs                 统一浮层栈：全窗口模态唯一归属，栈序即 z 序（ADR-043/044）
+dialog.rs                  通用确认/输入/密码对话框（ADR-044/048）
+card.rs / panel.rs / menu.rs / select.rs   卡片四区、模态遮罩与按钮、右键菜单、收起式下拉；panel 另有说明按钮（标签/标题后的 ⓘ）
+tooltip.rs                 统一外观的 tooltip：短文案 tip 与限宽换行的长说明 note（悬停逻辑用 gpui 内置，自身拦截点击不穿透）
+toast.rs                   窗口级回执 toast：队列、去重、到期与根层渲染
+canvas.rs                  组件底座：鼠标监听、输入法处理器、bounds 记录
+scrollbar/                 滚动条
+motion.rs                  动效 token（ADR-072）
 ```
 
 ### 终端模型（`crates/terminal/src/`）
@@ -192,16 +209,18 @@ wsl.rs                     WSL 分发版枚举与启动命令（ADR-021）；管
                            移动/默认用户）、在线候选解析与 /etc/wsl.conf 读写合并、
                            UTF-16LE 输出解码；纯同步子进程包装 + 纯解析，无线程调度
 probe/                     本地进程探针（ADR-028）：三平台采集与结束进程、树构建/过滤/端口合并
-probe_panel.rs             本地进程探针面板（ADR-028）
 bin/pty_probe.rs           Windows ConPTY e2e 探针（ADR-025）
 ```
+
+（探针面板视图在 `crates/app/src/views/probe_panel.rs`，ADR-007 修订十四。）
 
 ### 会话留痕域（`crates/recording/src/`）
 
 ```
-history.rs                 任务/操作的数据模型与全屏模态（ADR-044）；操作记录实体
-                           归终端视图（ADR-044 追加 2026-11-13 再修订），SFTP 任务的进度/终态由写入方折算
-                           成本域投影类型
+history.rs                 任务/操作的数据模型（ADR-044）；操作记录实体归终端视图
+                           （ADR-044 追加 2026-11-13 再修订），SFTP 任务的进度/终态由写入方折算
+                           成本域投影类型；模态视图在 `crates/app/src/views/history.rs`
+                           （ADR-007 修订十四）
 ```
 
 ### 会话域（`crates/session/src/`）
@@ -292,7 +311,7 @@ main.rs                    入口：开窗、应用菜单（⌘Q 退出）与退
 与 `views::grid` 都不持有会话，`app` 只做两者的转接。**字节级输入编码在 worker**：方向键、Home/End 依赖 `APP_CURSOR`，
 焦点上报依赖 `FOCUS_IN_OUT`，鼠标上报依赖 `MOUSE_REPORT_*`/`SGR_MOUSE`，模式只有 worker 持有
 （见 ADR-003 增补）。UI 侧只保留快捷键绑定与需要视图几何的换算（像素→格）：
-退出、会话、复制/粘贴在 `zhimaterm_base::input::app_key_bindings` 声明为 keymap 绑定，命中即派发 action
+退出、会话、复制/粘贴在 `zhimaterm_ui::keys::app_key_bindings` 声明为 keymap 绑定，命中即派发 action
 到挂载点（应用根元素或会话视图），按键因此不会进入会话视图的编码路径——新增应用级快捷键
 不需要改动会话视图。
 鼠标手势也是"只上报不判定"：UI 送上按下/移动/松开/滚轮与格坐标，由 worker 决定它变成

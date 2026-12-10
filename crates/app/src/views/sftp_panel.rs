@@ -22,13 +22,6 @@ use gpui::{
   ScrollStrategy, Window, div, px, uniform_list,
 };
 
-use zhimaterm_base::theme::{UiTokens, tokens};
-use zhimaterm_base::ui::WindowAction;
-use zhimaterm_base::ui::icon;
-use zhimaterm_base::ui::input::TextInput;
-use zhimaterm_base::ui::menu;
-use zhimaterm_base::ui::ui_rems;
-use zhimaterm_base::ui::{card, panel};
 use zhimaterm_recording::history::{
   ProgressUnit, SessionHistory, TaskItem, TaskOutcome, TaskProgress, TaskState, file_name_of,
 };
@@ -36,6 +29,14 @@ use zhimaterm_session::sftp::{
   RemoteEntry, RemoteFileType, SftpEvent, SftpEvents, SftpHandle, TaskId, TaskOutcome as SftpTaskOutcome,
   TaskProgress as SftpTaskProgress, remote_join,
 };
+use zhimaterm_ui::WindowAction;
+use zhimaterm_ui::icon;
+use zhimaterm_ui::input::TextInput;
+use zhimaterm_ui::menu;
+use zhimaterm_ui::text;
+use zhimaterm_ui::theme::{UiTokens, tokens};
+use zhimaterm_ui::ui_rems;
+use zhimaterm_ui::{card, panel};
 
 /// 请求-响应型删除落历史用的占位任务 id：这类条目不进运行区、不参与取消，
 /// 只躺在历史里（运行区按 id 找任务，pump 分配的 id 从 0 递增，不会相撞）。
@@ -823,13 +824,13 @@ impl Render for SftpPanelView {
         .gap(px(4.))
         .child(
           div()
-            .text_size(ui_rems(12.))
+            .text_size(ui_rems(text::BODY))
             .text_color(gpui::rgb(palette.fg_muted))
             .child("会话已结束"),
         )
         .child(
           div()
-            .text_size(ui_rems(11.))
+            .text_size(ui_rems(text::META))
             .text_color(gpui::rgb(palette.fg_muted))
             .child("SFTP 已随之关闭"),
         );
@@ -848,7 +849,7 @@ impl Render for SftpPanelView {
       .track_focus(&self.focus)
       .focus(|style| style.border_color(gpui::rgb(palette.border_focus)))
       .bg(gpui::rgb(palette.bg_panel))
-      .text_size(ui_rems(12.))
+      .text_size(ui_rems(text::BODY))
       .text_color(gpui::rgb(palette.fg))
       // 对话框与历史弹层开着时，Enter/Esc 从聚焦的输入框冒泡到这里
       .on_key_down(cx.listener(|panel, event: &KeyDownEvent, window, cx| {
@@ -922,7 +923,7 @@ impl Render for SftpPanelView {
       }
     }
     // 面板 bounds 每帧写入：菜单的容器内定位与夹取按它换算
-    column = column.child(zhimaterm_base::ui::canvas::bounds_recorder(self.panel_bounds.clone()));
+    column = column.child(zhimaterm_ui::canvas::bounds_recorder(self.panel_bounds.clone()));
     column
   }
 }
@@ -981,19 +982,15 @@ impl SftpPanelView {
               history.mark_seen();
               cx.notify();
             });
-            zhimaterm_base::ui::overlay::overlay_open(
-              Box::new(zhimaterm_recording::history::HistoryModal { history }),
-              window,
-              cx,
-            );
+            zhimaterm_ui::overlay::overlay_open(Box::new(crate::views::history::HistoryModal { history }), window, cx);
           }),
         )
         .px(px(6.))
         .py(px(2.))
         .rounded(px(4.))
         .bg(gpui::rgb(palette.bg_row))
-        .text_size(ui_rems(11.))
-        .tooltip(zhimaterm_base::ui::tooltip::tip("操作历史"))
+        .text_size(ui_rems(text::META))
+        .tooltip(zhimaterm_ui::tooltip::tip("操作历史"))
         .child("历史"),
       )
   }
@@ -1018,7 +1015,7 @@ impl SftpPanelView {
         .py(px(2.))
         .rounded(px(4.))
         .bg(gpui::rgb(palette.bg_row))
-        .text_size(ui_rems(11.))
+        .text_size(ui_rems(text::META))
         .flex()
         .items_center()
         .gap(px(3.))
@@ -1030,7 +1027,7 @@ impl SftpPanelView {
           .flex_1()
           .min_w(px(0.))
           .text_ellipsis()
-          .text_size(ui_rems(11.))
+          .text_size(ui_rems(text::META))
           .text_color(gpui::rgb(palette.fg_muted))
           .child(self.path.display().to_string()),
       )
@@ -1046,8 +1043,8 @@ impl SftpPanelView {
       .py(px(2.))
       .rounded(px(4.))
       .bg(gpui::rgb(palette.bg_row))
-      .text_size(ui_rems(11.))
-      .tooltip(zhimaterm_base::ui::tooltip::tip("刷新"))
+      .text_size(ui_rems(text::META))
+      .tooltip(zhimaterm_ui::tooltip::tip("刷新"))
       .child(if self.loading {
         "…".into_any_element()
       } else {
@@ -1065,7 +1062,7 @@ impl SftpPanelView {
         .child(
           div()
             .p(px(10.))
-            .text_size(ui_rems(11.))
+            .text_size(ui_rems(text::META))
             .text_color(gpui::rgb(palette.fg_muted))
             .child(if self.loading {
               "读取中…"
@@ -1171,13 +1168,13 @@ impl SftpPanelView {
           .flex_1()
           .min_w(px(0.))
           .text_ellipsis()
-          .text_size(ui_rems(11.))
+          .text_size(ui_rems(text::META))
           .child(name),
       )
       .child(
         div()
           .flex_none()
-          .text_size(ui_rems(10.))
+          .text_size(ui_rems(text::CAPTION))
           .text_color(gpui::rgb(palette.fg_muted))
           .child(size),
       )
@@ -1265,7 +1262,7 @@ impl SftpPanelView {
                 div()
                   .flex_1()
                   .min_w(px(0.))
-                  .text_size(ui_rems(11.))
+                  .text_size(ui_rems(text::META))
                   .child(task.label.clone()),
               )
               .child(
@@ -1279,7 +1276,7 @@ impl SftpPanelView {
                 )
                 .flex_none()
                 .px(px(6.))
-                .text_size(ui_rems(11.))
+                .text_size(ui_rems(text::META))
                 .text_color(gpui::rgb(palette.fg_secondary))
                 .child("取消"),
               ),
@@ -1293,14 +1290,14 @@ impl SftpPanelView {
                 div()
                   .flex_1()
                   .min_w(px(0.))
-                  .text_size(ui_rems(10.))
+                  .text_size(ui_rems(text::CAPTION))
                   .text_color(gpui::rgb(palette.fg_muted))
                   .child(task.current.clone().unwrap_or_default()),
               )
               .child(
                 div()
                   .flex_none()
-                  .text_size(ui_rems(10.))
+                  .text_size(ui_rems(text::CAPTION))
                   .text_color(gpui::rgb(palette.fg_muted))
                   .child(progress_text(task.unit, task.done, task.total)),
               ),
@@ -1318,7 +1315,7 @@ impl SftpPanelView {
         .flex_none()
         .px(px(10.))
         .py(px(4.))
-        .text_size(ui_rems(10.))
+        .text_size(ui_rems(text::CAPTION))
         .text_color(gpui::rgb(tokens.danger_text))
         .child(error.clone()),
     )
@@ -1415,15 +1412,16 @@ fn dialog_content(tokens: &UiTokens, label: &str, input: &Entity<TextInput>) -> 
 /// 确认弹窗的正文：完整路径按卡片宽度换行，不做省略截断——确认「删的是哪个
 /// 路径」时看不全路径就失去了确认的意义。
 fn confirm_content(tokens: &UiTokens, message: &str, warning: Option<&str>) -> gpui::Div {
-  let mut content = div()
-    .flex()
-    .flex_col()
-    .gap(px(6.))
-    .child(div().text_size(ui_rems(12.)).min_w(px(0.)).child(message.to_owned()));
+  let mut content = div().flex().flex_col().gap(px(6.)).child(
+    div()
+      .text_size(ui_rems(text::BODY))
+      .min_w(px(0.))
+      .child(message.to_owned()),
+  );
   if let Some(warning) = warning {
     content = content.child(
       div()
-        .text_size(ui_rems(10.))
+        .text_size(ui_rems(text::CAPTION))
         .text_color(gpui::rgb(tokens.danger_text))
         .child(warning.to_owned()),
     );
@@ -1457,7 +1455,7 @@ fn action_button(
     .py(px(3.))
     .rounded(px(4.))
     .bg(gpui::rgb(tokens.bg_row))
-    .text_size(ui_rems(11.))
+    .text_size(ui_rems(text::META))
     .text_color(gpui::rgb(tokens.fg))
     .hover(|style| style.bg(gpui::rgb(tokens.bg_row_hover)))
     .child(label.to_owned())

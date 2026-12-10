@@ -4,9 +4,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.98"
 license = "MIT"
-description = "ZhimaTerm 会话留痕域：任务/操作历史"
+description = "ZhimaTerm 会话留痕域：任务/操作历史（数据模型）"
 
 [dependencies]
-zhimaterm-base = { path = "../base" }
 chrono = "0.4"
-gpui = { version = "=0.3.0" }

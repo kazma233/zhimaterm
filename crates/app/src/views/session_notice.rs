@@ -7,11 +7,12 @@
 use gpui::prelude::*;
 use gpui::{App, Entity, Window, div, px};
 
-use zhimaterm_base::theme::UiTokens;
-use zhimaterm_base::ui::WindowAction;
-use zhimaterm_base::ui::input::TextInput;
-use zhimaterm_base::ui::{panel, ui_rems};
 use zhimaterm_session::TrustRequest;
+use zhimaterm_ui::WindowAction;
+use zhimaterm_ui::input::TextInput;
+use zhimaterm_ui::text;
+use zhimaterm_ui::theme::UiTokens;
+use zhimaterm_ui::{panel, ui_rems};
 
 /// 自动重连的展示数据；剩余秒数由每秒时钟现算。
 #[derive(Clone, Copy)]
@@ -51,7 +52,7 @@ fn block(tokens: &UiTokens, tone: Tone) -> gpui::Div {
     .flex_col()
     .gap(px(8.))
     .whitespace_normal()
-    .text_size(ui_rems(12.))
+    .text_size(ui_rems(text::BODY))
     .text_color(gpui::rgb(tokens.fg))
 }
 
