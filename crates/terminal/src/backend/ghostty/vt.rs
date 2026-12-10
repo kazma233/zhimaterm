@@ -1379,7 +1379,10 @@ mod tests {
     }
 
     let lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    log::set_boxed_logger(Box::new(Capture(lines.clone()))).expect("set capture logger");
+    // set_boxed_logger 全进程只能成功一次；logger 已被同进程其他捕获测试（或
+    // 诊断初始化）先行设置时沿用现有管道，不因重复设置 panic——没抢到时
+    // 下方断言会以空捕获失败，失败点仍留在测试自己的断言上。
+    let _ = log::set_boxed_logger(Box::new(Capture(lines.clone())));
     log::set_max_level(log::LevelFilter::Trace);
 
     let scope = b"term";
