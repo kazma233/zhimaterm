@@ -3,9 +3,7 @@
 //! 这些组件只认 [`super::theme`] 的 token，不认识任何业务类型（ADR-072）；
 //! 业务视图在 `crates/app` 里组合它们。
 
-use std::rc::Rc;
-
-use nsh_base::hover_card;
+use nsh_base::{button, checkbox, hover_card, menu_item, tab, tabs, tooltip};
 use nsh_core::{
   element::{AccessibilityRole, AnyElement, ImageSrc, input},
   prelude::*,
@@ -26,7 +24,7 @@ pub fn alpha(rgba: u32) -> AdaptiveColor {
 
 /// 主按钮：应用强调色底、可读前景色。
 pub fn primary_button(label: impl IntoReactive<SharedString>, on_press: impl Fn() + 'static) -> impl IntoElement {
-  view()
+  button()
     .h(px(26.0))
     .px(px(10.0))
     .items_center()
@@ -46,7 +44,7 @@ pub fn primary_button(label: impl IntoReactive<SharedString>, on_press: impl Fn(
 
 /// 次按钮：面板底与描边。
 pub fn secondary_button(label: impl IntoReactive<SharedString>, on_press: impl Fn() + 'static) -> impl IntoElement {
-  view()
+  button()
     .h(px(26.0))
     .px(px(10.0))
     .items_center()
@@ -68,7 +66,7 @@ pub fn secondary_button(label: impl IntoReactive<SharedString>, on_press: impl F
 /// 危险按钮：与 [`primary_button`] 同形，底色与文字走 danger 档；文字
 /// 用 `readable_on` 保证在彩底上的对比（`danger_text` 是对面板底调的）。
 pub fn danger_button(label: impl IntoReactive<SharedString>, on_press: impl Fn() + 'static) -> impl IntoElement {
-  view()
+  button()
     .h(px(26.0))
     .px(px(10.0))
     .items_center()
@@ -88,7 +86,7 @@ pub fn danger_button(label: impl IntoReactive<SharedString>, on_press: impl Fn()
 
 /// 小片按钮：工具栏里的紧凑动作（h24，设置 Hooks 页、钩子行）。
 pub fn chip_button(label: impl IntoReactive<SharedString>, on_press: impl Fn() + 'static) -> impl IntoElement {
-  view()
+  button()
     .h(px(24.0))
     .px(px(8.0))
     .items_center()
@@ -114,7 +112,7 @@ pub fn text_action(
   tint: impl Fn() -> AdaptiveColor + 'static,
   on_press: impl Fn() + 'static,
 ) -> impl IntoElement {
-  view()
+  button()
     .h(px(22.0))
     .px(px(6.0))
     .items_center()
@@ -160,7 +158,7 @@ pub fn error_text(message: impl IntoReactive<SharedString>) -> impl IntoElement 
 /// 分段切换容器：内衬底 + 内边距，子项是 [`segment`]。
 /// 内段圆角 3px 与容器同心（容器 rounded 5 − 内衬 2）。
 pub fn segment_bar(children: impl IntoElement) -> impl IntoElement {
-  view()
+  tabs()
     .flex_row()
     .gap(px(2.0))
     .p(px(2.0))
@@ -223,53 +221,31 @@ pub fn check_row(
   on_press: impl Fn() + 'static,
   hint: Option<SharedString>,
 ) -> AnyElement {
-  let checked_state = checked.clone();
-  let checked_border = checked.clone();
-  let checked_bg = checked.clone();
-  let checked_mark = checked.clone();
-  view()
+  let checked_prop = checked.clone();
+  let checked_mark = checked;
+  checkbox()
+    .checked(checked_prop)
+    .on_change(move |_: &bool| on_press())
     .flex_row()
     .items_center()
     .gap_2()
     .py(px(4.0))
-    .role(AccessibilityRole::Checkbox)
-    .accessibility_state(move || nsh_core::AccessibilityState {
-      checked: Some(if checked_state() {
-        nsh_core::Checked::True
-      } else {
-        nsh_core::Checked::False
-      }),
-      ..nsh_core::AccessibilityState::default()
-    })
-    .on_press(on_press)
-    .child(
-      view()
-        .size(px(14.0))
+    .indicator_style(|s| {
+      s.size(px(14.0))
         .items_center()
         .justify_center()
         .rounded(px(3.0))
         .border_1()
-        .border_color(move || {
-          if checked_border() {
-            color(tokens().bg_accent)
-          } else {
-            color(tokens().border_control)
-          }
-        })
-        .bg(move || {
-          if checked_bg() {
-            color(tokens().bg_accent)
-          } else {
-            color(tokens().bg_input)
-          }
-        })
-        .children(checked_mark().then(|| {
-          text("✓")
-            .text_size(ui_text(9.0))
-            .text_color(move || color(zhimaterm_base::theme::readable_on(tokens().bg_accent)))
-            .into_element()
-        })),
-    )
+        .border_color(color(tokens().border_control))
+        .bg(color(tokens().bg_input))
+        .checked(|s| s.border_color(color(tokens().bg_accent)).bg(color(tokens().bg_accent)))
+    })
+    // 勾住官方 Checkbox 的 checked 投影，由信号决定出现/消失。
+    .indicator(when(checked_mark, move || {
+      text("✓")
+        .text_size(ui_text(9.0))
+        .text_color(move || color(zhimaterm_base::theme::readable_on(tokens().bg_accent)))
+    }))
     .child(
       text(label)
         .text_size(ui_text(11.0))
@@ -321,7 +297,7 @@ pub fn tooltip_bubble(label: impl IntoReactive<SharedString>) -> AnyElement {
 /// 28×28 SVG 图标按钮：工具栏动作（SFTP 的上级/刷新/历史/传输），外框与
 /// [`icon_button`] 相同，图标用 `currentColor` 跟随主题。
 pub fn icon_svg(markup: &'static str, label: &'static str, on_press: impl Fn() + 'static) -> impl IntoElement {
-  view()
+  button()
     .size(px(28.0))
     .items_center()
     .justify_center()
@@ -329,8 +305,8 @@ pub fn icon_svg(markup: &'static str, label: &'static str, on_press: impl Fn() +
     .hover(|s| s.bg(move || color(tokens().bg_hover)))
     .active(|s| s.opacity(0.7))
     .role(AccessibilityRole::Button)
-    .label(label)
-    .tooltip(tooltip_bubble(label))
+    .accessibility_label(label)
+    .tooltip(tooltip().child(tooltip_bubble(label)))
     .on_press(on_press)
     .child(
       svg(ImageSrc::svg_markup(markup))
@@ -340,107 +316,34 @@ pub fn icon_svg(markup: &'static str, label: &'static str, on_press: impl Fn() +
     )
 }
 
-/// 右键菜单的一项：动作或分隔线。动作回调自行负责收菜单与派发业务。
-pub enum ContextMenuPart {
-  Action {
-    label: SharedString,
-    danger: bool,
-    on_press: Rc<dyn Fn()>,
-  },
-  Separator,
-}
-
-impl ContextMenuPart {
-  pub fn action(label: impl Into<SharedString>, on_press: impl Fn() + 'static) -> Self {
-    Self::Action {
-      label: label.into(),
-      danger: false,
-      on_press: Rc::new(on_press),
-    }
-  }
-
-  pub fn danger(label: impl Into<SharedString>, on_press: impl Fn() + 'static) -> Self {
-    Self::Action {
-      label: label.into(),
-      danger: true,
-      on_press: Rc::new(on_press),
-    }
-  }
-
-  pub fn separator() -> Self {
-    Self::Separator
-  }
-}
-
-/// 指针处锚定的右键菜单卡片：调用方放进全窗遮罩并按指针位置摆位。
-/// 条目强制单行居中，避免文字落在行顶；卡片自己吃掉按压，点空白不关菜单。
-pub fn context_menu(x: f32, y: f32, parts: Vec<ContextMenuPart>) -> AnyElement {
-  // 指针靠近窗口边缘时向内收，菜单不能被窗口裁掉（尤其底边的删除项）。
-  const MENU_WIDTH: f32 = 120.0;
-  const MENU_MARGIN: f32 = 6.0;
-  let menu_height = 8.0
-    + parts
-      .iter()
-      .map(|part| match part {
-        ContextMenuPart::Action { .. } => 26.0,
-        ContextMenuPart::Separator => 9.0,
-      })
-      .sum::<f32>()
-    + 2.0;
-  let surface = window();
-  let x = x.clamp(
-    MENU_MARGIN,
-    (surface.width.0 - MENU_WIDTH - MENU_MARGIN).max(MENU_MARGIN),
-  );
-  let y = y.clamp(
-    MENU_MARGIN,
-    (surface.height.0 - menu_height - MENU_MARGIN).max(MENU_MARGIN),
-  );
-  view()
-    .test_id("context-menu")
-    .absolute()
-    .left(px(x))
-    .top(px(y))
-    .w(px(MENU_WIDTH))
-    .p(px(4.0))
-    .flex_col()
+/// 官方 Menu/ContextMenu 的弹层外观：底色、描边、圆角、内衬与投影。
+pub fn menu_popup_style<S: Styled>(s: S) -> S {
+  s.p(px(4.0))
     .rounded(px(8.0))
     .border_1()
     .border_color(move || color(tokens().border_default))
     .bg(move || color(tokens().bg_panel))
     .shadow_md()
-    .on_press(|| {})
-    .children(parts.into_iter().map(|part| {
-      match part {
-        ContextMenuPart::Separator => view()
-          .h(px(1.0))
-          .mx(px(4.0))
-          .my(px(4.0))
-          .bg(move || color(tokens().border_subtle))
-          .into_element(),
-        ContextMenuPart::Action {
-          label,
-          danger,
-          on_press,
-        } => view()
-          .h(px(26.0))
-          .px(px(8.0))
-          .flex_row()
-          .items_center()
-          .rounded(px(4.0))
-          .role(AccessibilityRole::Button)
-          .hover(|s| s.bg(move || color(tokens().bg_hover)))
-          .active(|s| s.opacity(0.75))
-          .on_press(move || on_press())
-          .child(
-            text(label)
-              .text_size(ui_text(11.0))
-              .text_color(move || color(if danger { tokens().danger_text } else { tokens().fg })),
-          )
-          .into_element(),
-      }
-    }))
-    .into_element()
+}
+
+/// 官方菜单的一项：保留我们的 26px 行高、主题色与 danger 文字。
+pub fn menu_action(label: impl Into<SharedString>, danger: bool, on_select: impl Fn() + 'static) -> impl IntoElement {
+  let label: SharedString = label.into();
+  menu_item()
+    .destructive(danger)
+    .on_select(on_select)
+    .h(px(26.0))
+    .px(px(8.0))
+    .flex_row()
+    .items_center()
+    .rounded(px(4.0))
+    .hover(|s| s.bg(move || color(tokens().bg_hover)))
+    .focus_visible(|s| s.bg(move || color(tokens().bg_hover)))
+    .child(
+      text(label)
+        .text_size(ui_text(11.0))
+        .text_color(move || color(if danger { tokens().danger_text } else { tokens().fg })),
+    )
 }
 
 /// 浮动卡片基座：锚定浮层（搜索条、toast、转发浮层、进程详情、主题面板）
@@ -473,7 +376,7 @@ pub const SELECT_LIST_CLASS: &str = "max-h-80";
 
 /// 图标按钮：方形、无文字，悬停有底色。
 pub fn icon_button(glyph: &'static str, label: &'static str, on_press: impl Fn() + 'static) -> impl IntoElement {
-  view()
+  button()
     .size(px(28.0))
     .items_center()
     .justify_center()
@@ -481,8 +384,8 @@ pub fn icon_button(glyph: &'static str, label: &'static str, on_press: impl Fn()
     .hover(|s| s.bg(move || color(tokens().bg_hover)))
     .active(|s| s.opacity(0.7))
     .role(AccessibilityRole::Button)
-    .label(label)
-    .tooltip(tooltip_bubble(label))
+    .accessibility_label(label)
+    .tooltip(tooltip().child(tooltip_bubble(label)))
     .on_press(on_press)
     .child(
       text(glyph)
@@ -493,7 +396,7 @@ pub fn icon_button(glyph: &'static str, label: &'static str, on_press: impl Fn()
 
 /// 顶栏/侧栏动作行的小图标按钮（26×22，ADR-057 的统一外框）。
 pub fn header_icon_button(glyph: &'static str, label: &'static str, on_press: impl Fn() + 'static) -> impl IntoElement {
-  view()
+  button()
     .w(px(26.0))
     .h(px(22.0))
     .items_center()
@@ -502,8 +405,8 @@ pub fn header_icon_button(glyph: &'static str, label: &'static str, on_press: im
     .hover(|s| s.bg(move || color(tokens().bg_hover)))
     .active(|s| s.opacity(0.7))
     .role(AccessibilityRole::Button)
-    .label(label)
-    .tooltip(tooltip_bubble(label))
+    .accessibility_label(label)
+    .tooltip(tooltip().child(tooltip_bubble(label)))
     .on_press(on_press)
     .child(
       text(glyph)
@@ -534,7 +437,7 @@ fn header_icon_svg_impl(
   on_press: impl Fn() + 'static,
   accent: bool,
 ) -> impl IntoElement {
-  view()
+  button()
     .w(px(26.0))
     .h(px(22.0))
     .items_center()
@@ -543,8 +446,8 @@ fn header_icon_svg_impl(
     .hover(|s| s.bg(move || color(tokens().bg_hover)))
     .active(|s| s.opacity(0.7))
     .role(AccessibilityRole::Button)
-    .label(label)
-    .tooltip(tooltip_bubble(label))
+    .accessibility_label(label)
+    .tooltip(tooltip().child(tooltip_bubble(label)))
     .on_press(on_press)
     .child(
       svg(ImageSrc::svg_markup(markup))
@@ -578,11 +481,12 @@ pub fn segment_with_badge(
   on_press: impl Fn() + 'static,
   badge: impl Fn() -> bool + Clone + 'static,
 ) -> impl IntoElement {
-  let selected_state = selected.clone();
   let selected_text = selected.clone();
   let selected_bg = selected.clone();
-  let selected_hover = selected.clone();
-  view()
+  let selected_hover = selected;
+  tab()
+    .selected(selected_text.clone())
+    .on_press(on_press)
     .flex_none()
     .h(px(22.0))
     .px(px(8.0))
@@ -606,12 +510,6 @@ pub fn segment_with_badge(
         }
       })
     })
-    .role(AccessibilityRole::Button)
-    .accessibility_state(move || AccessibilityState {
-      selected: selected_state(),
-      ..AccessibilityState::default()
-    })
-    .on_press(on_press)
     .child(text(label).text_size(ui_text(11.0)).text_color(move || {
       if selected_text() {
         color(zhimaterm_base::theme::readable_on(tokens().bg_accent))
@@ -619,14 +517,13 @@ pub fn segment_with_badge(
         color(tokens().fg_muted)
       }
     }))
-    .children(badge().then(|| {
+    .child(when(badge, move || {
       view()
         .flex_none()
         .w(px(6.0))
         .h(px(6.0))
         .rounded(px(3.0))
         .bg(move || color(tokens().warn))
-        .into_element()
     }))
 }
 

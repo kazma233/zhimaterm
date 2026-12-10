@@ -108,6 +108,22 @@ fn app_mounts_and_switches_theme() {
       _ => {}
     }
   }
+  // 勾选标记必须随信号出现/消失，不能只更新背景。
+  let checkmarks = |app: &nsh_testing::Headless| {
+    app
+      .screen()
+      .layout_nodes()
+      .iter()
+      .filter(|node| node.text.as_ref().is_some_and(|text| text.text.text == "✓"))
+      .count()
+  };
+  let checked = checkmarks(&app);
+  app.press("连字（ligature）").unwrap();
+  app.settle();
+  assert_eq!(checkmarks(&app), checked - 1, "取消勾选后勾消失");
+  app.press("连字（ligature）").unwrap();
+  app.settle();
+  assert_eq!(checkmarks(&app), checked, "重新勾选后勾出现");
   app.press("终端").unwrap();
   app.wait_for("滚动历史行数").unwrap();
   app.wait_for("终端核心（仅影响新会话）").unwrap();

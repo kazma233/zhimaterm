@@ -210,3 +210,23 @@ Esc 收、开任何模态收、与其他锚定浮层互斥。选中项打开既�
 - SSH 连接模态（连接列表与编辑表单）同一口径：滚动区用负边距铺到卡片
   右缘，16px 内边距放到内容层；滚动条贴卡片边缘，不再挤在「删除」等行
   动作文字旁。
+
+## 修订（2026-12-10 第七批：官方组件收口）
+
+- 按钮族（主/次/危险/小片/文字动作/图标 SVG）改为官方 `nsh_base::Button`：
+  保留原有 h/px/rounded/hover/active 外观，行为、键盘激活、disabled/busy/
+  selected/expanded 与可访问性交给官方。
+- 分段条与外层工具栏改为官方 `Tabs`/`Tab` 与 `Toolbar`；会话段仍是三态
+  导航，SFTP 顶栏获得 toolbar roving 与一致的键盘行为。
+- 应用标题栏改用官方 `title_bar()`：系统窗口按钮避让、拖拽与双击由官方
+  处理，内容槽仍由 app 装配。
+- 右键菜单与会话行的重命名、SFTP 条目的下载/重命名/删除、上传按钮的
+  文件/文件夹选择全部改用官方 `ContextMenu` / `Menu` / `MenuItem` /
+  `MenuSeparator`；删除 `AppState::context_menu`、`ContextMenu` 枚举与
+  `ui::widgets::context_menu` 自绘菜单层。弹层/条目颜色仍走主题 token。
+- 图标 tooltip 改为官方 `nsh_base::Tooltip` 包住原有主题气泡。
+
+未迁移项与原因：`ToastStack` 需要把单条 toast 提升为 manager/队列状态；
+`DataTable` 需要重做连接列表/SFTP 列表的行内动作；`Tree` 需要给进程快照
+补展开与焦点模型；`Dialog`/`Sheet` 只提供呈现层，`modal_card` 的标题/内容/
+动作视觉契约仍保留。这些不属于“换外观即完成”的低风险替换。

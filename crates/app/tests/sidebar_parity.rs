@@ -68,7 +68,7 @@ fn sidebar_filter_menu_and_drag_swap() {
   assert!(!row_ids.is_empty(), "启动后至少有一条会话行");
   let first = row_ids[0].clone();
   app.right_click(format!("id:{first}").as_str()).unwrap();
-  app.wait_for("id:sidebar-context-menu").unwrap();
+  app.wait_for("重命名").unwrap();
   assert!(app.screen().shows("重命名"), "菜单里只有重命名一项");
   // 菜单条目文字在 26 高的行里垂直居中，不能贴行顶。
   let nodes = app.screen().layout_nodes();
@@ -83,14 +83,12 @@ fn sidebar_filter_menu_and_drag_swap() {
     (label_center - row_center).abs() < 1.5,
     "菜单文字垂直居中：文字 {label_center}，行 {row_center}"
   );
-  // 点遮罩只收菜单（无头驱动的 Esc 键流是 ADR-074 已记录限制，鼠标路径替代）。
-  app
-    .press_at("id:sidebar-context-menu", point(Points(900.0), Points(600.0)))
-    .unwrap();
-  app.wait_for_gone("id:sidebar-context-menu", TIMEOUT).unwrap();
+  // 官方菜单自己收 Esc；无头驱动不再需要点遮罩。
+  app.press_key("escape").unwrap();
+  app.wait_for_gone("重命名", TIMEOUT).unwrap();
   // 再开一次，走「选中条目 → 打开重命名模态 → 取消」路径。
   app.right_click(format!("id:{first}").as_str()).unwrap();
-  app.wait_for("id:sidebar-context-menu").unwrap();
+  app.wait_for("重命名").unwrap();
   app.press("text:重命名").unwrap();
   app.wait_for("text:重命名会话").unwrap();
   app.press("text:取消").unwrap();

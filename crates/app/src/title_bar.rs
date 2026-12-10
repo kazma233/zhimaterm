@@ -6,7 +6,8 @@
 
 use std::rc::Rc;
 
-use nsh_core::{element::desktop::title_bar, prelude::*};
+use nsh_base::title_bar;
+use nsh_core::prelude::*;
 
 use crate::icons;
 use crate::state::{AppState, Modal};
@@ -34,20 +35,16 @@ pub fn AppTitleBar() -> impl IntoElement {
     }
   };
 
-  view()
+  title_bar()
     .test_id("title-bar")
     .flex_none()
     .w_full()
     .h(px(TITLE_BAR_HEIGHT))
-    .flex_row()
     .items_center()
     .gap_1()
-    .pl(move || title_bar().left)
-    .pr(move || title_bar().right)
     .bg(move || color(zhimaterm_ui::theme::tokens().bg_panel))
     .border_b_1()
     .border_color(move || color(zhimaterm_ui::theme::tokens().border_subtle))
-    .window_drag(true)
     .child(
       view()
         .flex_1()

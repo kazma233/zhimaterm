@@ -45,14 +45,6 @@ pub fn App() -> impl IntoElement {
   bind_shortcuts(&state);
   let quit_state = state.clone();
   nsh_core::element::desktop::on_quit_request(move || quit_state.save_workspace());
-  // 右键菜单与模态/拖拽互斥（ADR-074 §3）：任一出现即收菜单，渲染层不用
-  // 再各自判断。
-  let menu_state = state.clone();
-  effect(move || {
-    if !menu_state.modal.get().is_none() || menu_state.tab_drag.get().is_some() {
-      menu_state.context_menu.set(None);
-    }
-  });
   app_window().id("main").content(shell_root)
 }
 
@@ -144,27 +136,20 @@ fn bind_shortcuts(state: &Rc<AppState>) {
       over_focused: nsh_core::keymap::OverFocused::Always,
       ..Default::default()
     },
-    move |_| {
-      // 右键锚定菜单在场时 Esc 只收菜单（ADR-074 §3）。
-      if escape.context_menu.get().is_some() {
-        escape.context_menu.set(None);
-        return;
-      }
-      match escape.modal.get() {
-        Modal::Connect => {
-          if escape.connect_view.get() == ConnectView::Edit {
-            escape.connect_view.set(ConnectView::List);
-          } else {
-            escape.modal.set(Modal::None);
-          }
+    move |_| match escape.modal.get() {
+      Modal::Connect => {
+        if escape.connect_view.get() == ConnectView::Edit {
+          escape.connect_view.set(ConnectView::List);
+        } else {
+          escape.modal.set(Modal::None);
         }
-        Modal::None => {
-          if escape.search_open.get() {
-            escape.close_search();
-          }
-        }
-        _ => escape.cancel_modal(),
       }
+      Modal::None => {
+        if escape.search_open.get() {
+          escape.close_search();
+        }
+      }
+      _ => escape.cancel_modal(),
     },
   );
 }

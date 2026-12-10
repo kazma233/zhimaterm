@@ -189,29 +189,6 @@ pub struct RemoteRow {
   pub size: Option<u64>,
 }
 
-/// 侧栏右键菜单：会话行只有重命名；SFTP 行是下载/重命名/删除。
-/// 位置是指针在窗口里的页面坐标，渲染由侧栏根部的统一菜单层消费。
-#[derive(Clone, Debug, PartialEq)]
-pub enum ContextMenu {
-  SessionRename {
-    tab: usize,
-    x: f32,
-    y: f32,
-  },
-  SftpEntry {
-    entry: usize,
-    row: RemoteRow,
-    x: f32,
-    y: f32,
-  },
-  /// SFTP 顶栏的统一上传入口：文件/文件夹两种选择共用一个按钮。
-  SftpUpload {
-    entry: usize,
-    x: f32,
-    y: f32,
-  },
-}
-
 /// 每个 SSH 会话各自的 SFTP 浏览状态：路径、列表与确认层都按会话隔离。
 #[derive(Clone, Copy)]
 pub struct SftpViewState {
@@ -708,9 +685,6 @@ pub struct AppState {
   /// 会话列表聚焦请求代数：⌘⇧E 切段后列表下一帧才挂载，根层 effect 按代数
   /// 重试（与 SFTP 列表聚焦同一模式）。
   pub session_list_focus_request: Signal<u64>,
-  /// 侧栏右键锚定菜单：在应用根部 overlay 画「遮罩 + 指针处菜单」
-  /// （ADR-074 §3）；开任何模态即收。
-  pub context_menu: Signal<Option<ContextMenu>>,
   /// 会话列表容器是否持有键盘焦点（列表自身 on_focus/on_blur，非 focus-within）:
   /// 为真时终端格的自动对焦 effect 跳过，方向键切换会话焦点留在列表（ADR-061）。
   pub session_list_focused: Signal<bool>,
@@ -784,7 +758,6 @@ impl AppState {
       tab_drag: signal(None),
       focus_rev: signal(0),
       session_list_focus_request: signal(0),
-      context_menu: signal(None),
       session_list_focused: signal(false),
       session_list_ref: RefCell::new(None),
       terminal_refs: RefCell::new(HashMap::new()),
@@ -987,8 +960,6 @@ impl AppState {
       }
       _ => {}
     }
-    // 右键菜单与模态互斥（ADR-074 §3）：模态关闭路径顺带收菜单。
-    self.context_menu.set(None);
     self.modal.set(Modal::None);
   }
 
