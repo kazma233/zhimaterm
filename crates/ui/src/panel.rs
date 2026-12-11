@@ -72,6 +72,61 @@ pub fn row_action(
     .child(label.to_owned())
 }
 
+/// 行卡片按钮的点击动作：目标在装配时绑死（按钮不携带事件细节）。具体类型
+/// 而不是泛型——闭包经 `Rc::new` 收敛成统一签名，跨 crate 装配（WSL 管理
+/// 列表与 SSH 连接列表）不用各自再声明别名。
+pub type RowAction = Rc<dyn Fn(&mut Window, &mut gpui::App)>;
+
+/// 列表行卡片上的描边小按钮（WSL 管理列表与 SSH 连接列表共用）：比区块
+/// 按钮小一号、与行卡片同款的描边控件语言。`enabled=false`（列表域有命令
+/// 在跑这类）只降视觉不触发动作——守卫在调用方的动作装配里也有，这里
+/// 拦一道是让禁用态诚实地无效。
+pub fn row_button(
+  tokens: &UiTokens,
+  id: impl Into<ElementId>,
+  label: &str,
+  danger: bool,
+  enabled: bool,
+  on_click: RowAction,
+) -> gpui::Stateful<gpui::Div> {
+  clickable_named(tokens, id, label, move |_, window, cx| {
+    if enabled {
+      on_click(window, cx)
+    }
+  })
+  .px(px(7.))
+  .py(px(2.))
+  .rounded(px(4.))
+  .text_size(ui_rems(text::CAPTION))
+  .border_1()
+  .border_color(gpui::rgb(if enabled {
+    if danger {
+      tokens.border_subtle
+    } else {
+      tokens.border_default
+    }
+  } else {
+    tokens.border_subtle
+  }))
+  .text_color(gpui::rgb(match (enabled, danger) {
+    (false, _) => tokens.fg_muted,
+    (true, false) => tokens.fg_secondary,
+    (true, true) => tokens.danger_text,
+  }))
+  .hover(|style| {
+    if enabled {
+      style.border_color(gpui::rgb(if danger {
+        tokens.danger_text
+      } else {
+        tokens.border_hover
+      }))
+    } else {
+      style
+    }
+  })
+  .child(label.to_owned())
+}
+
 /// 「ⓘ」图标（16×16 viewBox，只用填充路径）：svg 元素按 text_color 整图染色。
 const INFO_ICON: &str = r#"<svg width="16" height="16" viewBox="0 0 16 16" xmlns="http://www.w3.org/2000/svg"><path fill-rule="evenodd" d="M8 1a7 7 0 1 0 0 14A7 7 0 0 0 8 1Zm0 1.4a5.6 5.6 0 1 1 0 11.2A5.6 5.6 0 0 1 8 2.4Z"/><path d="M8 4a1.2 1.2 0 1 1 0 2.4A1.2 1.2 0 0 1 8 4ZM6.9 7.1h2.2V12H6.9Z"/></svg>"#;
 

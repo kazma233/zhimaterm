@@ -1,9 +1,10 @@
 //! SSH 连接表单：目标解析、认证信息、转发规则、表单与连接弹窗的渲染。
 //!
-//! 弹窗是列表优先的两视图（ADR-048）：默认只列已保存的连接，行上「连接」直接连；
-//! 行上的「编辑」与底栏「新建连接」才进入编辑视图（表单）。表单只是采集输入，
-//! 连接与信任判定都在 worker 里（见 ADR-002）：密码与私钥口令随会话配置一次性
-//! 交给会话线程，只活在内存里；路径与口令都不写进任何配置。
+//! 弹窗是列表优先的两层模态（ADR-048 及其修订）：列表模态默认只列已保存的
+//! 连接，行上「连接」直接连；行主体点击与底栏「新建连接」在浮层栈上叠开
+//! 编辑模态（表单）。表单只是采集输入，连接与信任判定都在 worker 里
+//! （见 ADR-002）：密码与私钥口令随会话配置一次性交给会话线程，只活在
+//! 内存里；路径与口令都不写进任何配置。
 //! 认证信息可叠加（ADR-010）：agent 开关、私钥文件、密码互不排斥；
 //! 转发规则（ADR-011）与 agent 转发开关（ADR-012）随连接配置编辑。
 //! 渲染层通过 [`ModalActions`] 回调改应用状态，不接触应用实体。
@@ -23,7 +24,7 @@ mod view;
 mod tests;
 
 pub use target::target_of_saved;
-pub use view::{ConnectModal, ConnectView, ModalActions, SavedAction};
+pub use view::{ConnectEditModal, ConnectModal, EditActions, ModalActions, SavedAction};
 
 use std::rc::Rc;
 

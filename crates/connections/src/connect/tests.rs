@@ -7,7 +7,10 @@ use gpui::{AppContext as _, Keystroke};
 use super::auth::SavePlan;
 use super::forward::ForwardEdit;
 use super::parse::{Destination, MergeOutcome, merge_field, parse_target, split_destination};
-use super::{ConnectForm, ConnectModal, ConnectToggle, ConnectView, Field, FormError, ModalActions, target_of_saved};
+use super::{
+  ConnectEditModal, ConnectForm, ConnectModal, ConnectToggle, EditActions, Field, FormError, ModalActions,
+  target_of_saved,
+};
 
 /// 错误模型（ADR-048 修订）：单字段错误挂在输入框上（标签右侧渲染），
 /// 编辑即重跑该字段校验、错误随值消长；认证信息的组合结论与全局失败进底栏，
@@ -821,36 +824,37 @@ fn expand_host_fills_empty_fields_and_conflicts_report(cx: &mut gpui::TestAppCon
     });
   });
 }
-/// 连接模态的键裁决（ADR-044/048）：列表视图 Esc 关层、回车不认；编辑视图回车
-/// 走「保存」、Esc 走「返回」（都是 Action：退一层回列表，不关弹窗）；带修饰的
-/// 组合不认。
+/// 键裁决按模态各归各家（ADR-048 修订——编辑从第二视图改为独立浮层条目）：
+/// 列表模态回车不认、Esc 关弹窗、焦点环为空；编辑模态回车保存、Esc 退层，
+/// 都是 Action；焦点环沿表单走。
 #[gpui::test]
-fn keys_route_by_view(cx: &mut gpui::TestAppContext) {
+fn keys_route_by_modal(cx: &mut gpui::TestAppContext) {
   use gpui::{App, Window};
+  use zhimaterm_ui::WindowAction;
   use zhimaterm_ui::overlay::{KeyHandling, ModalView};
 
-  let noop = Rc::new(|_: &mut Window, _: &mut App| {});
-  let actions = ModalActions {
+  let noop: WindowAction = Rc::new(|_: &mut Window, _: &mut App| {});
+  let list_actions = ModalActions {
     connect_saved: Rc::new(|_: usize, _: &mut Window, _: &mut App| {}),
     edit_saved: Rc::new(|_: usize, _: &mut Window, _: &mut App| {}),
-    forget_saved: Rc::new(|_: usize, _: &mut App| {}),
     new_entry: noop.clone(),
+    close: noop.clone(),
+  };
+  let edit_actions = EditActions {
     save: noop.clone(),
     save_and_connect: noop.clone(),
     back: noop.clone(),
     pick_key_file: noop.clone(),
-    close: noop,
+    forget: noop,
   };
   cx.update(|cx| {
     let font = zhimaterm_ui::font::terminal_font("monospace");
     let form = cx.new(|cx| ConnectForm::new(font, cx));
     // 键裁决不读已保存连接,给个空源即可
     let saved = cx.new(|_| crate::connections::SavedSources::empty_for_test());
-    let mut modal = ConnectModal {
-      form,
-      actions,
+    let list = ConnectModal {
+      actions: list_actions,
       saved,
-      view: ConnectView::List,
     };
 
     let enter = Keystroke {
@@ -863,16 +867,19 @@ fn keys_route_by_view(cx: &mut gpui::TestAppContext) {
       key_char: Some("escape".into()),
       modifiers: Default::default(),
     };
-    // 列表视图：没有主按钮，回车不认；Esc 关弹窗；没有输入框，焦点环为空
-    assert!(matches!(modal.key_action(&enter, cx), KeyHandling::None));
-    assert!(matches!(modal.key_action(&escape, cx), KeyHandling::Close));
-    assert!(modal.focus_ring(cx).is_empty());
+    // 列表模态：没有主按钮，回车不认；Esc 关弹窗；没有输入框，焦点环为空
+    assert!(matches!(list.key_action(&enter, cx), KeyHandling::None));
+    assert!(matches!(list.key_action(&escape, cx), KeyHandling::Close));
+    assert!(list.focus_ring(cx).is_empty());
 
-    // 编辑视图：回车保存、Esc 返回，都是 Action（回列表不关层）；焦点环沿表单走
-    modal.view = ConnectView::Edit;
-    assert!(matches!(modal.key_action(&enter, cx), KeyHandling::Action(_)));
-    assert!(matches!(modal.key_action(&escape, cx), KeyHandling::Action(_)));
-    assert!(!modal.focus_ring(cx).is_empty());
+    // 编辑模态：回车保存、Esc 退层（关编辑模态回列表），都是 Action；焦点环沿表单走
+    let edit = ConnectEditModal {
+      form,
+      actions: edit_actions,
+    };
+    assert!(matches!(edit.key_action(&enter, cx), KeyHandling::Action(_)));
+    assert!(matches!(edit.key_action(&escape, cx), KeyHandling::Action(_)));
+    assert!(!edit.focus_ring(cx).is_empty());
     // ⌘回车属于应用快捷键/终端控制字符，不由模态裁决
     let cmd_enter = Keystroke {
       key: "enter".into(),
@@ -882,7 +889,7 @@ fn keys_route_by_view(cx: &mut gpui::TestAppContext) {
         ..Default::default()
       },
     };
-    assert!(matches!(modal.key_action(&cmd_enter, cx), KeyHandling::None));
+    assert!(matches!(edit.key_action(&cmd_enter, cx), KeyHandling::None));
   });
 }
 

@@ -267,7 +267,7 @@ connect/                   SSH 连接表单与列表弹窗（ADR-026/048），�
   target.rs                保存的连接 → 会话目标（列表直连路径）
   auth.rs                  认证装配（form_auth/form_jump）与保存计划 SavePlan
   forward.rs               转发规则草稿、编辑动作与规则行渲染（ADR-011）
-  view.rs                  连接弹窗：列表/编辑两视图渲染与 ModalView 接入
+  view.rs                  连接弹窗：列表模态与编辑模态（浮层栈两层）渲染与 ModalView 接入
   tests.rs                 单元测试与夹具
 connections.rs             保存的连接：按条目 id 读写与原子落盘（不含口令，ADR-048 修订）
 keychain.rs                OS 安全凭据存储：凭据按条目 id 挂钥匙串（ADR-018 修订）

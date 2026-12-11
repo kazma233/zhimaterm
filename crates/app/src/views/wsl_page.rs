@@ -1,8 +1,9 @@
 //! WSL 管理（仅 Windows，ADR-021 的延伸）：底部 WSL 入口呼出的管理模态。
-//! 分发版列表（磁盘占用/运行状态/安装路径/WSL 版本展示）+ 行操作（开会话、
-//! 设默认、终止、设置、删除）+ 创建（新增 WSL，候选选择在弹出的模态里）
-//! + 维护（全部关闭、更新 WSL、刷新）。不提供导入与 WSL1↔2 转换——版本
-//! 只作展示。
+//! 分发版列表（磁盘占用/运行状态/安装路径/WSL 版本展示）+ 行操作（连接、
+//! 设默认）+ 行主体点击打开分发版编辑模态（wsl.conf 分组编辑、管理操作、
+//! 终止与删除都在模态里——删除经危险确认，确认后连编辑模态一起收掉）
+//! + 创建（新增 WSL，候选选择在弹出的模态里）+ 维护（全部关闭、更新
+//! WSL、刷新）。不提供导入与 WSL1↔2 转换——版本只作展示。
 //!
 //! 页面实体自持全部状态与 wsl.exe 编排（阻塞调用进后台线程，完成后回写
 //! 实体重绘），外壳只注入「开会话」回调并经浮层栈呼出 [`WslManagerModal`]。
@@ -129,6 +130,18 @@ enum SettingsState {
   Ready(Box<ConfSession>),
 }
 
+impl SettingsState {
+  /// 编辑会话的目标分发版名：四个态的同名取法，删除入口靠它定位命令目标。
+  fn distro(&self) -> &str {
+    match self {
+      SettingsState::NotRunning { distro }
+      | SettingsState::Loading { distro }
+      | SettingsState::Failed { distro, .. } => distro,
+      SettingsState::Ready(session) => &session.distro,
+    }
+  }
+}
+
 /// Ready 态的可编辑会话：`conf` 是草稿（开关翻转直接改它），文本项走输入
 /// 框实体；`original` 是读取到的原文（保存时合并基底，保留用户的自定义段）。
 struct ConfSession {
@@ -249,10 +262,11 @@ impl ConfBool {
   }
 }
 
-/// 行操作按钮的点击动作：目标在装配时绑死（命令/分发版名）。
-type RowAction = Rc<dyn Fn(&mut Window, &mut App)>;
+/// 行操作按钮的点击动作：目标在装配时绑死（命令/分发版名）。与
+/// `panel::RowAction` 同一类型（行卡片按钮的共享签名）。
+type RowAction = panel::RowAction;
 
-/// 点分发版主体后的开会话动作：外壳注入。
+/// 行内「连接」按钮的开会话动作：外壳注入。
 pub type PickAction = Rc<dyn Fn(&str, &mut Window, &mut App)>;
 
 /// 命令执行动作（行按钮装配共用一份，命令在每处绑死）。
@@ -378,6 +392,12 @@ impl WslManagerPage {
     let label = command.label();
     // command 随后台任务 move 走，成功是否可见的判定先记下
     let success_is_visible = command.success_is_visible();
+    // 编辑会话只在分发版本身消失（删除/全部关闭）时才作废；终止等运行态
+    // 命令不动它，模态留在原地可继续编辑
+    let invalidates_editing = matches!(
+      &command,
+      Command::Unregister(_) | Command::Shutdown | Command::ShutdownForce
+    );
     self.busy = Some(label.clone());
     cx.notify();
     cx.spawn(async move |this, cx| {
@@ -442,8 +462,10 @@ impl WslManagerPage {
       let _ = this.update(cx, |page, cx| {
         page.busy = None;
         page.distros = distros;
-        // 命令可能删除了正在编辑设置的分发版：编辑态一并收掉
-        page.distro_settings = None;
+        if invalidates_editing {
+          // 分发版本身没了，编辑态一并收掉
+          page.distro_settings = None;
+        }
         cx.notify();
       });
       // 结果以提示弹窗展示（失败红字）；UI 已能体现的成功不再弹；窗口可能
@@ -913,6 +935,49 @@ impl WslManagerPage {
     self.run(Command::SetSparse { name, sparse }, window, cx);
   }
 
+  /// 编辑模态动作区的终止入口（按钮按列表同源的运行态渲染，仅运行中的
+  /// 分发版出现）；终止不动编辑会话，模态留在原地可继续编辑。
+  fn terminate_distro_from_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    let Some(name) = self.distro_settings.as_ref().map(|state| state.distro().to_owned()) else {
+      return;
+    };
+    self.run(Command::Terminate(name), window, cx);
+  }
+
+  /// 编辑模态动作区的删除入口：叠危险确认（与原行内删除同一文案）；确认
+  /// 后先收掉编辑模态再执行——删除后编辑态无意义，模态留在原地会停在
+  /// 读取态（execute 完成回写时 distro_settings 也会一并清掉）。
+  fn delete_distro_from_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    if self.busy_idling() {
+      return;
+    }
+    let Some(distro) = self.distro_settings.as_ref().map(|state| state.distro().to_owned()) else {
+      return;
+    };
+    let dialog = Dialog::confirm(
+      "删除 WSL Distribution",
+      format!("删除 {distro} 后，它的全部数据、设置与软件将永久丢失，且不可恢复。"),
+    )
+    .danger(true)
+    .confirm_label("删除");
+    let page = cx.entity();
+    dialog::open(
+      dialog,
+      Rc::new(move |answer, window, cx| {
+        if answer == DialogAnswer::Confirmed {
+          // 对话框应答前已自行出栈（DialogModal::handling 先关层再回调），
+          // 此时栈顶即编辑模态，再收一次就是它
+          zhimaterm_ui::overlay::overlay_close_top(window, cx);
+          page.update(cx, |page, cx| {
+            page.execute(Command::Unregister(distro.clone()), window.window_handle(), cx)
+          });
+        }
+      }),
+      window,
+      cx,
+    );
+  }
+
   /// 拉取 WSL 本体版本信息（只读展示，取前两行：WSL 版本 + 内核版本）。
   fn load_version(&mut self, cx: &mut Context<Self>) {
     cx.spawn(async move |this, cx| {
@@ -939,54 +1004,6 @@ impl WslManagerPage {
   // -----------------------------------------------------------------------
   // 渲染
   // -----------------------------------------------------------------------
-
-  /// 行操作小按钮：比区块按钮小一号；`enabled=false`（命令运行中）只降
-  /// 视觉不触发动作。
-  fn row_button(
-    tokens: &UiTokens,
-    id: impl Into<gpui::ElementId>,
-    label: &'static str,
-    danger: bool,
-    enabled: bool,
-    on_click: RowAction,
-  ) -> gpui::Stateful<gpui::Div> {
-    panel::clickable_named(tokens, id, label, move |_, window, cx| {
-      if enabled {
-        on_click(window, cx)
-      }
-    })
-    .px(px(7.))
-    .py(px(2.))
-    .rounded(px(4.))
-    .text_size(ui_rems(text::CAPTION))
-    .border_1()
-    .border_color(gpui::rgb(if enabled {
-      if danger {
-        tokens.border_subtle
-      } else {
-        tokens.border_default
-      }
-    } else {
-      tokens.border_subtle
-    }))
-    .text_color(gpui::rgb(match (enabled, danger) {
-      (false, _) => tokens.fg_muted,
-      (true, false) => tokens.fg_secondary,
-      (true, true) => tokens.danger_text,
-    }))
-    .hover(|style| {
-      if enabled {
-        style.border_color(gpui::rgb(if danger {
-          tokens.danger_text
-        } else {
-          tokens.border_hover
-        }))
-      } else {
-        style
-      }
-    })
-    .child(label.to_owned())
-  }
 }
 
 /// 页面焦点根走 gpui 的 Focusable 约定：外壳开页面时把焦点交给它，
@@ -1168,7 +1185,6 @@ impl WslManagerPage {
     }
 
     let rows = self.distros.iter().enumerate().map(|(index, distro)| {
-      let name = distro.name.clone();
       // 副行：家族（首字母大写）+ 系统版本 + WSL 大版本 + 运行状态 + 磁盘占用
       let mut parts: Vec<String> = Vec::new();
       if let Some(flavor) = &distro.flavor {
@@ -1193,66 +1209,69 @@ impl WslManagerPage {
       if let Some(path) = &distro.base_path {
         parts.push(path.clone());
       }
-      // 行主体点击开会话；行尾操作按钮各自拦截点击
-      let pick = self.on_pick.clone();
+      // 行主体点击打开编辑模态（wsl.conf / 管理操作 / 删除都在模态里）；
+      // 开会话不在这里——那是行尾「连接」按钮的显式动作
+      let (edit_page, edit_name) = (page.clone(), distro.name.clone());
       let line = div()
         .flex()
         .items_center()
         .gap(px(12.))
         .child(
-          panel::clickable(tokens, ("wsl-row", index), move |_, window, cx| pick(&name, window, cx))
-            .flex_1()
-            .min_w(px(0.))
-            .flex()
-            .flex_col()
-            .gap(px(2.))
-            .child(
-              div()
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .child(
-                  div()
-                    .text_size(ui_rems(text::BODY))
-                    .text_color(gpui::rgb(tokens.fg_value))
-                    .child(distro.name.clone()),
-                )
-                // 默认 tag 紧贴名称右侧，不进行尾按钮区
-                .children(distro.is_default.then(|| {
-                  div()
-                    .flex_none()
-                    .px(px(5.))
-                    .py(px(1.))
-                    .rounded(px(3.))
-                    .bg(gpui::rgb(tokens.bg_success))
-                    .text_color(gpui::rgb(theme::readable_on(tokens.bg_success)))
-                    .text_size(ui_rems(text::CAPTION))
-                    .child("默认")
-                }))
-                // 运行状态 chip：一眼可辨（运行中绿 / 已停止灰）
-                .child({
-                  let (label, bg, fg) = if distro.running {
-                    ("运行中", tokens.bg_success, theme::readable_on(tokens.bg_success))
-                  } else {
-                    ("已停止", tokens.bg_row, tokens.fg_muted)
-                  };
-                  div()
-                    .flex_none()
-                    .px(px(5.))
-                    .py(px(1.))
-                    .rounded(px(3.))
-                    .bg(gpui::rgb(bg))
-                    .text_color(gpui::rgb(fg))
-                    .text_size(ui_rems(text::CAPTION))
-                    .child(label)
-                }),
-            )
-            .children((!parts.is_empty()).then(|| {
-              div()
-                .text_size(ui_rems(text::CAPTION))
-                .text_color(gpui::rgb(tokens.fg_muted))
-                .child(parts.join(" · "))
-            })),
+          panel::clickable(tokens, ("wsl-row", index), move |_, window, cx| {
+            edit_page.update(cx, |page, cx| page.open_distro_settings(edit_name.clone(), window, cx))
+          })
+          .flex_1()
+          .min_w(px(0.))
+          .flex()
+          .flex_col()
+          .gap(px(2.))
+          .child(
+            div()
+              .flex()
+              .items_center()
+              .gap(px(6.))
+              .child(
+                div()
+                  .text_size(ui_rems(text::BODY))
+                  .text_color(gpui::rgb(tokens.fg_value))
+                  .child(distro.name.clone()),
+              )
+              // 默认 tag 紧贴名称右侧，不进行尾按钮区
+              .children(distro.is_default.then(|| {
+                div()
+                  .flex_none()
+                  .px(px(5.))
+                  .py(px(1.))
+                  .rounded(px(3.))
+                  .bg(gpui::rgb(tokens.bg_success))
+                  .text_color(gpui::rgb(theme::readable_on(tokens.bg_success)))
+                  .text_size(ui_rems(text::CAPTION))
+                  .child("默认")
+              }))
+              // 运行状态 chip：一眼可辨（运行中绿 / 已停止灰）
+              .child({
+                let (label, bg, fg) = if distro.running {
+                  ("运行中", tokens.bg_success, theme::readable_on(tokens.bg_success))
+                } else {
+                  ("已停止", tokens.bg_row, tokens.fg_muted)
+                };
+                div()
+                  .flex_none()
+                  .px(px(5.))
+                  .py(px(1.))
+                  .rounded(px(3.))
+                  .bg(gpui::rgb(bg))
+                  .text_color(gpui::rgb(fg))
+                  .text_size(ui_rems(text::CAPTION))
+                  .child(label)
+              }),
+          )
+          .children((!parts.is_empty()).then(|| {
+            div()
+              .text_size(ui_rems(text::CAPTION))
+              .text_color(gpui::rgb(tokens.fg_muted))
+              .child(parts.join(" · "))
+          })),
         )
         .child(self.render_row_actions(tokens, index, distro, busy, page));
 
@@ -1289,9 +1308,22 @@ impl WslManagerPage {
       Rc::new(move |command, window, cx| page.update(cx, |page, cx| page.run(command, window, cx)))
     };
     let mut buttons = div().flex().flex_none().items_center().gap(px(4.));
+    // 连接在首位：开会话是行的主动作；编辑、终止与删除都在行主体点开的
+    // 编辑模态里
+    {
+      let (pick, name) = (self.on_pick.clone(), distro.name.clone());
+      buttons = buttons.child(panel::row_button(
+        tokens,
+        ("wsl-connect", index),
+        "连接",
+        false,
+        !busy,
+        Rc::new(move |window, cx| pick(&name, window, cx)),
+      ));
+    }
     if !distro.is_default {
       let (run, name) = (run.clone(), distro.name.clone());
-      buttons = buttons.child(Self::row_button(
+      buttons = buttons.child(panel::row_button(
         tokens,
         ("wsl-set-default", index),
         "默认",
@@ -1300,38 +1332,6 @@ impl WslManagerPage {
         Rc::new(move |window, cx| run(Command::SetDefault(name.clone()), window, cx)),
       ));
     }
-    if distro.running {
-      let (run, name) = (run.clone(), distro.name.clone());
-      buttons = buttons.child(Self::row_button(
-        tokens,
-        ("wsl-terminate", index),
-        "终止",
-        false,
-        !busy,
-        Rc::new(move |window, cx| run(Command::Terminate(name.clone()), window, cx)),
-      ));
-    }
-    {
-      let page = page.clone();
-      let name = distro.name.clone();
-      buttons = buttons.child(Self::row_button(
-        tokens,
-        ("wsl-edit-user", index),
-        "设置",
-        false,
-        !busy,
-        Rc::new(move |window, cx| page.update(cx, |page, cx| page.open_distro_settings(name.clone(), window, cx))),
-      ));
-    }
-    let (run, name) = (run, distro.name.clone());
-    buttons = buttons.child(Self::row_button(
-      tokens,
-      ("wsl-unregister", index),
-      "删除",
-      true,
-      !busy,
-      Rc::new(move |window, cx| run(Command::Unregister(name.clone()), window, cx)),
-    ));
     buttons
   }
 
@@ -1663,8 +1663,42 @@ impl zhimaterm_ui::overlay::ModalView for WslSettingsModal {
     } else {
       ("wsl-settings-save", "保存设置")
     };
+    // 终止收在编辑模态动作区：运行态与列表同源（注册表 State 不可信），
+    // 仅运行中的分发版出现；busy 期禁用
+    let running = page.distro_settings.as_ref().is_some_and(|state| {
+      page
+        .distros
+        .iter()
+        .any(|entry| entry.name == state.distro() && entry.running)
+    });
+    let terminate = self.page.clone();
+    let terminate_button = running.then(|| {
+      panel::secondary_button(
+        &tokens,
+        "wsl-settings-terminate",
+        "终止",
+        None,
+        move |_, window, cx| {
+          if !busy {
+            terminate.update(cx, |page, cx| page.terminate_distro_from_edit(window, cx))
+          }
+        },
+      )
+      .into_any_element()
+    });
+    // 删除收在编辑模态动作区（ADR-056 修订）：危险确认后连编辑模态一起收
+    // 掉；各装载态都可删（停着的分发版不必先读 conf），busy 期禁用
+    let delete = self.page.clone();
+    let delete_button = panel::danger_button(&tokens, "wsl-settings-delete", "删除", None, move |_, window, cx| {
+      if !busy {
+        delete.update(cx, |page, cx| page.delete_distro_from_edit(window, cx))
+      }
+    });
     panel::dialog_actions(
-      [
+      // 终止按运行态出现（None = 不渲染），与其余固定按钮展平拼接
+      terminate_button.into_iter().chain([
+        delete_button.into_any_element(),
+        zhimaterm_ui::vertical_divider(&tokens).into_any_element(),
         panel::primary_button(&tokens, primary_id, primary_label, None, move |_, window, cx| {
           if busy {
             return;
@@ -1676,7 +1710,7 @@ impl zhimaterm_ui::overlay::ModalView for WslSettingsModal {
           }
         })
         .into_any_element(),
-      ],
+      ]),
       Some(
         // 关闭 = 页面侧丢会话态（迟到的 conf 回写因此不落）+ 关浮层栈顶；
         // 此前误只清页面态，浮层不出栈，模态关不掉
@@ -1725,7 +1759,7 @@ impl WslSettingsModal {
       Self::bool_item(tokens, id, label, description, value, is_set, on_toggle)
     };
     let manage_button = |tokens: &UiTokens, id: &'static str, label: &'static str, on_click: RowAction| {
-      WslManagerPage::row_button(tokens, id, label, false, !busy, on_click)
+      panel::row_button(tokens, id, label, false, !busy, on_click)
     };
 
     let boot = div()

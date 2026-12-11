@@ -1,4 +1,6 @@
-//! 连接弹窗：列表/编辑两视图的渲染与 `ModalView` 接入（ADR-044/048）。
+//! 连接弹窗：列表模态与编辑模态两个浮层条目的渲染与 `ModalView` 接入
+//! （ADR-044/048 及其修订——编辑从单模态内的第二视图改为浮层栈上的独立
+//! 条目，与 WSL 管理模态的编辑层同一套叠放语义）。
 
 use std::rc::Rc;
 
@@ -11,6 +13,7 @@ use zhimaterm_ui::card;
 use zhimaterm_ui::input;
 use zhimaterm_ui::overlay::{KeyHandling, ModalView, Species};
 use zhimaterm_ui::panel;
+use zhimaterm_ui::text;
 use zhimaterm_ui::ui_rems;
 
 use super::forward::{ForwardEdit, forward_rule_row};
@@ -20,56 +23,46 @@ use super::{ConnectForm, ConnectToggle};
 /// 要挪焦点、关闭要还焦点）。
 /// 对列表里某一条已保存连接的动作：参数是列表下标。
 pub type SavedAction = Rc<dyn Fn(usize, &mut Window, &mut App)>;
-/// 忘掉一条已保存的连接：参数是列表下标。
-pub type ForgetSavedAction = Rc<dyn Fn(usize, &mut App)>;
-/// 连接弹窗的交互装配：渲染层只依赖回调，不接触应用实体，改的始终是应用状态机。
-/// 回调只留需要外壳资源的语义动作；逐控件交互（开关、转发草稿）由
-/// 渲染层直调表单实体（与设置表单同一纪律，ADR-026）。
+/// 列表模态的交互装配：渲染层只依赖回调，不接触应用实体，改的始终是应用
+/// 状态机。回调只留需要外壳资源的语义动作。
 pub struct ModalActions {
-  /// 行上「连接」：直接连（缺口令时由外壳弹输入框或退到编辑视图）
+  /// 行上「连接」：直接连（缺口令时由外壳弹输入框或退到编辑模态）
   pub connect_saved: SavedAction,
-  /// 行上「编辑」：载入编辑视图
+  /// 行主体点击：打开这条连接的编辑模态（编辑入口在行上，「连接」是显式
+  /// 按钮——整行当「连接」热区会误触连出去，见 ADR-048）
   pub edit_saved: SavedAction,
-  /// 行上「删除」：忘掉一条已保存的连接
-  pub forget_saved: ForgetSavedAction,
-  /// 「新建连接」：进入空白新建态的编辑视图
+  /// 底栏「新建连接」：打开空白新建态的编辑模态
   pub new_entry: WindowAction,
-  /// 编辑视图主按钮「保存」：落盘成功后回到列表
-  pub save: WindowAction,
-  /// 编辑视图「保存并连接」：落盘成功再连，连上关弹窗
-  pub save_and_connect: WindowAction,
-  /// 编辑视图「返回」：丢弃表单改动回到列表
-  pub back: WindowAction,
-  /// 打开原生文件选择器挑私钥文件，把路径写回「私钥文件」输入框
-  pub pick_key_file: WindowAction,
-  /// 关闭弹窗（列表视图的关闭按钮、点击遮罩）。要窗口：关闭时把焦点还给会话
+  /// 关闭弹窗（底栏按钮、点击遮罩）。要窗口：关闭时把焦点还给会话
   pub close: WindowAction,
 }
 
-/// 连接弹窗当前显示的视图（ADR-048）：默认列表，编辑是显式进入的第二层。
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum ConnectView {
-  /// 已保存连接的列表：行上连接/编辑/删除三个文字按钮，底栏新建；行本身不可点
-  List,
-  /// 一条连接的编辑表单（新建或载入）
-  Edit,
+/// 编辑模态的交互装配：保存/返回/删除都落在编辑模态这一层。
+pub struct EditActions {
+  /// 「保存」（主按钮，回车）：落盘成功后关编辑模态回列表
+  pub save: WindowAction,
+  /// 「保存并连接」：落盘成功再连，连上把编辑模态与列表模态一起收掉
+  pub save_and_connect: WindowAction,
+  /// 「返回」（Esc）：丢弃表单改动，关编辑模态回列表
+  pub back: WindowAction,
+  /// 打开原生文件选择器挑私钥文件，把路径写回「私钥文件」输入框
+  pub pick_key_file: WindowAction,
+  /// 「删除」：危险确认后忘掉这条编辑中的连接（按编辑 id 定位，不用下标
+  /// ——列表刷新前后下标不可靠）
+  pub forget: WindowAction,
 }
 
-/// SSH 会话模态（ADR-044 接入统一浮层栈）。列表视图只列已保存的连接，行上
-/// 「连接」直接连；编辑视图是表单，「保存」回列表、「保存并连接」连上关弹窗。
-/// 连接与编辑分属两个视图，主按钮语义不再随改动切换。
+/// SSH 会话模态（ADR-044 接入统一浮层栈）：已保存连接的列表。行主体点击
+/// 打开编辑模态（浮层栈上的独立条目，ADR-048 修订），行上「连接」直接连。
 pub struct ConnectModal {
-  pub form: Entity<ConnectForm>,
   pub actions: ModalActions,
   /// 已保存连接的实体（外壳唯一所有者，这里只读渲染）：忘掉/保存后列表
   /// 要立即刷新，读实体而不是打开时快照
   pub saved: Entity<crate::connections::SavedSources>,
-  /// 当前视图；由外壳经 `as_any_mut` 切换
-  pub view: ConnectView,
 }
 
 impl ConnectModal {
-  /// 列表视图主体：已保存连接一行一条。已保存列表与读盘错误经外壳读取
+  /// 列表主体：已保存连接一行一条。已保存列表与读盘错误经外壳读取
   /// （归属源在外壳，模态不复制状态，见 ADR-044）。
   fn list_body(&self, tokens: &zhimaterm_ui::theme::UiTokens, cx: &App) -> gpui::Div {
     let actions = &self.actions;
@@ -77,7 +70,7 @@ impl ConnectModal {
     let (items, saved_error) = (sources.items(), sources.error());
 
     // 列表单独滚动：存多了也顶不开弹窗（卡片按 max_h 封顶，这里 min_h(0) 让
-    // flex 子项肯收缩到内容高度以下）
+    // flex 子项肯收缩到内容高度以下）；卡片间距与 WSL 管理列表同档
     let mut list = div()
       .id("saved-connections")
       .flex_1()
@@ -85,7 +78,7 @@ impl ConnectModal {
       .p(px(10.))
       .flex()
       .flex_col()
-      .gap(px(2.))
+      .gap(px(6.))
       .overflow_y_scroll();
     if let Some(message) = saved_error {
       // 读盘失败：没有列表可给，把原因讲清楚；「新建连接」照常能手动填
@@ -119,7 +112,30 @@ impl ConnectModal {
     div().flex_1().min_h(px(0.)).flex().flex_col().child(list)
   }
 
-  /// 编辑视图主体：一条连接的全部字段，单栏纵向滚动；四个分区常显，用大标题
+  /// 列表底栏：「新建连接」靠左，「关闭」靠右（弹窗底部动作区的统一规范）。
+  fn list_bar(&self, tokens: &zhimaterm_ui::theme::UiTokens) -> gpui::Div {
+    let actions = &self.actions;
+    let new_entry = panel::secondary_button(tokens, "connect-new-entry", "新建连接", None, {
+      let new_entry = actions.new_entry.clone();
+      move |_, window, cx| new_entry(window, cx)
+    });
+    let close = panel::secondary_button(tokens, "connect-close", "关闭", Some("esc"), {
+      let close = actions.close.clone();
+      move |_, window, cx| close(window, cx)
+    });
+    panel::dialog_actions([new_entry.into_any_element()], Some(close.into_any_element()))
+  }
+}
+
+/// 一条连接的编辑模态（ADR-048 修订）：新建或载入的表单，浮层栈上压在列表
+/// 模态之上——Esc/「返回」退一层回列表，「删除」在本层动作区（危险确认）。
+pub struct ConnectEditModal {
+  pub form: Entity<ConnectForm>,
+  pub actions: EditActions,
+}
+
+impl ConnectEditModal {
+  /// 编辑主体：一条连接的全部字段，单栏纵向滚动；四个分区常显，用大标题
   /// 与横线分隔。
   fn edit_body(&self, tokens: &zhimaterm_ui::theme::UiTokens, cx: &App) -> gpui::Div {
     let form = self.form.read(cx);
@@ -369,25 +385,21 @@ impl ConnectModal {
     div().flex_1().min_h(px(0.)).flex().flex_col().child(settings)
   }
 
-  /// 列表视图底栏：「新建连接」靠左，「关闭」靠右（弹窗底部动作区的统一规范）。
-  fn list_bar(&self, tokens: &zhimaterm_ui::theme::UiTokens) -> gpui::Div {
-    let actions = &self.actions;
-    let new_entry = panel::secondary_button(tokens, "connect-new-entry", "新建连接", None, {
-      let new_entry = actions.new_entry.clone();
-      move |_, window, cx| new_entry(window, cx)
-    });
-    let close = panel::secondary_button(tokens, "connect-close", "关闭", Some("esc"), {
-      let close = actions.close.clone();
-      move |_, window, cx| close(window, cx)
-    });
-    panel::dialog_actions([new_entry.into_any_element()], Some(close.into_any_element()))
-  }
-
-  /// 编辑视图底栏：「保存」是主按钮（回车），「保存并连接」次之，「返回」靠右
-  /// （Esc）。表单错误行占中间，有无都不改变任何按钮的位置。
+  /// 编辑底栏：「删除」（仅编辑既有条目时在场）与「保存」（主按钮，回车）、
+  /// 「保存并连接」同排——删除收进编辑模态（ADR-048 修订）；表单错误行占
+  /// 中间，有无都不改变任何按钮的位置；「返回」（Esc）靠右。
   fn edit_bar(&self, tokens: &zhimaterm_ui::theme::UiTokens, cx: &App) -> gpui::Div {
     let form = self.form.read(cx);
     let actions = &self.actions;
+    // 危险确认在外壳的 forget 动作里叠；新建态没有可删的东西，不渲染
+    let editing_existing = form.editing_id().is_some();
+    let delete = editing_existing.then(|| {
+      let forget = actions.forget.clone();
+      panel::danger_button(tokens, "connect-forget", "删除", None, move |_, window, cx| {
+        forget(window, cx)
+      })
+      .into_any_element()
+    });
     let save = panel::primary_button(tokens, "connect-save", "保存", Some("⏎"), {
       let save = actions.save.clone();
       move |_, window, cx| save(window, cx)
@@ -407,6 +419,10 @@ impl ConnectModal {
       .flex()
       .items_center()
       .gap(px(8.))
+      .children(delete)
+      .when(editing_existing, |bar| {
+        bar.child(zhimaterm_ui::vertical_divider(tokens))
+      })
       .child(save)
       .child(save_and_connect)
       .child(
@@ -424,82 +440,113 @@ impl ModalView for ConnectModal {
     Species::Modal
   }
 
-  /// 标题随视图走：列表是「SSH 会话」，编辑视图是「连接设置」。
   fn title(&self) -> Option<gpui::SharedString> {
-    Some(
-      match self.view {
-        ConnectView::List => "SSH 会话",
-        ConnectView::Edit => "连接设置",
-      }
-      .into(),
-    )
+    Some("SSH 会话".into())
   }
 
   fn content(&self, _window: &Window, cx: &App) -> AnyElement {
     let tokens = zhimaterm_ui::theme::tokens(cx);
-    match self.view {
-      ConnectView::List => self.list_body(&tokens, cx).into_any_element(),
-      ConnectView::Edit => self.edit_body(&tokens, cx).into_any_element(),
-    }
+    self.list_body(&tokens, cx).into_any_element()
   }
 
   fn actions(&self, cx: &App) -> AnyElement {
     let tokens = zhimaterm_ui::theme::tokens(cx);
-    match self.view {
-      ConnectView::List => self.list_bar(&tokens).into_any_element(),
-      ConnectView::Edit => self.edit_bar(&tokens, cx).into_any_element(),
-    }
+    self.list_bar(&tokens).into_any_element()
   }
 
   /// 大分区模态：宽度跟随窗口（上下限是硬边界——小窗口下弹窗不能溢出，超宽屏
-  /// 上也不能撑成满屏面板），两视图同宽，切换不跳。高度：列表随条目数长到
-  /// 八成窗高封顶后内部滚动；编辑视图定高八成——切转发类型、增删规则时弹窗
-  /// 尺寸不跳。内容区不套内边距、纵向伸展（视图自带 padding）。
+  /// 上也不能撑成满屏面板）。列表高度随条目数长到八成窗高封顶后内部滚动。
+  /// 内容区不套内边距、纵向伸展（视图自带 padding）。
   fn card(&self, window: &Window, cx: &App) -> gpui::Div {
     let tokens = zhimaterm_ui::theme::tokens(cx);
-    let title = self.title().unwrap_or_default();
-    let card = card::Card::new(&tokens)
-      .header(card::title(&tokens, &title))
+    card::Card::new(&tokens)
+      .header(card::title(&tokens, "SSH 会话"))
       .full_content()
       .content(self.content(window, cx))
       .actions(self.actions(cx))
       .build()
       .w(relative(0.55))
       .min_w(px(520.))
-      .max_w(px(720.));
-    match self.view {
-      ConnectView::List => card.min_h(px(240.)).max_h(relative(0.8)),
-      ConnectView::Edit => card.h(relative(0.8)).min_h(px(440.)).max_h(px(760.)),
-    }
+      .max_w(px(720.))
+      .min_h(px(240.))
+      .max_h(relative(0.8))
   }
 
-  /// 编辑视图：回车保存（回列表），Esc 返回列表而不是关弹窗——编辑是列表
-  /// 之下的第二层，退一层才合直觉。列表视图走默认裁决（Esc 关弹窗）。
   fn key_action(&self, key: &Keystroke, _cx: &App) -> KeyHandling {
-    match self.view {
-      ConnectView::List => zhimaterm_ui::overlay::default_key_action(key),
-      ConnectView::Edit => {
-        if zhimaterm_ui::overlay::bare_key(key) {
-          if key.key.eq_ignore_ascii_case("enter") {
-            let save = self.actions.save.clone();
-            return KeyHandling::Action(Rc::new(move |window, cx| save(window, cx)));
-          }
-          if key.key.eq_ignore_ascii_case("escape") {
-            let back = self.actions.back.clone();
-            return KeyHandling::Action(Rc::new(move |window, cx| back(window, cx)));
-          }
-        }
-        KeyHandling::None
+    // 列表没有输入框，回车不认；Esc 与遮罩关弹窗走默认裁决
+    zhimaterm_ui::overlay::default_key_action(key)
+  }
+
+  /// 列表没有输入框，Tab 焦点环为空。
+  fn focus_ring(&self, _cx: &App) -> Vec<FocusHandle> {
+    Vec::new()
+  }
+
+  fn as_any(&self) -> &dyn std::any::Any {
+    self
+  }
+
+  fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+    self
+  }
+}
+
+impl ModalView for ConnectEditModal {
+  fn species(&self) -> Species {
+    Species::Modal
+  }
+
+  fn title(&self) -> Option<gpui::SharedString> {
+    Some("连接设置".into())
+  }
+
+  fn content(&self, _window: &Window, cx: &App) -> AnyElement {
+    let tokens = zhimaterm_ui::theme::tokens(cx);
+    self.edit_body(&tokens, cx).into_any_element()
+  }
+
+  fn actions(&self, cx: &App) -> AnyElement {
+    let tokens = zhimaterm_ui::theme::tokens(cx);
+    self.edit_bar(&tokens, cx).into_any_element()
+  }
+
+  /// 定高八成窗高：切转发类型、增删规则时弹窗尺寸不跳；宽度与列表模态同档，
+  /// 叠放切换不跳宽。
+  fn card(&self, window: &Window, cx: &App) -> gpui::Div {
+    let tokens = zhimaterm_ui::theme::tokens(cx);
+    card::Card::new(&tokens)
+      .header(card::title(&tokens, "连接设置"))
+      .full_content()
+      .content(self.content(window, cx))
+      .actions(self.actions(cx))
+      .build()
+      .w(relative(0.55))
+      .min_w(px(520.))
+      .max_w(px(720.))
+      .h(relative(0.8))
+      .min_h(px(440.))
+      .max_h(px(760.))
+  }
+
+  /// 回车保存（落盘回列表），Esc 退一层回列表——编辑模态压在列表模态之上，
+  /// 退一层才合直觉；遮罩点击关掉整个连接 UI（默认裁决）。
+  fn key_action(&self, key: &Keystroke, _cx: &App) -> KeyHandling {
+    if zhimaterm_ui::overlay::bare_key(key) {
+      if key.key.eq_ignore_ascii_case("enter") {
+        let save = self.actions.save.clone();
+        return KeyHandling::Action(Rc::new(move |window, cx| save(window, cx)));
+      }
+      if key.key.eq_ignore_ascii_case("escape") {
+        let back = self.actions.back.clone();
+        return KeyHandling::Action(Rc::new(move |window, cx| back(window, cx)));
       }
     }
+    KeyHandling::None
   }
 
-  /// 列表视图没有输入框，Tab 环为空；编辑视图沿表单字段走。
+  /// 焦点环沿表单字段走。
   fn focus_ring(&self, cx: &App) -> Vec<FocusHandle> {
-    match self.view {
-      ConnectView::List => Vec::new(),
-      ConnectView::Edit => self.form.read(cx).focus_ring(cx),
-    }
+    self.form.read(cx).focus_ring(cx)
   }
 
   fn as_any(&self) -> &dyn std::any::Any {
@@ -542,9 +589,10 @@ fn section_heading(tokens: &zhimaterm_ui::theme::UiTokens, title: &str, note: Op
     .child(zhimaterm_ui::horizontal_divider(tokens))
 }
 
-/// 一行保存的连接：行本身不可点，动作全是行右侧的文字按钮——「连接」进会话、
-/// 「编辑」进编辑视图、「删除」忘掉这条。整行当按钮的热区太大，一不留神就连
-/// 出去了；显式按钮让每次点击的后果都写在按钮上。
+/// 一行保存的连接：行卡片与 WSL 管理列表同款（描边圆角卡片、主行 + 副行），
+/// 行主体点击打开这条连接的编辑模态；行尾的「连接」是显式按钮——上一版
+/// 「行本身不可点」防的是整行热区误触连出去，行主体改载编辑后热区不再指
+/// 连接，连接回到按钮上（ADR-048 修订）。
 ///
 /// 两行：上行是名称（没起名就是目标串），下行是目标串（起过名时）与素材摘要。
 fn saved_row(
@@ -571,72 +619,62 @@ fn saved_row(
     hint
   };
 
-  div()
-    .w_full()
-    .px(px(8.))
-    .py(px(6.))
-    .rounded(px(5.))
-    .bg(gpui::rgb(tokens.bg_row))
+  // 行主体点击开编辑；「删除」在编辑模态动作区，列表行上不再有
+  let (edit_saved, edit_index) = (actions.edit_saved.clone(), index);
+  let line = div()
     .flex()
     .items_center()
-    .gap_x(px(8.))
+    .gap(px(12.))
     .child(
-      div()
-        .flex_1()
-        .min_w(px(0.))
-        .flex()
-        .flex_col()
-        .gap(px(2.))
-        .child(
-          div()
-            .overflow_hidden()
-            .text_ellipsis()
-            .text_size(ui_rems(11.))
-            .text_color(gpui::rgb(tokens.fg))
-            .child(entry.display_name()),
-        )
-        .child(
-          div()
-            .overflow_hidden()
-            .text_ellipsis()
-            .text_size(ui_rems(10.))
-            .text_color(gpui::rgb(tokens.fg_muted))
-            .child(secondary),
-        ),
-    )
-    // 连接是这一行的主要动作，用强调色；编辑次之；删除最低调
-    .child(panel::row_action(
-      tokens,
-      ("connect-saved", index),
-      "连接",
-      tokens.accent,
-      {
-        let connect_saved = actions.connect_saved.clone();
-        move |_, window, cx| connect_saved(index, window, cx)
-      },
-    ))
-    .child(panel::row_action(
-      tokens,
-      ("edit-saved", index),
-      "编辑",
-      tokens.fg_secondary,
-      {
-        let edit_saved = actions.edit_saved.clone();
-        move |_, window, cx| edit_saved(index, window, cx)
-      },
-    ))
-    .child(
-      panel::clickable_named(tokens, ("forget-saved", index), "删除已保存连接", {
-        let forget_saved = actions.forget_saved.clone();
-        move |_, _, cx| forget_saved(index, cx)
+      panel::clickable(tokens, ("connect-row", index), move |_, window, cx| {
+        edit_saved(edit_index, window, cx)
       })
-      .px(px(6.))
-      .py(px(3.))
-      .rounded(px(4.))
-      .text_size(ui_rems(11.))
-      .text_color(gpui::rgb(tokens.fg_muted))
-      // 销毁动作：悬停转危险色，按下前先有预告
-      .hover(|style| style.text_color(gpui::rgb(tokens.danger_text)))
-      .child("删除"),
+      .flex_1()
+      .min_w(px(0.))
+      .flex()
+      .flex_col()
+      .gap(px(2.))
+      .child(
+        div()
+          .overflow_hidden()
+          .text_ellipsis()
+          .text_size(ui_rems(text::BODY))
+          .text_color(gpui::rgb(tokens.fg_value))
+          .child(entry.display_name()),
+      )
+      .child(
+        div()
+          .overflow_hidden()
+          .text_ellipsis()
+          .text_size(ui_rems(text::CAPTION))
+          .text_color(gpui::rgb(tokens.fg_muted))
+          .child(secondary),
+      ),
     )
+    // 连接是这一行的主要动作：行内显式按钮（与 WSL 列表同一枚组件）
+    .child({
+      let connect_saved = actions.connect_saved.clone();
+      panel::row_button(
+        tokens,
+        ("connect-saved", index),
+        "连接",
+        false,
+        true,
+        Rc::new(move |window, cx| connect_saved(index, window, cx)),
+      )
+    });
+
+  // 行卡片：与 WSL 管理列表同一几何（内边距/圆角/描边/底色）
+  div()
+    .w_full()
+    .px(px(10.))
+    .py(px(8.))
+    .rounded(px(6.))
+    .border_1()
+    .border_color(gpui::rgb(tokens.border_subtle))
+    .bg(gpui::rgb(tokens.bg_row))
+    .flex()
+    .flex_col()
+    .gap(px(8.))
+    .child(line)
 }

@@ -105,6 +105,47 @@ impl ModalView for GalleryModal {
         1,
         |_, _, _| {},
       ))
+      .child(section("行卡片按钮"))
+      .child({
+        let noop: panel::RowAction = std::rc::Rc::new(|_, _| {});
+        let row = div()
+          .flex()
+          .items_center()
+          .gap(px(8.))
+          .child(panel::row_button(
+            &tokens,
+            "gallery-row-button",
+            "行内按钮",
+            false,
+            true,
+            noop.clone(),
+          ))
+          .child(panel::row_button(
+            &tokens,
+            "gallery-row-button-danger",
+            "危险按钮",
+            true,
+            true,
+            noop.clone(),
+          ))
+          .child(panel::row_button(
+            &tokens,
+            "gallery-row-button-disabled",
+            "禁用",
+            false,
+            false,
+            noop,
+          ));
+        div()
+          .w_full()
+          .px(px(10.))
+          .py(px(8.))
+          .rounded(px(6.))
+          .border_1()
+          .border_color(gpui::rgb(tokens.border_subtle))
+          .bg(gpui::rgb(tokens.bg_row))
+          .child(row)
+      })
       .into_any_element()
   }
 

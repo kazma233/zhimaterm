@@ -68,9 +68,9 @@ impl ZhimaTermApp {
   /// 常显——零分发版也能在线安装，不再是死按钮。
   #[cfg(windows)]
   pub(super) fn open_wsl_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-    // 开会话是外壳的编排动作，经回调注入页面（ADR-007 修订七）。行主体
-    // 点击 = 开会话并收掉管理模态（需求口径 §3.2）：会话落终端标签区，
-    // 模态自动退出，不让用户再按一次 Esc
+    // 开会话是外壳的编排动作，经回调注入页面（ADR-007 修订七）。行内
+    // 「连接」按钮 = 开会话并收掉管理模态（需求口径 §3.2）：会话落终端
+    // 标签区，模态自动退出，不让用户再按一次 Esc
     let on_pick: crate::views::wsl_page::PickAction = Rc::new(|name, window, cx| {
       super::update_app(window, cx, |app, window, cx| {
         zhimaterm_ui::overlay::overlay_close_top(window, cx);
@@ -86,8 +86,8 @@ impl ZhimaTermApp {
     cx.notify();
   }
 
-  /// 开一个 WSL 分发版会话（管理模态的行主体点击后到这里）：模态已先被
-  /// pick 回调收掉，会话直接落标签区。
+  /// 开一个 WSL 分发版会话（管理模态行内「连接」按钮点到这里）：模态已先
+  /// 被 pick 回调收掉，会话直接落标签区。
   #[cfg(windows)]
   pub(crate) fn open_wsl_distro(&mut self, distro: &str, window: &mut Window, cx: &mut Context<Self>) {
     self.open_session_with(
