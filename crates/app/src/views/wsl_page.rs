@@ -2,8 +2,8 @@
 //! 分发版列表（磁盘占用/运行状态/安装路径/WSL 版本展示）+ 行操作（连接、
 //! 设默认）+ 行主体点击打开分发版编辑模态（wsl.conf 分组编辑、管理操作、
 //! 终止与删除都在模态里——删除经危险确认，确认后连编辑模态一起收掉）
-//! + 创建（新增 WSL，候选选择在弹出的模态里）+ 维护（全部关闭、更新
-//! WSL、刷新）。不提供导入与 WSL1↔2 转换——版本只作展示。
+//! + 列表上方常驻工具条（新增 WSL、全部关闭、更新 WSL、刷新、强制关闭，
+//! 不随列表滚动）+ 创建子模态。不提供导入与 WSL1↔2 转换——版本只作展示。
 //!
 //! 页面实体自持全部状态与 wsl.exe 编排（阻塞调用进后台线程，完成后回写
 //! 实体重绘），外壳只注入「开会话」回调并经浮层栈呼出 [`WslManagerModal`]。
@@ -1014,32 +1014,49 @@ impl gpui::Focusable for WslManagerPage {
   }
 }
 
-/// 管理模态：列表 + 维护动作的浮层包装。页面实体继续承载全部状态与 wsl.exe
-/// 编排，模态只负责 Card 组装（标题、内容、动作行、Esc）。
+/// 管理模态：列表 + 列表上方常驻维护工具条的浮层包装（ADR-056 修订三）。
+/// 页面实体继续承载全部状态与 wsl.exe 编排，模态只负责 Card 组装（标题、
+/// 工具条、内容、动作行、Esc）。
 pub(crate) struct WslManagerModal {
   pub(crate) page: Entity<WslManagerPage>,
 }
 
 impl WslManagerModal {
-  /// 内容：忙碌状态（有命令在跑时）+ 分发版列表。版本信息在标题行。
+  /// 内容：维护工具条（列表上方、不随列表滚动）+ 忙碌状态 + 分发版列表
+  /// （列表单独滚动）。版本信息在标题行。full_content 模式下内边距自排。
   fn content(&self, cx: &App) -> AnyElement {
     let tokens = theme::tokens(cx);
     let page = self.page.read(cx);
-    let mut body = div().flex().flex_col().gap(px(10.));
+    let mut body = div().flex().flex_col().child(self.toolbar(cx));
     if let Some(label) = &page.busy {
       body = body.child(
         div()
+          .px(px(zhimaterm_ui::card::PADDING_X))
+          .pt(px(10.))
           .text_size(ui_rems(text::META))
           .text_color(gpui::rgb(tokens.fg_secondary))
           .child(format!("正在{label}")),
       );
     }
-    let list = page.render_distros(&tokens, &self.page);
+    // 列表是唯一的滚动区：工具条与忙碌状态常驻在上方
+    let list = div()
+      .id("wsl-distros")
+      .flex_1()
+      .min_h(px(0.))
+      .px(px(zhimaterm_ui::card::PADDING_X))
+      .pt(px(12.))
+      .pb(px(zhimaterm_ui::card::PADDING_Y))
+      .flex()
+      .flex_col()
+      .gap(px(10.))
+      .overflow_y_scroll()
+      .child(page.render_distros(&tokens, &self.page));
     body.child(list).into_any_element()
   }
 
-  /// 动作行：左侧新增与维护按钮，右侧「关闭」。
-  fn actions(&self, cx: &App) -> AnyElement {
+  /// 列表上方的维护工具条（ADR-056 修订）：创建 │ 批量维护 │ 危险动作，
+  /// 组间竖线。常驻在列表上方、不随列表滚动；下方边框把它与列表分开。
+  fn toolbar(&self, cx: &App) -> gpui::Div {
     let tokens = theme::tokens(cx);
     let page = &self.page;
     let run = |id: &'static str, label: &'static str, command: Command| {
@@ -1072,24 +1089,31 @@ impl WslManagerModal {
         page.update(cx, |page, cx| page.refresh(cx))
       })
     };
+    let divider = || zhimaterm_ui::vertical_divider(&tokens).into_any_element();
+    div()
+      .flex()
+      .items_center()
+      .gap(px(8.))
+      .px(px(zhimaterm_ui::card::PADDING_X))
+      .py(px(10.))
+      .border_b_1()
+      .border_color(gpui::rgb(tokens.border_divider))
+      .child(install)
+      .child(divider())
+      .child(run("wsl-shutdown", "全部关闭", Command::Shutdown))
+      .child(run("wsl-update", "更新 WSL", Command::Update))
+      .child(refresh)
+      .child(divider())
+      .child(force)
+  }
+
+  /// 动作行：维护动作已上移到列表上方的工具条，这里只剩右侧「关闭」。
+  fn actions(&self, cx: &App) -> AnyElement {
+    let tokens = theme::tokens(cx);
     let close = panel::secondary_button(&tokens, "wsl-manager-close", "关闭", Some("esc"), |_, window, cx| {
       zhimaterm_ui::overlay::overlay_close_top(window, cx);
     });
-    // 按职责分三组，组间竖线：创建 │ 批量维护 │ 危险动作
-    let divider = || zhimaterm_ui::vertical_divider(&tokens).into_any_element();
-    panel::dialog_actions(
-      [
-        install.into_any_element(),
-        divider(),
-        run("wsl-shutdown", "全部关闭", Command::Shutdown).into_any_element(),
-        run("wsl-update", "更新 WSL", Command::Update).into_any_element(),
-        refresh.into_any_element(),
-        divider(),
-        force.into_any_element(),
-      ],
-      Some(close.into_any_element()),
-    )
-    .into_any_element()
+    panel::dialog_actions(std::iter::empty::<AnyElement>(), Some(close.into_any_element())).into_any_element()
   }
 }
 
@@ -1122,9 +1146,11 @@ impl ModalView for WslManagerModal {
   }
 
   /// 卡片组装覆写：只为加宽（滚动与八成视高封顶是 Card 默认行为）。
+  /// full_content：工具条与列表自己排内边距，列表单独滚动。
   fn card(&self, _window: &Window, cx: &App) -> gpui::Div {
     let tokens = theme::tokens(cx);
     zhimaterm_ui::card::Card::new(&tokens)
+      .full_content()
       .header(self.header(cx))
       .content(self.content(cx))
       .actions(self.actions(cx))
