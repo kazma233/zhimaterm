@@ -231,20 +231,39 @@ pub fn primary_button(
   shortcut: Option<&str>,
   on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
-  button(tokens, id, label, shortcut, on_click)
+  primary_button_enabled(tokens, id, label, shortcut, true, on_click)
+}
+
+/// 主按钮的可用态版本：`enabled=false` 时降透明度、悬停与按下不变色、
+/// 点击/Enter/Space 都不触发——禁用是按钮自身的顶层能力，调用方不必在
+/// 回调里再写守卫。
+pub fn primary_button_enabled(
+  tokens: &UiTokens,
+  id: impl Into<ElementId>,
+  label: &str,
+  shortcut: Option<&str>,
+  enabled: bool,
+  on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
+) -> gpui::Stateful<gpui::Div> {
+  let button = button(tokens, id, label, shortcut, enabled, on_click)
     .role(Role::Button)
     .aria_label(label.to_owned())
     .bg(gpui::rgb(tokens.bg_accent))
     .border_color(gpui::rgb(tokens.bg_accent))
     // 彩底文字按填充色亮度选绝对深/浅端：主题 accent 从亮青到浅珊瑚都有，
     // 固定用 accent 或 fg 都会在某套主题上失守
-    .text_color(gpui::rgb(readable_on(tokens.bg_accent)))
-    .hover(|style| {
-      style
-        .border_color(gpui::rgb(tokens.accent))
-        .text_color(gpui::rgb(readable_on(tokens.bg_accent)))
-    })
-    .active(|style| style.border_color(gpui::rgb(tokens.fg_bright)))
+    .text_color(gpui::rgb(readable_on(tokens.bg_accent)));
+  if enabled {
+    button
+      .hover(|style| {
+        style
+          .border_color(gpui::rgb(tokens.accent))
+          .text_color(gpui::rgb(readable_on(tokens.bg_accent)))
+      })
+      .active(|style| style.border_color(gpui::rgb(tokens.fg_bright)))
+  } else {
+    button
+  }
 }
 
 /// 次按钮：描边不填底，与输入框、下拉共用同一控件语言（`border_default`
@@ -256,22 +275,39 @@ pub fn secondary_button(
   shortcut: Option<&str>,
   on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
-  button(tokens, id, label, shortcut, on_click)
+  secondary_button_enabled(tokens, id, label, shortcut, true, on_click)
+}
+
+/// 次按钮的可用态版本（口径同 [`primary_button_enabled`]）。
+pub fn secondary_button_enabled(
+  tokens: &UiTokens,
+  id: impl Into<ElementId>,
+  label: &str,
+  shortcut: Option<&str>,
+  enabled: bool,
+  on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
+) -> gpui::Stateful<gpui::Div> {
+  let button = button(tokens, id, label, shortcut, enabled, on_click)
     .role(Role::Button)
     .aria_label(label.to_owned())
     .border_color(gpui::rgb(tokens.border_control))
-    .text_color(gpui::rgb(tokens.fg_secondary))
-    .hover(|style| {
-      style
-        .border_color(gpui::rgb(tokens.border_hover))
-        .text_color(gpui::rgb(tokens.fg))
-    })
-    .active(|style| {
-      style
-        .bg(gpui::rgb(tokens.bg_pressed))
-        .border_color(gpui::rgb(tokens.border_focus))
-        .text_color(gpui::rgb(tokens.fg))
-    })
+    .text_color(gpui::rgb(tokens.fg_secondary));
+  if enabled {
+    button
+      .hover(|style| {
+        style
+          .border_color(gpui::rgb(tokens.border_hover))
+          .text_color(gpui::rgb(tokens.fg))
+      })
+      .active(|style| {
+        style
+          .bg(gpui::rgb(tokens.bg_pressed))
+          .border_color(gpui::rgb(tokens.border_focus))
+          .text_color(gpui::rgb(tokens.fg))
+      })
+  } else {
+    button
+  }
 }
 
 /// 危险主按钮：红底，用于不可恢复的销毁操作（与主按钮同结构，仅皮肤不同）。
@@ -282,19 +318,79 @@ pub fn danger_button(
   shortcut: Option<&str>,
   on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
-  button(tokens, id, label, shortcut, on_click)
+  danger_button_enabled(tokens, id, label, shortcut, true, on_click)
+}
+
+/// 危险主按钮的可用态版本（口径同 [`primary_button_enabled`]）。
+pub fn danger_button_enabled(
+  tokens: &UiTokens,
+  id: impl Into<ElementId>,
+  label: &str,
+  shortcut: Option<&str>,
+  enabled: bool,
+  on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
+) -> gpui::Stateful<gpui::Div> {
+  let button = button(tokens, id, label, shortcut, enabled, on_click)
     .role(Role::Button)
     .aria_label(label.to_owned())
     .bg(gpui::rgb(tokens.bg_danger))
     .border_color(gpui::rgb(tokens.bg_danger))
     // 与主按钮同一口径：红底在浅色主题里是浅红，固定中间调会失守
-    .text_color(gpui::rgb(readable_on(tokens.bg_danger)))
-    .hover(|style| {
-      style
-        .border_color(gpui::rgb(tokens.danger_text))
-        .text_color(gpui::rgb(readable_on(tokens.bg_danger)))
-    })
-    .active(|style| style.border_color(gpui::rgb(tokens.fg_bright)))
+    .text_color(gpui::rgb(readable_on(tokens.bg_danger)));
+  if enabled {
+    button
+      .hover(|style| {
+        style
+          .border_color(gpui::rgb(tokens.danger_text))
+          .text_color(gpui::rgb(readable_on(tokens.bg_danger)))
+      })
+      .active(|style| style.border_color(gpui::rgb(tokens.fg_bright)))
+  } else {
+    button
+  }
+}
+
+/// 浮层菜单里的整行动作：整行可点、悬停给底；`enabled=false` 时降透明度、
+/// 悬停不变色、点击 no-op；`danger` 用危险色文字；`highlighted` 是键盘高亮
+///（与鼠标悬停同底色，右键菜单同款）。与 [`row_button`] 同一口径：禁用是
+/// 控件自身的状态，调用方不必在回调里守卫。
+///
+/// 尺寸对齐 `select::option_row`（同为挂在收起式触发器下的浮层条目）：
+/// 字号与触发器一致（13），内边距 6/4——条目与触发器同排时不出现「字变小」
+/// 的落差。角色标为菜单项，读屏按菜单语义播报。
+pub fn menu_item(
+  tokens: &UiTokens,
+  id: impl Into<ElementId>,
+  label: &str,
+  danger: bool,
+  enabled: bool,
+  highlighted: bool,
+  on_click: RowAction,
+) -> gpui::Stateful<gpui::Div> {
+  let mut item = clickable(tokens, id, move |_, window, cx| {
+    if enabled {
+      on_click(window, cx);
+    }
+  })
+  .w_full()
+  .flex_none()
+  .px(px(6.))
+  .py(px(4.))
+  .rounded(px(4.))
+  .role(Role::MenuItem)
+  .aria_label(label.to_owned())
+  .text_size(ui_rems(13.))
+  .text_color(gpui::rgb(match (enabled, danger) {
+    (false, _) => tokens.fg_muted,
+    (true, true) => tokens.danger_text,
+    (true, false) => tokens.fg,
+  }))
+  .when(enabled && highlighted, |item| item.bg(gpui::rgb(tokens.bg_row_hover)))
+  .child(label.to_owned());
+  if enabled {
+    item = item.hover(|style| style.bg(gpui::rgb(tokens.bg_row_hover)));
+  }
+  item
 }
 
 /// 键位标记：灰底小方块，一眼能看出"按哪个键"。按钮与快捷键参考模态共用。
@@ -424,27 +520,34 @@ pub fn checkbox(
 ///
 /// 边框统一画在骨架上，三种皮肤的高度才恒等（同排并排时基线对齐）；
 /// 边框色由皮肤给定，filled 皮肤取自己的底色——视觉上不可见，只为把
-/// 边缘抗锯齿像素填实，避免在深底上泛出灰边。
+/// 边缘抗锯齿像素填实，避免在深底上泛出灰边。`enabled` 在这里落地：
+/// 禁用时降透明度且点击/键盘触发一律 no-op（皮肤据此不再挂悬停反馈）。
 fn button(
   tokens: &UiTokens,
   id: impl Into<ElementId>,
   label: &str,
   shortcut: Option<&str>,
+  enabled: bool,
   on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
-  let mut button = clickable(tokens, id, on_click)
-    // 内边距走 ui_rems（与文字、输入框同口径）：界面字号调大时留白跟着缩放，
-    // 不会出现文字变大而框不动；py 与输入框同值，自然高度落在 CONTROL_HEIGHT
-    // 一带，动作区里按钮与上方的输入框同排不再胖一圈
-    .px(ui_rems(text::CAPTION))
-    .py(ui_rems(3.))
-    .rounded(px(radius::CONTROL_LG))
-    .border_1()
-    .flex()
-    .items_center()
-    .gap(px(space::XS))
-    .text_size(ui_rems(text::BODY))
-    .child(label.to_owned());
+  let mut button = clickable(tokens, id, move |event, window, cx| {
+    if enabled {
+      on_click(event, window, cx);
+    }
+  })
+  // 内边距走 ui_rems（与文字、输入框同口径）：界面字号调大时留白跟着缩放，
+  // 不会出现文字变大而框不动；py 与输入框同值，自然高度落在 CONTROL_HEIGHT
+  // 一带，动作区里按钮与上方的输入框同排不再胖一圈
+  .px(ui_rems(text::CAPTION))
+  .py(ui_rems(3.))
+  .rounded(px(radius::CONTROL_LG))
+  .border_1()
+  .flex()
+  .items_center()
+  .gap(px(space::XS))
+  .text_size(ui_rems(text::BODY))
+  .when(!enabled, |button| button.opacity(0.55))
+  .child(label.to_owned());
 
   if let Some(shortcut) = shortcut {
     button = button.child(key_badge(tokens, shortcut));

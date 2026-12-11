@@ -146,6 +146,49 @@ impl ModalView for GalleryModal {
           .bg(gpui::rgb(tokens.bg_row))
           .child(row)
       })
+      .child(section("按钮禁用态"))
+      .child(
+        div()
+          .flex()
+          .items_center()
+          .gap(px(8.))
+          .child(panel::primary_button_enabled(
+            &tokens,
+            "gallery-primary-disabled",
+            "主按钮",
+            None,
+            false,
+            |_, _, _| {},
+          ))
+          .child(panel::secondary_button_enabled(
+            &tokens,
+            "gallery-secondary-disabled",
+            "次按钮",
+            None,
+            false,
+            |_, _, _| {},
+          ))
+          .child(panel::danger_button_enabled(
+            &tokens,
+            "gallery-danger-disabled",
+            "危险按钮",
+            None,
+            false,
+            |_, _, _| {},
+          ))
+          .child({
+            let noop: panel::RowAction = std::rc::Rc::new(|_, _| {});
+            panel::menu_item(
+              &tokens,
+              "gallery-menu-item",
+              "菜单项（禁用）",
+              false,
+              false,
+              false,
+              noop,
+            )
+          }),
+      )
       .into_any_element()
   }
 

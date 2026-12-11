@@ -2,8 +2,9 @@
 //! 分发版列表（磁盘占用/运行状态/安装路径/WSL 版本展示）+ 行操作（连接、
 //! 设默认）+ 行主体点击打开分发版编辑模态（wsl.conf 分组编辑、管理操作、
 //! 终止与删除都在模态里——删除经危险确认，确认后连编辑模态一起收掉）
-//! + 列表上方常驻工具条（新增 WSL、全部关闭、更新 WSL、刷新、强制关闭，
-//! 不随列表滚动）+ 创建子模态。不提供导入与 WSL1↔2 转换——版本只作展示。
+//! + 标题行「WSL 操作」菜单（更新 WSL、关停 WSL、强制关停与版本内核信息）
+//! + 实例操作（新增 WSL、刷新列表）在底部动作区左侧 + 创建子模态。
+//! 不提供导入与 WSL1↔2 转换——版本只作展示。
 //!
 //! 页面实体自持全部状态与 wsl.exe 编排（阻塞调用进后台线程，完成后回写
 //! 实体重绘），外壳只注入「开会话」回调并经浮层栈呼出 [`WslManagerModal`]。
@@ -11,6 +12,7 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use gpui::prelude::*;
 use gpui::{AnyElement, App, AppContext, Bounds, Context, Entity, FocusHandle, Keystroke, Pixels, Window, div, px};
@@ -21,10 +23,45 @@ use zhimaterm_ui::input::{TextInput, field as input_field, field_with_hint as in
 use zhimaterm_ui::overlay::{KeyHandling, ModalView, Species, bare_key};
 use zhimaterm_ui::panel;
 use zhimaterm_ui::scrollbar::Scrollbar;
-use zhimaterm_ui::select::{plain_select_popover, plain_select_row, select_backdrop};
+use zhimaterm_ui::select::{PopoverSide, anchored_popover, plain_select_popover, plain_select_row, select_backdrop};
 use zhimaterm_ui::text;
 use zhimaterm_ui::theme::{self, UiTokens};
 use zhimaterm_ui::ui_rems;
+
+/// 手动刷新按钮态的最短展示时间：加载通常毫秒级完成，短于此用户看不出
+/// 动作发生过。
+const MIN_REFRESH_FEEDBACK: Duration = Duration::from_millis(400);
+
+/// 「WSL 操作」菜单的行定义（元素 id、文案、是否危险动作）。键盘高亮下标、
+/// 渲染顺序与拾取用的命令顺序共用这一份，避免两处各写一套漂移。
+const MENU_ROWS: [(&str, &str, bool); 3] = [
+  ("wsl-menu-update", "更新 WSL", false),
+  ("wsl-menu-shutdown", "关停 WSL", false),
+  ("wsl-menu-shutdown-force", "强制关停", true),
+];
+
+/// 菜单高亮的下一步：循环移动；`None` 时正向进首项、反向进尾项。
+/// 纯逻辑，单测覆盖（渲染与按键路由共用同一结果）。
+fn next_menu_highlight(current: Option<usize>, step: isize, count: usize) -> Option<usize> {
+  if count == 0 {
+    return None;
+  }
+  Some(match current {
+    Some(index) => (index as isize + step).rem_euclid(count as isize) as usize,
+    None if step > 0 => 0,
+    None => count - 1,
+  })
+}
+
+/// 菜单行下标对应的命令（顺序见 [`MENU_ROWS`]）。
+fn menu_command(index: usize) -> Option<Command> {
+  match index {
+    0 => Some(Command::Update),
+    1 => Some(Command::Shutdown),
+    2 => Some(Command::ShutdownForce),
+    _ => None,
+  }
+}
 
 /// 页面要执行的语义命令：wsl.exe 子命令的薄包装。危险/耗时项由
 /// [`WslManagerPage::run`] 先叠确认对话框再执行。
@@ -61,9 +98,10 @@ enum Command {
   Move { name: String, location: String },
   /// 调整分发版磁盘大小（`wsl --manage --resize`，如 `512GB`）
   Resize { name: String, size: String },
-  /// 全部关闭（`wsl --shutdown`）
+  /// 关停 WSL（`wsl --shutdown`，终止全部 Distribution 与 WSL2 虚拟机）
   Shutdown,
-  /// 强制关闭（`wsl --shutdown --force`，可能数据丢失，必须危险确认）
+  /// 强制关停（`wsl --shutdown --force`，即使有操作在执行也终止，可能数据
+  /// 丢失，必须危险确认）
   ShutdownForce,
   /// 更新 WSL 本体（`wsl --update`）
   Update,
@@ -82,14 +120,14 @@ impl Command {
       }
       Command::Move { name, .. } => format!("移动 {name}（耗时与目标盘速度相关）"),
       Command::Resize { name, size } => format!("调整 {name} 磁盘为 {size}"),
-      Command::Shutdown => "关闭全部 Distribution".into(),
-      Command::ShutdownForce => "强制关闭全部 Distribution".into(),
+      Command::Shutdown => "关停 WSL".into(),
+      Command::ShutdownForce => "强制关停 WSL".into(),
       Command::Update => "更新 WSL".into(),
     }
   }
 
   /// 成功时 UI 是否已经能看出区别：装完列表多一行、设默认 tag/按钮移动、
-  /// 终止/删除/全部关闭后运行态变化——这些不用再弹「完成」；稀疏/移动/
+  /// 终止/删除/关停 WSL 后运行态变化——这些不用再弹「完成」；稀疏/移动/
   /// 调整大小/更新在界面上没有可观察的变化（移动还是耗时操作），保留提醒。
   fn success_is_visible(&self) -> bool {
     matches!(
@@ -311,6 +349,14 @@ pub struct WslManagerPage {
   distro_settings: Option<SettingsState>,
   /// WSL 本体版本（只读展示，打开页面时后台拉）
   wsl_version: Option<String>,
+  /// 列表刷新中（按钮文字切「刷新中…」并禁用）
+  refreshing: bool,
+  /// 标题行「WSL 操作」菜单是否展开（更新/关停/强制关停与版本信息在浮层里）
+  menu_open: bool,
+  /// 菜单的键盘高亮项下标（None = 无高亮；↑↓ 进入/移动，Enter 拾取）
+  menu_highlight: Option<usize>,
+  /// 菜单按钮的 bounds 槽位（展开的浮层按它定位）
+  menu_bounds: BoundsSlot,
   /// 页面焦点根：进入页面时焦点落这里，Esc 由页面自己裁决
   focus: FocusHandle,
   /// 输入框用终端等宽字体（与连接/设置表单同一口径）
@@ -345,6 +391,10 @@ impl WslManagerPage {
       distro_settings: None,
 
       wsl_version: None,
+      refreshing: false,
+      menu_open: false,
+      menu_highlight: None,
+      menu_bounds: Rc::new(Cell::new(Bounds::default())),
       focus: cx.focus_handle(),
       font,
       on_pick,
@@ -361,23 +411,81 @@ impl WslManagerPage {
     self.busy.is_some()
   }
 
+  /// 展开/收起标题行的「WSL 操作」菜单（再点收起；点击落在浮层 backdrop 上
+  /// 由它先截住并收起）。展开时无高亮：↑↓ 才进入首/尾项，避免一打开就
+  /// Enter 误执行。
+  fn toggle_menu(&mut self, cx: &mut Context<Self>) {
+    self.menu_open = !self.menu_open;
+    self.menu_highlight = None;
+    cx.notify();
+  }
+
+  /// 收起「WSL 操作」菜单（backdrop 点击、Esc、菜单项执行共用入口）。
+  fn close_menu(&mut self, cx: &mut Context<Self>) {
+    if self.menu_open {
+      self.menu_open = false;
+      self.menu_highlight = None;
+      cx.notify();
+    }
+  }
+
+  /// 菜单里移动键盘高亮：↑↓ 循环（None 时正向进首项、反向进尾项）。
+  fn move_menu_highlight(&mut self, step: isize, cx: &mut Context<Self>) {
+    if !self.menu_open {
+      return;
+    }
+    self.menu_highlight = next_menu_highlight(self.menu_highlight, step, MENU_ROWS.len());
+    cx.notify();
+  }
+
+  /// Enter 拾取键盘高亮的菜单项；无高亮时只消费按键不执行。命令进行中
+  /// 菜单项是禁用态，拾取 no-op（菜单保持展开，用户可继续看版本信息）。
+  fn pick_menu_highlight(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    let Some(index) = self.menu_highlight else {
+      return;
+    };
+    let Some(command) = menu_command(index) else {
+      return;
+    };
+    if self.busy_idling() {
+      return;
+    }
+    self.run_from_menu(command, window, cx);
+  }
+
+  /// 菜单项：先收起菜单再执行（危险项由 [`Self::run`] 叠确认对话框）。
+  fn run_from_menu(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
+    self.menu_open = false;
+    self.menu_highlight = None;
+    self.run(command, window, cx);
+  }
+
   // -----------------------------------------------------------------------
   // 编排：命令执行与数据加载。阻塞的 wsl.exe / 注册表调用都进后台线程，
   // 完成回写实体；页面可能已被关掉，update 失败静默丢弃。
   // -----------------------------------------------------------------------
 
-  /// 重查注册表刷新分发版列表。
+  /// 重查注册表刷新分发版列表。手动刷新只靠按钮文字反馈：加载期间按钮
+  /// 显示「刷新中…」并禁用；加载通常毫秒级完成，按钮态至少展示
+  /// [`MIN_REFRESH_FEEDBACK`]，避免一闪而过看不出动作发生过。
   fn refresh(&mut self, cx: &mut Context<Self>) {
-    if self.busy_idling() {
+    if self.busy_idling() || self.refreshing {
       return;
     }
+    self.refreshing = true;
+    cx.notify();
     cx.spawn(async move |this, cx| {
+      let started = Instant::now();
       let distros = cx
         .background_executor()
         .spawn(async move { zhimaterm_local::wsl::list_distros() })
         .await;
+      if let Some(rest) = MIN_REFRESH_FEEDBACK.checked_sub(started.elapsed()) {
+        cx.background_executor().timer(rest).await;
+      }
       let _ = this.update(cx, |page, cx| {
         page.distros = distros;
+        page.refreshing = false;
         cx.notify();
       });
     })
@@ -392,7 +500,7 @@ impl WslManagerPage {
     let label = command.label();
     // command 随后台任务 move 走，成功是否可见的判定先记下
     let success_is_visible = command.success_is_visible();
-    // 编辑会话只在分发版本身消失（删除/全部关闭）时才作废；终止等运行态
+    // 编辑会话只在分发版本身消失（删除/关停 WSL）时才作废；终止等运行态
     // 命令不动它，模态留在原地可继续编辑
     let invalidates_editing = matches!(
       &command,
@@ -499,11 +607,11 @@ impl WslManagerPage {
       ),
       Command::ShutdownForce => Some(
         Dialog::confirm(
-          "强制关闭全部 Distribution",
-          "即使有操作在执行也终止 WSL2 虚拟机，正在写入的数据可能丢失。",
+          "强制关停 WSL",
+          "即使有操作在执行也终止 WSL2 虚拟机与全部 Distribution，正在写入的数据可能丢失。",
         )
         .danger(true)
-        .confirm_label("强制关闭"),
+        .confirm_label("强制关停"),
       ),
       _ => None,
     };
@@ -1014,129 +1122,98 @@ impl gpui::Focusable for WslManagerPage {
   }
 }
 
-/// 管理模态：列表 + 列表上方常驻维护工具条的浮层包装（ADR-056 修订三）。
+/// 管理模态：列表 + 标题行「WSL 操作」菜单的浮层包装（ADR-056 修订五）。
 /// 页面实体继续承载全部状态与 wsl.exe 编排，模态只负责 Card 组装（标题、
-/// 工具条、内容、动作行、Esc）。
+/// 内容、动作行、Esc）。
 pub(crate) struct WslManagerModal {
   pub(crate) page: Entity<WslManagerPage>,
 }
 
 impl WslManagerModal {
-  /// 内容：维护工具条（列表上方、不随列表滚动）+ 忙碌状态 + 分发版列表
-  /// （列表单独滚动）。版本信息在标题行。full_content 模式下内边距自排。
+  /// 内容：只有分发版列表（列表单独滚动）。WSL 本体操作与版本信息在标题行
+  /// 的「WSL 操作」菜单里；命令进行中不设文案提示，唯一反馈是相关按钮/
+  /// 菜单项禁用，结果仍以完成/失败弹窗反馈。full_content 模式下内边距自排。
   fn content(&self, cx: &App) -> AnyElement {
     let tokens = theme::tokens(cx);
     let page = self.page.read(cx);
-    let mut body = div().flex().flex_col().child(self.toolbar(cx));
-    if let Some(label) = &page.busy {
-      body = body.child(
-        div()
-          .px(px(zhimaterm_ui::card::PADDING_X))
-          .pt(px(10.))
-          .text_size(ui_rems(text::META))
-          .text_color(gpui::rgb(tokens.fg_secondary))
-          .child(format!("正在{label}")),
-      );
-    }
-    // 列表是唯一的滚动区：工具条与忙碌状态常驻在上方
-    let list = div()
+    div()
       .id("wsl-distros")
       .flex_1()
       .min_h(px(0.))
       .px(px(zhimaterm_ui::card::PADDING_X))
-      .pt(px(12.))
-      .pb(px(zhimaterm_ui::card::PADDING_Y))
+      .py(px(zhimaterm_ui::card::PADDING_Y))
       .flex()
       .flex_col()
       .gap(px(10.))
       .overflow_y_scroll()
-      .child(page.render_distros(&tokens, &self.page));
-    body.child(list).into_any_element()
+      .child(page.render_distros(&tokens, &self.page))
+      .into_any_element()
   }
 
-  /// 列表上方的维护工具条（ADR-056 修订）：创建 │ 批量维护 │ 危险动作，
-  /// 组间竖线。常驻在列表上方、不随列表滚动；下方边框把它与列表分开。
-  fn toolbar(&self, cx: &App) -> gpui::Div {
+  /// 动作行：左侧是实例操作（新增 WSL、刷新列表），右侧「关闭」。
+  /// 命令进行中/刷新中按按钮的可用态禁用（点击 no-op + 降透明度），
+  /// 操作结束自动放开。
+  fn actions(&self, cx: &App) -> AnyElement {
     let tokens = theme::tokens(cx);
     let page = &self.page;
-    let run = |id: &'static str, label: &'static str, command: Command| {
-      let page = page.clone();
-      panel::secondary_button(&tokens, id, label, None, move |_, window, cx| {
-        page.update(cx, |page, cx| page.run(command.clone(), window, cx))
-      })
+    let (busy, refreshing) = {
+      let page = page.read(cx);
+      (page.busy_idling(), page.refreshing)
     };
     let install = {
       let page = page.clone();
-      panel::primary_button(&tokens, "wsl-online-open", "新增 WSL", None, move |_, window, cx| {
-        page.update(cx, |page, cx| page.open_install_modal(window, cx))
-      })
-    };
-    // 强制关闭是危险动作：红底危险按钮（与同排按钮同规格）+ 危险确认对话
-    // 框（可能数据丢失）
-    let force = {
-      let page = page.clone();
-      panel::danger_button(
+      panel::primary_button_enabled(
         &tokens,
-        "wsl-shutdown-force",
-        "强制关闭",
+        "wsl-online-open",
+        "新增 WSL",
         None,
-        move |_, window, cx| page.update(cx, |page, cx| page.run(Command::ShutdownForce, window, cx)),
+        !busy,
+        move |_, window, cx| page.update(cx, |page, cx| page.open_install_modal(window, cx)),
       )
     };
     let refresh = {
       let page = page.clone();
-      panel::secondary_button(&tokens, "wsl-refresh", "刷新列表", None, move |_, _, cx| {
-        page.update(cx, |page, cx| page.refresh(cx))
-      })
+      panel::secondary_button_enabled(
+        &tokens,
+        "wsl-refresh",
+        if refreshing { "刷新中…" } else { "刷新列表" },
+        None,
+        !busy && !refreshing,
+        move |_, _, cx| page.update(cx, |page, cx| page.refresh(cx)),
+      )
     };
-    let divider = || zhimaterm_ui::vertical_divider(&tokens).into_any_element();
-    div()
-      .flex()
-      .items_center()
-      .gap(px(8.))
-      .px(px(zhimaterm_ui::card::PADDING_X))
-      .py(px(10.))
-      .border_b_1()
-      .border_color(gpui::rgb(tokens.border_divider))
-      .child(install)
-      .child(divider())
-      .child(run("wsl-shutdown", "全部关闭", Command::Shutdown))
-      .child(run("wsl-update", "更新 WSL", Command::Update))
-      .child(refresh)
-      .child(divider())
-      .child(force)
-  }
-
-  /// 动作行：维护动作已上移到列表上方的工具条，这里只剩右侧「关闭」。
-  fn actions(&self, cx: &App) -> AnyElement {
-    let tokens = theme::tokens(cx);
     let close = panel::secondary_button(&tokens, "wsl-manager-close", "关闭", Some("esc"), |_, window, cx| {
       zhimaterm_ui::overlay::overlay_close_top(window, cx);
     });
-    panel::dialog_actions(std::iter::empty::<AnyElement>(), Some(close.into_any_element())).into_any_element()
+    panel::dialog_actions(
+      [install.into_any_element(), refresh.into_any_element()],
+      Some(close.into_any_element()),
+    )
+    .into_any_element()
   }
 }
 
 impl WslManagerModal {
-  /// 标题行：名称居左，版本信息（只读）小字居右。
+  /// 标题行：名称居左，「WSL 操作」菜单入口居右（版本信息在菜单底部）。
   fn header(&self, cx: &App) -> gpui::Div {
     let tokens = theme::tokens(cx);
-    let version = self.page.read(cx).wsl_version.clone();
+    let page = self.page.read(cx);
+    let toggle = self.page.clone();
     div()
       .flex()
       .items_center()
       .gap(px(10.))
       .min_w(px(0.))
       .child(zhimaterm_ui::card::title(&tokens, "WSL 管理"))
-      .children(version.map(|text| {
-        div()
-          .min_w(px(0.))
-          .flex_1()
-          .truncate()
-          .text_size(ui_rems(text::CAPTION))
-          .text_color(gpui::rgb(tokens.fg_muted))
-          .child(text)
-      }))
+      .child(div().flex_1())
+      .child(plain_select_row(
+        &tokens,
+        "wsl-menu",
+        "WSL 操作",
+        page.menu_open,
+        &page.menu_bounds,
+        move |_, _, cx| toggle.update(cx, |page, cx| page.toggle_menu(cx)),
+      ))
   }
 }
 
@@ -1171,7 +1248,86 @@ impl ModalView for WslManagerModal {
     WslManagerModal::actions(self, cx)
   }
 
-  fn key_action(&self, key: &Keystroke, _cx: &App) -> KeyHandling {
+  /// 「WSL 操作」菜单展开时的浮层：全窗口 backdrop（点哪都先收起菜单，
+  /// 不冒泡到模态遮罩）+ 锚在标题行按钮下方的菜单（本体操作 + 版本信息）。
+  fn floaters(&self, _window: &Window, cx: &App) -> Vec<AnyElement> {
+    let tokens = theme::tokens(cx);
+    let page = self.page.read(cx);
+    if !page.menu_open {
+      return Vec::new();
+    }
+    let close = self.page.clone();
+    let backdrop = select_backdrop(move |_, cx| close.update(cx, |page, cx| page.close_menu(cx))).into_any_element();
+    // 命令进行中整项禁用（按钮组件的可用态，回调里不再重复守卫）；
+    // 键盘高亮与鼠标悬停同底色（右键菜单同款）
+    let enabled = !page.busy_idling();
+    let highlighted = page.menu_highlight;
+    let mut rows = MENU_ROWS
+      .iter()
+      .enumerate()
+      .map(|(index, (id, label, danger))| {
+        let page = self.page.clone();
+        let command = menu_command(index).expect("MENU_ROWS 的每一项都有对应命令");
+        panel::menu_item(
+          &tokens,
+          *id,
+          label,
+          *danger,
+          enabled,
+          highlighted == Some(index),
+          Rc::new(move |window, cx| page.update(cx, |page, cx| page.run_from_menu(command.clone(), window, cx))),
+        )
+        .into_any_element()
+      })
+      .collect::<Vec<_>>();
+    if let Some(version) = &page.wsl_version {
+      rows.push(
+        div()
+          .px(px(6.))
+          .pt(px(6.))
+          .pb(px(2.))
+          .border_t_1()
+          .border_color(gpui::rgb(tokens.border_subtle))
+          .text_size(ui_rems(text::CAPTION))
+          .text_color(gpui::rgb(tokens.fg_muted))
+          .child(version.clone())
+          .into_any_element(),
+      );
+    }
+    let popover = anchored_popover(
+      &tokens,
+      "wsl-menu-popover",
+      page.menu_bounds.get(),
+      PopoverSide::Below,
+      px(180.),
+      px(260.),
+      None,
+      rows,
+    );
+    vec![backdrop, popover]
+  }
+
+  /// 键裁决：菜单展开时 ↑↓ 循环高亮、Enter 拾取高亮项（无高亮只消费）、
+  /// Esc 先收菜单（不关模态）；菜单关闭时裸 Esc 关模态。其余键不认。
+  fn key_action(&self, key: &Keystroke, cx: &App) -> KeyHandling {
+    if self.page.read(cx).menu_open && bare_key(key) {
+      let page = self.page.clone();
+      return match key.key.as_str() {
+        "down" | "up" => {
+          let step = if key.key == "down" { 1 } else { -1 };
+          KeyHandling::Action(Rc::new(move |_, cx| {
+            page.update(cx, |page, cx| page.move_menu_highlight(step, cx));
+          }))
+        }
+        "enter" => KeyHandling::Action(Rc::new(move |window, cx| {
+          page.update(cx, |page, cx| page.pick_menu_highlight(window, cx));
+        })),
+        "escape" => KeyHandling::Action(Rc::new(move |_, cx| {
+          page.update(cx, |page, cx| page.close_menu(cx));
+        })),
+        _ => KeyHandling::None,
+      };
+    }
     if bare_key(key) && key.key.eq_ignore_ascii_case("escape") {
       return KeyHandling::Close;
     }
@@ -2343,5 +2499,26 @@ impl zhimaterm_ui::overlay::ModalView for WslInstallModal {
 
   fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
     self
+  }
+}
+#[cfg(test)]
+mod tests {
+  use super::next_menu_highlight;
+
+  /// 「WSL 操作」菜单的键盘高亮：↑↓ 循环，None 时正向进首项、反向进尾项。
+  #[test]
+  fn menu_highlight_wraps_in_both_directions() {
+    // 正向：None → 0 → 1 → 2 → 0
+    assert_eq!(next_menu_highlight(None, 1, 3), Some(0));
+    assert_eq!(next_menu_highlight(Some(0), 1, 3), Some(1));
+    assert_eq!(next_menu_highlight(Some(1), 1, 3), Some(2));
+    assert_eq!(next_menu_highlight(Some(2), 1, 3), Some(0));
+    // 反向：None → 2 → 1 → 0 → 2
+    assert_eq!(next_menu_highlight(None, -1, 3), Some(2));
+    assert_eq!(next_menu_highlight(Some(2), -1, 3), Some(1));
+    assert_eq!(next_menu_highlight(Some(1), -1, 3), Some(0));
+    assert_eq!(next_menu_highlight(Some(0), -1, 3), Some(2));
+    // 空菜单没有可高亮的项
+    assert_eq!(next_menu_highlight(None, 1, 0), None);
   }
 }

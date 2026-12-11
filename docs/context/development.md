@@ -209,7 +209,7 @@ cwd.rs                     本地 shell 工作目录采集（Linux /proc、macOS
 cwd_integration.rs         PowerShell cwd 集成脚本（ADR-070）：prompt 包装、OSC 7、幂等写入
 peb.rs                     Windows 跨进程读 PEB：他人 cwd 与完整 argv（#[cfg(windows)]）
 wsl.rs                     WSL 分发版枚举与启动命令（ADR-021）；管理命令层（ADR-056）：
-                           安装/卸载/设默认/终止/全部关闭/更新、--manage 系列（稀疏/resize/
+                           安装/卸载/设默认/终止/关停 WSL/更新、--manage 系列（稀疏/resize/
                            移动/默认用户）、在线候选解析与 /etc/wsl.conf 读写合并、
                            UTF-16LE 输出解码；纯同步子进程包装 + 纯解析，无线程调度
 probe/                     本地进程探针（ADR-028）：三平台采集与结束进程、树构建/过滤/端口合并
