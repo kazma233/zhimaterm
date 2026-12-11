@@ -1645,6 +1645,11 @@ impl zhimaterm_ui::overlay::ModalView for WslSettingsModal {
         },
       )
       .child(body)
+      .children(
+        // 删除在内容末尾的危险操作区（动作区只留提交与离开）：会话态缺失
+        //（瞬态）时没有可删的目标，不渲染
+        page.distro_settings.is_some().then(|| self.danger_zone(&tokens, busy)),
+      )
       .into_any_element()
   }
 
@@ -1686,20 +1691,16 @@ impl zhimaterm_ui::overlay::ModalView for WslSettingsModal {
       )
       .into_any_element()
     });
-    // 删除收在编辑模态动作区（ADR-056 修订）：危险确认后连编辑模态一起收
-    // 掉；各装载态都可删（停着的分发版不必先读 conf），busy 期禁用
-    let delete = self.page.clone();
-    let delete_button = panel::danger_button(&tokens, "wsl-settings-delete", "删除", None, move |_, window, cx| {
-      if !busy {
-        delete.update(cx, |page, cx| page.delete_distro_from_edit(window, cx))
-      }
-    });
+    // 删除不在这里：它属于内容末尾的「危险操作」区（动作区只留提交与
+    // 离开，破坏性动作不与主按钮争位）
     panel::dialog_actions(
       // 终止按运行态出现（None = 不渲染），与其余固定按钮展平拼接
-      terminate_button.into_iter().chain([
-        delete_button.into_any_element(),
-        zhimaterm_ui::vertical_divider(&tokens).into_any_element(),
-        panel::primary_button(&tokens, primary_id, primary_label, None, move |_, window, cx| {
+      terminate_button.into_iter().chain([panel::primary_button(
+        &tokens,
+        primary_id,
+        primary_label,
+        None,
+        move |_, window, cx| {
           if busy {
             return;
           }
@@ -1708,9 +1709,9 @@ impl zhimaterm_ui::overlay::ModalView for WslSettingsModal {
           } else if ready {
             save.update(cx, |page, cx| page.submit_distro_settings(window, cx))
           }
-        })
-        .into_any_element(),
-      ]),
+        },
+      )
+      .into_any_element()]),
       Some(
         // 关闭 = 页面侧丢会话态（迟到的 conf 回写因此不落）+ 关浮层栈顶；
         // 此前误只清页面态，浮层不出栈，模态关不掉
@@ -1740,6 +1741,45 @@ impl zhimaterm_ui::overlay::ModalView for WslSettingsModal {
 }
 
 impl WslSettingsModal {
+  /// 危险操作区（内容末尾）：删除放在这里而不是动作区——动作区只留
+  /// 「保存设置/启动并读取」与「关闭」，破坏性动作与提交、离开都隔开；
+  /// 常显说明替危险确认做前置预告。各装载态都可删（停着的分发版不必先
+  /// 读 conf），busy 期禁用。
+  fn danger_zone(&self, tokens: &UiTokens, busy: bool) -> gpui::Div {
+    let delete = self.page.clone();
+    div()
+      .flex()
+      .flex_col()
+      .gap(px(8.))
+      .p(px(10.))
+      .rounded(px(6.))
+      .border_1()
+      .border_color(gpui::rgb(tokens.border_subtle))
+      .child(
+        div()
+          .text_size(ui_rems(text::META))
+          .text_color(gpui::rgb(tokens.danger_text))
+          .child("危险操作"),
+      )
+      .child(
+        div()
+          .text_size(ui_rems(text::CAPTION))
+          .text_color(gpui::rgb(tokens.fg_muted))
+          .child("删除这个 Distribution 后，它的全部数据、设置与软件将永久丢失，且不可恢复；删除前还会再确认一次。"),
+      )
+      .child(div().flex().child(panel::danger_button(
+        tokens,
+        "wsl-settings-delete",
+        "删除",
+        None,
+        move |_, window, cx| {
+          if !busy {
+            delete.update(cx, |page, cx| page.delete_distro_from_edit(window, cx))
+          }
+        },
+      )))
+  }
+
   /// Ready 态：wsl.conf 分组设置 + 管理操作。
   fn render_ready(&self, tokens: &UiTokens, session: &ConfSession, busy: bool, cx: &App) -> gpui::Div {
     let conf = &session.conf;

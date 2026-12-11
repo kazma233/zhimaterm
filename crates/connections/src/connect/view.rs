@@ -369,6 +369,42 @@ impl ConnectEditModal {
         ))),
     );
 
+    // 危险操作区（内容末尾）：删除（忘掉连接）放在这里而不是动作区——
+    // 动作区只留保存/保存并连接与返回，破坏性动作与提交、离开都隔开；
+    // 新建态没有可删的条目，整区不渲染。危险确认在外壳的 forget 动作里叠。
+    if form.editing_id().is_some() {
+      let forget = actions.forget.clone();
+      fields = fields.child(
+        div()
+          .flex()
+          .flex_col()
+          .gap(px(8.))
+          .p(px(10.))
+          .rounded(px(6.))
+          .border_1()
+          .border_color(gpui::rgb(tokens.border_subtle))
+          .child(
+            div()
+              .text_size(ui_rems(text::META))
+              .text_color(gpui::rgb(tokens.danger_text))
+              .child("危险操作"),
+          )
+          .child(
+            div()
+              .text_size(ui_rems(text::CAPTION))
+              .text_color(gpui::rgb(tokens.fg_muted))
+              .child("删除后这条连接从列表移除；记住的密码也会从系统钥匙串删除，不可恢复；删除前还会再确认一次。"),
+          )
+          .child(div().flex().child(panel::danger_button(
+            tokens,
+            "connect-forget",
+            "删除连接",
+            None,
+            move |_, window, cx| forget(window, cx),
+          ))),
+      );
+    }
+
     // 内容（含转发规则）高于弹窗时必须能滚动——否则溢出的字段会画到底栏按钮上。
     // min_h(0) 是滚动容器的前提：不写它，flex 子项不肯收缩到内容高度以下。
     let settings = div()
@@ -385,21 +421,12 @@ impl ConnectEditModal {
     div().flex_1().min_h(px(0.)).flex().flex_col().child(settings)
   }
 
-  /// 编辑底栏：「删除」（仅编辑既有条目时在场）与「保存」（主按钮，回车）、
-  /// 「保存并连接」同排——删除收进编辑模态（ADR-048 修订）；表单错误行占
-  /// 中间，有无都不改变任何按钮的位置；「返回」（Esc）靠右。
+  /// 编辑底栏：「保存」（主按钮，回车）与「保存并连接」同排；表单错误行占
+  /// 中间，有无都不改变按钮位置；「返回」（Esc）靠右。删除不在这里——它
+  /// 属于内容末尾的「危险操作」区（ADR-048 修订）。
   fn edit_bar(&self, tokens: &zhimaterm_ui::theme::UiTokens, cx: &App) -> gpui::Div {
     let form = self.form.read(cx);
     let actions = &self.actions;
-    // 危险确认在外壳的 forget 动作里叠；新建态没有可删的东西，不渲染
-    let editing_existing = form.editing_id().is_some();
-    let delete = editing_existing.then(|| {
-      let forget = actions.forget.clone();
-      panel::danger_button(tokens, "connect-forget", "删除", None, move |_, window, cx| {
-        forget(window, cx)
-      })
-      .into_any_element()
-    });
     let save = panel::primary_button(tokens, "connect-save", "保存", Some("⏎"), {
       let save = actions.save.clone();
       move |_, window, cx| save(window, cx)
@@ -419,10 +446,6 @@ impl ConnectEditModal {
       .flex()
       .items_center()
       .gap(px(8.))
-      .children(delete)
-      .when(editing_existing, |bar| {
-        bar.child(zhimaterm_ui::vertical_divider(tokens))
-      })
       .child(save)
       .child(save_and_connect)
       .child(
