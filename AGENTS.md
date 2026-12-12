@@ -5,33 +5,42 @@ ZhimaTerm 是面向开发者的 Rust 桌面终端（macOS/Linux/Windows）：本
 ## 仓库布局
 
 根 Cargo.toml 是纯 workspace（无根级 src/）。强制的分层边界落在 workspace 的 crate 上，app crate 是外壳与视图。依赖只允许
-`app → connections → session → terminal → base` 与 `session → local`
+`app → connections → session → terminal → base`、`app/connections → ui → base`
+与 `session → local`
 自上而下，反向引用由 Cargo 依赖图直接拒绝（[ADR-007](docs/decisions/007-module-boundaries.md)，
-2026-12-03 修订十三）：
+2026-12-10 修订十四）：
 
 ```
-crates/base         zhimaterm-base         叶子与基础层：config_paths / font / input / theme / ui / wake
+crates/base         zhimaterm-base         叶子与基础层：config_paths / input / theme / wake
+                                           （纯数据与语义，零 UI 框架依赖）
+crates/ui           zhimaterm-ui           界面层基础：主题状态 / font / 通用组件 / keys 按键桥
+                                           ——gpui 只允许出现在本 crate 与 app
 crates/terminal     zhimaterm-terminal     终端模型（VT 模型与颜色）；代码本身零 gpui 引用
 crates/local        zhimaterm-local        本地终端域：pty / shells / cwd / wsl / peb / probe
-                                           + probe_panel 视图 + pty 探针二进制
-crates/recording    zhimaterm-recording    会话留痕域：任务/操作历史（history 模型与模态）
+                                           + pty 探针二进制（探针面板视图在 app::views）
+crates/recording    zhimaterm-recording    会话留痕域：任务/操作历史（纯数据模型，
+                                           history 模态视图在 app::views）
 crates/session      zhimaterm-session      会话域：协议与内核（worker、reconnect、scrollback）、传输
                                            （SSH 协议本体、本地传输、SFTP 任务、转发/监控）、sftp 契约、
                                            重量级测试（tests/）、ssh-sftp 探针（bin/）
 crates/connections  zhimaterm-connections  SSH 连接管理域：connect / connections / keychain / forward_form
-                                           （不实现 SSH 协议；协议在 zhimaterm-session::transport）
+                                           （不实现 SSH 协议；协议在 zhimaterm-session::transport；
+                                           表单实体依赖 gpui——记录的例外，见 ADR-007 修订十四）
 crates/app          zhimaterm-app          外壳与视图（workspace 唯一 bin，bin 名 zhimaterm）：
                     app/                    mod / sessions / workspace_io / modals / keys / render
                     views/                  跨业务共享渲染件（grid、terminal_view、sftp_panel、panes、
                                             session_state、terminal_keys、shell、theme_picker）
-                                            与业务专属视图（wsl_page，ADR-056，仅 Windows）
+                                            与业务专属视图（wsl_page，ADR-056，仅 Windows；
+                                            probe_panel、history——ADR-007 修订十四自域上移）
                     settings/、workspace.rs  余留域（依赖图顶端或只被外壳消费）
                     main.rs                 入口
 ```
 
-`local`/`recording` 是独立的叶域 crate：`local` 的机制保持叶子地位（可被会话
-内核依赖），其视图（probe_panel）随域走；`recording` 只被 app 消费（操作记录
-模型与模态 history）；单一业务专属视图同理。
+`local`/`recording` 是独立的叶域 crate，均零 UI 框架依赖：`local` 的机制保持
+叶子地位（可被会话内核依赖），探针面板视图上移外壳；`recording` 只被 app
+消费（操作记录模型，模态视图上移外壳）。gpui 只允许出现在 `ui` 与 `app`
+两个 crate；`connections` 的表单状态机是 gpui 反应式实体（FocusHandle 等
+键盘焦点原语），渲染与实体同 crate 保留，是记录在案的例外。
 
 完整模块清单与逐文件职责见 [开发指南](docs/context/development.md)。
 
@@ -84,6 +93,7 @@ task install                       # 构建release + 按平台做桌面集成（
 ## 模块约定
 
 - 跨平台差异按厚度选档：常量差异是表字段（档 1）、平台专属概念做 cfg 变体且门控同门（档 2）、整套实现差异用平台模块整文件（档 3）、厚差异才显式 trait（档 4）；运行时 dyn 与平台差异无关，为平台上抽象是过度设计（[ADR-029](docs/decisions/029-cross-platform-code-conventions.md)）。
+- 界面表现统一走 `crates/ui`：按钮用语义基座（焦点、Enter/Space、焦点环、默认光标），图标用 `ui::icon` 的 SVG，不用文字字形或 emoji；手型光标只给外部链接。字号/间距/圆角用 `ui::text` / `ui::space` / `ui::radius` 的语义档位，不写裸数值。规范见 [界面规范](docs/context/ui-guidelines.md) 与 [ADR-072](docs/decisions/072-ui-semantics-and-design-system.md)。
 - 终端状态只在 worker 内产生与变更，UI 只消费画面帧；字节级输入编码在 worker（模式只有 worker 持有）。
 - 理解业务逻辑沿调用链与接口契约逐层看，不用字符串匹配猜实现；改接口前先确认直接调用方与下游依赖。
 

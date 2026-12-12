@@ -30,6 +30,8 @@ pub struct RemoteEntry {
   pub path: PathBuf,
   pub file_type: RemoteFileType,
   pub size: Option<u64>,
+  /// POSIX mode（含文件类型位，展示权限时只取低 12 位）；服务端未提供时为 None
+  pub perm: Option<u32>,
 }
 
 /// 按远端（POSIX）语义拼接路径：分隔符固定 `/`。

@@ -11,8 +11,8 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use zhimaterm_session::{
-  CommandError, ConnectFacts, ControlEvent, ForwardId, ForwardRule, LangStatus, PointerShape, ReconnectPlanner,
-  ScheduleOutcome, SessionExit, SshTarget, TickOutcome, TrustRequest,
+  CommandError, ConnectFacts, ControlEvent, ForwardId, ForwardRule, LangStatus, PasswordAccount, PointerShape,
+  ReconnectPlanner, ScheduleOutcome, SessionExit, SshTarget, TickOutcome, TrustRequest,
 };
 use zhimaterm_terminal::SearchOutcome;
 
@@ -48,6 +48,9 @@ pub(crate) struct SessionViewStateData {
   pub password_auto_filled: bool,
   /// 密码卡待聚焦（一次性）：渲染时消费。
   pub password_focus_pending: bool,
+  /// 当前密码询问对应的账号（ADR-073）：跳板询问显示 `user@host`，避免
+  /// 用户误输目标密码。自动应答 / 取消 / 结束时清掉。
+  pub password_account: Option<PasswordAccount>,
   /// 重连后待把焦点交回终端（一次性）。
   pub terminal_focus_pending: bool,
   /// 结束态待把焦点移出输入网格（一次性）：落到格内非输入容器，不是无焦点。
@@ -63,8 +66,14 @@ pub(crate) struct SessionViewStateData {
 
 impl SessionViewState {
   pub(super) fn new(reconnect_target: Option<SshTarget>, closes_on_shell_exit: bool) -> Self {
-    // 只有 SSH 会话可原地重连（重连计划，GLOSSARY）
-    let planner = ReconnectPlanner::new(reconnect_target.is_some());
+    // 只有 SSH 会话可原地重连（重连计划，GLOSSARY）；上限来自连接设置
+    // （ADR-073），旧目标 / 本地会回落默认值。
+    let max_attempts = reconnect_target
+      .as_ref()
+      .map_or(ReconnectPlanner::DEFAULT_ATTEMPTS, |target| {
+        target.behavior.reconnect_attempts
+      });
+    let planner = ReconnectPlanner::new(reconnect_target.is_some(), max_attempts);
     Self {
       data: SessionViewStateData {
         status: String::new(),
@@ -79,6 +88,7 @@ impl SessionViewState {
         planner,
         password_auto_filled: false,
         password_focus_pending: false,
+        password_account: None,
         terminal_focus_pending: false,
         blur_pending: false,
         closes_on_shell_exit,
@@ -267,6 +277,7 @@ pub(super) fn reduce(
       }
       state.data.status = "连接需要密码".to_owned();
       state.data.password_focus_pending = true;
+      state.data.password_account = Some(account);
       vec![SessionEffect::ShowPasswordPrompt]
     }
     ControlEvent::LangStatus(status) => {
@@ -352,6 +363,7 @@ pub(super) fn fold_signal(state: &mut SessionViewState, signal: SessionSignal, n
     }
     SessionSignal::PasswordPromptDismissed => {
       state.data.password_focus_pending = false;
+      state.data.password_account = None;
       Vec::new()
     }
     SessionSignal::SearchFeedbackCleared => {
@@ -405,6 +417,7 @@ pub(super) fn fold_signal(state: &mut SessionViewState, signal: SessionSignal, n
 fn enter_ended(state: &mut SessionViewState, status: String) {
   state.data.exited = true;
   state.data.password_focus_pending = false;
+  state.data.password_account = None;
   state.data.terminal_focus_pending = false;
   state.data.blur_pending = true;
   state.data.status = status;
@@ -440,6 +453,7 @@ fn begin_reconnect(state: &mut SessionViewState) {
   data.title = None;
   data.trust_request = None;
   data.password_focus_pending = false;
+  data.password_account = None;
   data.terminal_focus_pending = true;
   data.blur_pending = false;
   data.password_auto_filled = false;
@@ -456,7 +470,7 @@ fn apply_schedule(state: &mut SessionViewState, outcome: ScheduleOutcome) -> boo
     ScheduleOutcome::Exhausted => {
       state.data.status.push_str(&format!(
         "（自动重连已用尽 {} 次，可按 R 手动重试）",
-        ReconnectPlanner::MAX_ATTEMPTS
+        state.data.planner.max_attempts()
       ));
       false
     }
@@ -483,6 +497,7 @@ mod tests {
       forwards: Vec::new(),
       jump: None,
       credential_id: credential_id.map(str::to_owned),
+      behavior: Default::default(),
     }
   }
 
@@ -620,11 +635,17 @@ mod tests {
       user: "ops".into(),
     };
     let store = |_: &str| Some("secret".to_owned());
+    let expected = jump.clone();
     let effects = reduce(&mut state, ControlEvent::PasswordRequired(jump), Instant::now(), &store);
     assert_eq!(
       effects,
       vec![SessionEffect::ShowPasswordPrompt],
       "跳板的询问不能拿目标的凭据应答"
+    );
+    assert_eq!(
+      state.data.password_account.as_ref(),
+      Some(&expected),
+      "提示块要知道问的是跳板账号（ADR-073）"
     );
     assert!(state.data.password_auto_filled, "自动应答机会已用掉（与既有口径一致）");
   }

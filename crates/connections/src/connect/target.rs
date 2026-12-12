@@ -38,7 +38,9 @@ pub fn target_of_saved(saved: &SavedConnection, password: Option<String>) -> Res
   let jump = saved
     .jump
     .as_ref()
-    .map(|jump| -> Result<Box<SshJump>, FormError> {
+    .map(|jump| {
+      // 跳板密码不落盘（ADR-020）：空口令不在这里拦截，连接期由会话内
+      // PasswordRequired 询问（ADR-073）。agent/私钥引用照常带上。
       let auth = SshAuth {
         use_agent: jump.credentials.use_agent,
         key_path: jump
@@ -50,12 +52,6 @@ pub fn target_of_saved(saved: &SavedConnection, password: Option<String>) -> Res
         key_passphrase: None,
         password: None,
       };
-      if auth.is_empty() {
-        return Err(FormError::at(
-          Field::JumpPassword,
-          "跳板机只有密码认证：填好跳板密码后用「保存并连接」",
-        ));
-      }
       Ok(Box::new(SshJump {
         host: jump.host.clone(),
         port: jump.port,
@@ -72,6 +68,7 @@ pub fn target_of_saved(saved: &SavedConnection, password: Option<String>) -> Res
     forward_agent: saved.forward_agent,
     forwards,
     jump,
+    behavior: saved.behavior.to_ssh(),
     // 记住了密码的条目带上凭据键：连接期密码路可按它自动取已存凭据
     credential_id: saved.remember_password.then(|| saved.id.clone()),
   })

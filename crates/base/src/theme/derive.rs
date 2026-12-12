@@ -32,6 +32,8 @@ pub struct UiTokens {
   pub bg_row_hover: u32,
   /// 列表悬停、侧栏选中行底
   pub bg_hover: u32,
+  /// 按下态底：比 hover 再深一档，按钮与可点行的即时反馈
+  pub bg_pressed: u32,
   /// 拖拽排序的落点行
   pub bg_drag: u32,
   /// 活动标签底
@@ -222,6 +224,7 @@ pub fn derive_tokens(scheme: &ColorScheme) -> UiTokens {
     bg_row: mix(bg, fg, 0.065),
     bg_row_hover: mix(bg, fg, 0.07),
     bg_hover: mix(bg, fg, 0.10),
+    bg_pressed: mix(bg, fg, 0.14),
     bg_drag: mix(bg, fg, 0.17),
     bg_tab_active: mix(bg, fg, 0.27),
     bg_badge: mix(bg, fg, 0.075),
@@ -322,6 +325,7 @@ mod tests {
       ("bg_hover", hand.bg_hover, derived.bg_hover),
       ("bg_drag", hand.bg_drag, derived.bg_drag),
       ("bg_tab_active", hand.bg_tab_active, derived.bg_tab_active),
+      ("bg_pressed", hand.bg_pressed, derived.bg_pressed),
       ("bg_badge", hand.bg_badge, derived.bg_badge),
       ("bg_alert", hand.bg_alert, derived.bg_alert),
       ("bg_accent", hand.bg_accent, derived.bg_accent),

@@ -9,34 +9,36 @@ use gpui::prelude::*;
 use gpui::{AnyElement, App, Keystroke, Window, div, px};
 
 use crate::workspace::PaneId;
-use zhimaterm_base::theme::UiTokens;
-use zhimaterm_base::ui::WindowAction;
-use zhimaterm_base::ui::overlay::KeyHandling;
-use zhimaterm_base::ui::overlay::overlay_dispatch;
-use zhimaterm_base::ui::panel;
-use zhimaterm_base::ui::ui_rems;
 use zhimaterm_session::LOCAL_SOURCE_LABEL;
+use zhimaterm_ui::WindowAction;
+use zhimaterm_ui::icon;
+use zhimaterm_ui::overlay::KeyHandling;
+use zhimaterm_ui::overlay::overlay_dispatch;
+use zhimaterm_ui::panel;
+use zhimaterm_ui::text;
+use zhimaterm_ui::theme::UiTokens;
+use zhimaterm_ui::ui_rems;
 
 /// 快捷键参考模态（ADR-044 接入统一浮层栈）：只读提示，不提供自定义。数据与
 /// 实际 keymap 绑定同源（`input::shortcut_reference`），表改了这里自动跟着变；
 /// 按生效范围分两组。点遮罩、「关闭」或 Esc 都能关。
 pub struct ShortcutsModal;
 
-impl zhimaterm_base::ui::overlay::ModalView for ShortcutsModal {
-  fn species(&self) -> zhimaterm_base::ui::overlay::Species {
-    zhimaterm_base::ui::overlay::Species::Modal
+impl zhimaterm_ui::overlay::ModalView for ShortcutsModal {
+  fn species(&self) -> zhimaterm_ui::overlay::Species {
+    zhimaterm_ui::overlay::Species::Modal
   }
 
-  fn title(&self) -> Option<String> {
+  fn title(&self) -> Option<gpui::SharedString> {
     Some("快捷键".into())
   }
 
   fn content(&self, _window: &Window, cx: &App) -> AnyElement {
-    let tokens = zhimaterm_base::theme::tokens(cx);
-    let rows = zhimaterm_base::input::shortcut_reference();
+    let tokens = zhimaterm_ui::theme::tokens(cx);
+    let rows = zhimaterm_ui::keys::shortcut_reference();
     let (app_rows, terminal_rows): (Vec<_>, Vec<_>) = rows
       .into_iter()
-      .partition(|row| row.scope == zhimaterm_base::input::Scope::App);
+      .partition(|row| row.scope == zhimaterm_ui::keys::Scope::App);
 
     div()
       .flex()
@@ -52,12 +54,12 @@ impl zhimaterm_base::ui::overlay::ModalView for ShortcutsModal {
   }
 
   fn actions(&self, cx: &App) -> AnyElement {
-    let tokens = zhimaterm_base::theme::tokens(cx);
+    let tokens = zhimaterm_ui::theme::tokens(cx);
     panel::dialog_actions(
       [],
       Some(
         panel::secondary_button(&tokens, "shortcuts-close", "关闭", Some("esc"), |_, window, cx| {
-          zhimaterm_base::ui::overlay::overlay_close_top(window, cx)
+          zhimaterm_ui::overlay::overlay_close_top(window, cx)
         })
         .into_any_element(),
       ),
@@ -75,21 +77,21 @@ impl zhimaterm_base::ui::overlay::ModalView for ShortcutsModal {
 }
 
 /// 一组快捷键行：小节标题 + 说明与键位标记的两列行。
-fn shortcut_group(tokens: &UiTokens, title: &str, rows: Vec<zhimaterm_base::input::ShortcutRow>) -> gpui::Div {
+fn shortcut_group(tokens: &UiTokens, title: &str, rows: Vec<zhimaterm_ui::keys::ShortcutRow>) -> gpui::Div {
   div()
     .flex()
     .flex_col()
     .gap(px(4.))
     .child(
       div()
-        .text_size(ui_rems(10.))
+        .text_size(ui_rems(text::CAPTION))
         .text_color(gpui::rgb(tokens.fg_dim))
         .child(title.to_owned()),
     )
     .children(
       rows
         .into_iter()
-        .map(|zhimaterm_base::input::ShortcutRow { description, keys, .. }| {
+        .map(|zhimaterm_ui::keys::ShortcutRow { description, keys, .. }| {
           div()
             .flex()
             .items_center()
@@ -97,7 +99,7 @@ fn shortcut_group(tokens: &UiTokens, title: &str, rows: Vec<zhimaterm_base::inpu
             .gap(px(12.))
             .child(
               div()
-                .text_size(ui_rems(11.))
+                .text_size(ui_rems(text::META))
                 .text_color(gpui::rgb(tokens.fg_secondary))
                 .child(description.to_owned()),
             )
@@ -134,8 +136,8 @@ pub fn render_sidebar(
     .child(header.flex_none())
     .child(div().flex_1().min_h(px(0.)).flex().flex_col().child(content))
     // 最后挂载：盖在内容之上，右缘 5px 是拖宽命中区
-    .child(zhimaterm_base::ui::resize_grip(
-      zhimaterm_base::ui::GripSide::Right,
+    .child(zhimaterm_ui::resize_grip(
+      zhimaterm_ui::GripSide::Right,
       on_resize_start,
     ))
 }
@@ -182,7 +184,7 @@ pub fn header_button(
   label: &'static str,
   on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
-  panel::clickable_named(id, label, on_click)
+  panel::clickable_named(tokens, id, label, on_click)
     .w(px(26.))
     .h(px(22.))
     .flex()
@@ -216,16 +218,9 @@ pub fn render_sidebar_row(tokens: &UiTokens, label: &str, active: bool, exited: 
     .gap_x(px(6.))
     .bg(gpui::rgb(row_bg))
     .hover(move |style| style.bg(gpui::rgb(row_hover_bg)))
-    // 告警在标题之前，仅图标（flex_none 不吃标题宽度）。🔔 是 emoji 字形，
-    // 恒彩色、text_color 不生效
+    // 告警在标题之前，仅图标（flex_none 不吃标题宽度）；SVG 跟随主题语义色
     // 响铃通知：该格响过铃且用户还没看过（看过即清）
-    .children(bell.then(|| {
-      div()
-        .flex_none()
-        .text_size(ui_rems(11.))
-        .text_color(gpui::rgb(tokens.warn))
-        .child("🔔")
-    }))
+    .children(bell.then(|| icon::bell(11., tokens.warn)))
     .child(
       // 行高恒为两行文本：块高与行高都显式标定（2 × 行高），单行在块内
       // 垂直居中，不依赖字体的隐式行框
@@ -238,7 +233,7 @@ pub fn render_sidebar_row(tokens: &UiTokens, label: &str, active: bool, exited: 
         .justify_center()
         .line_height(ui_rems(15.))
         .line_clamp(2)
-        .text_size(ui_rems(12.))
+        .text_size(ui_rems(text::BODY))
         .text_color(gpui::rgb(if exited { tokens.fg_muted } else { tokens.fg_value }))
         .child(label.to_owned()),
     )
@@ -291,24 +286,24 @@ fn close_sources_line(sources: &[String]) -> Option<String> {
     .then(|| format!("将关闭：{}", sources.join("、")))
 }
 
-impl zhimaterm_base::ui::overlay::ModalView for ConfirmCloseModal {
-  fn species(&self) -> zhimaterm_base::ui::overlay::Species {
-    zhimaterm_base::ui::overlay::Species::Dialog
+impl zhimaterm_ui::overlay::ModalView for ConfirmCloseModal {
+  fn species(&self) -> zhimaterm_ui::overlay::Species {
+    zhimaterm_ui::overlay::Species::Dialog
   }
 
-  fn tone(&self) -> zhimaterm_base::ui::card::Tone {
-    zhimaterm_base::ui::card::Tone::Warn
+  fn tone(&self) -> zhimaterm_ui::card::Tone {
+    zhimaterm_ui::card::Tone::Warn
   }
 
   fn content(&self, _window: &Window, cx: &App) -> AnyElement {
-    let tokens = &zhimaterm_base::theme::tokens(cx);
+    let tokens = &zhimaterm_ui::theme::tokens(cx);
     let reason = &self.reason;
     let sources = close_sources_line(&self.sources);
     div()
       .flex()
       .flex_col()
       .gap(px(8.))
-      .text_size(ui_rems(12.))
+      .text_size(ui_rems(text::BODY))
       .child(div().text_color(gpui::rgb(tokens.warn)).child("关闭会话？"))
       .child(
         div()
@@ -320,7 +315,7 @@ impl zhimaterm_base::ui::overlay::ModalView for ConfirmCloseModal {
   }
 
   fn actions(&self, cx: &App) -> AnyElement {
-    let tokens = &zhimaterm_base::theme::tokens(cx);
+    let tokens = &zhimaterm_ui::theme::tokens(cx);
     let confirm = self.confirm.clone();
     panel::dialog_actions(
       [
@@ -341,7 +336,7 @@ impl zhimaterm_base::ui::overlay::ModalView for ConfirmCloseModal {
   }
 
   fn key_action(&self, key: &Keystroke, _cx: &App) -> KeyHandling {
-    if zhimaterm_base::ui::overlay::bare_key(key) && key.key.eq_ignore_ascii_case("escape") {
+    if zhimaterm_ui::overlay::bare_key(key) && key.key.eq_ignore_ascii_case("escape") {
       return self.cancel_handling();
     }
     KeyHandling::None

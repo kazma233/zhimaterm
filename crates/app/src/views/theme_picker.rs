@@ -12,11 +12,13 @@ use std::rc::Rc;
 use gpui::prelude::*;
 use gpui::{App, Bounds, MouseButton, Pixels, Role, div, point, px};
 
-use zhimaterm_base::theme::{UiTokens, builtin, builtin_names_sorted, current};
-use zhimaterm_base::ui::canvas;
-use zhimaterm_base::ui::scrollbar::Scrollbar;
-use zhimaterm_base::ui::select::{self, PopoverSide};
-use zhimaterm_base::ui::ui_rems;
+use zhimaterm_ui::canvas;
+use zhimaterm_ui::icon;
+use zhimaterm_ui::scrollbar::Scrollbar;
+use zhimaterm_ui::select::{self, PopoverSide};
+use zhimaterm_ui::text;
+use zhimaterm_ui::theme::{UiTokens, builtin, builtin_names_sorted, current};
+use zhimaterm_ui::{focus_ring, ui_rems};
 
 /// 主题选择器的开合状态与浮层锚点。
 pub struct ThemePicker {
@@ -128,7 +130,7 @@ impl ThemePicker {
 /// 主题选择器的语义动作：渲染层只依赖回调，不接触应用实体（ADR-007 依赖单向）。
 pub struct PickerActions {
   /// 开/收主题下拉（点击入口行）；要窗口是为了打开后在下一帧把当前项居中
-  pub toggle: zhimaterm_base::ui::WindowAction,
+  pub toggle: zhimaterm_ui::WindowAction,
   /// 选定一个主题：立即生效并落盘，下拉不收起（ADR-022）
   pub pick: PickTheme,
   /// 点击下拉之外收起
@@ -149,15 +151,18 @@ pub fn entry(tokens: &UiTokens, picker: &ThemePicker, actions: &PickerActions, c
     .role(Role::Button)
     .aria_label("选择主题")
     .aria_expanded(picker.is_open())
+    .focusable()
+    .tab_stop(true)
+    .capture_any_mouse_down(|_, window, _| window.prevent_default())
+    .focus_visible(|style| style.shadow(focus_ring(tokens)))
     .flex_none()
     // 与会话入口显式等高（ACTION_ENTRY_HEIGHT）：色板高度不随内容自然变化，
     // hover 高亮框和左边的会话按钮保持一致的边距
-    .h(px(zhimaterm_base::ui::ACTION_ENTRY_HEIGHT))
+    .h(px(zhimaterm_ui::ACTION_ENTRY_HEIGHT))
     .flex()
     .items_center()
     .px(px(2.))
     .rounded(px(4.))
-    .cursor(zhimaterm_base::ui::CLICKABLE)
     .hover(|style| style.bg(gpui::rgb(tokens.bg_hover)))
     .on_click({
       let toggle = actions.toggle.clone();
@@ -167,7 +172,7 @@ pub fn entry(tokens: &UiTokens, picker: &ThemePicker, actions: &PickerActions, c
       }
     })
     // 入口只有色板没有名字：主题名由 tooltip 补上（名字在展开的下拉项里看）
-    .tooltip(zhimaterm_base::ui::tooltip::tip(current(cx).name))
+    .tooltip(zhimaterm_ui::tooltip::tip(current(cx).name))
     // bounds 在渲染帧写进槽位：展开的浮层按它定位到正下方
     .child(canvas::bounds_recorder(picker.bounds.clone()))
     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -248,7 +253,6 @@ fn row(
     .flex()
     .items_center()
     .gap_x(px(7.))
-    .cursor(zhimaterm_base::ui::CLICKABLE)
     .bg(gpui::rgb(background))
     .hover(|style| style.bg(gpui::rgb(tokens.bg_hover)))
     .on_click({
@@ -262,22 +266,22 @@ fn row(
         .min_w(px(0.))
         .overflow_hidden()
         .text_ellipsis()
-        .text_size(ui_rems(11.))
+        .text_size(ui_rems(text::META))
         .text_color(gpui::rgb(tokens.fg))
         .child(name),
     )
     .children(active.then(|| {
       div()
-        .text_size(ui_rems(10.))
+        .text_size(ui_rems(text::CAPTION))
         .text_color(gpui::rgb(tokens.accent))
-        .child("●")
+        .child(icon::dot(5., tokens.accent))
     }))
 }
 
 /// 主题色板：主题背景色块内叠红/绿/蓝三个点，一眼读出配色倾向。
 /// 顶栏入口与下拉项共用这一尺寸：入口只靠它表达当前主题（ADR-041 形态、
 /// ADR-057 位置）。
-fn swatch(tokens: &UiTokens, scheme: &zhimaterm_base::theme::ColorScheme) -> gpui::Div {
+fn swatch(tokens: &UiTokens, scheme: &zhimaterm_ui::theme::ColorScheme) -> gpui::Div {
   let dot = |color: u32| {
     div()
       .flex_none()

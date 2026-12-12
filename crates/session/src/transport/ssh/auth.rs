@@ -13,7 +13,7 @@ use ssh2::{CheckResult, HashType, HostKeyType, KnownHostFileKind, KnownHosts, Se
 
 use super::super::poll::RawSock;
 use super::super::{ConnectAsks, PasswordAccount};
-use super::{AUTH_METHODS_TIMEOUT, TrustRequest, retry};
+use super::{AUTH_METHODS_TIMEOUT, ConnectBudget, TrustRequest, retry};
 use crate::SshTarget;
 
 /// 主机密钥：已记录则放行；指纹变化弹确认，用户核验后可显式替换（ADR-002 修订）；
@@ -77,18 +77,18 @@ const PASSWORD_PROMPT_ATTEMPTS: u32 = 3;
 pub(in crate::transport) fn authenticate(
   session: &mut SshSession,
   socket: RawSock,
-  deadline: Instant,
+  budget: &mut ConnectBudget,
   target: &SshTarget,
   asks: &mut dyn ConnectAsks,
 ) -> Result<()> {
   let auth = &target.auth;
   // 没有静态认证素材也放行：走到密码路时向 UI 要临时密码（ADR-048 修订），
   // 取消或全错才失败
-  let advertised = advertised_methods(session, socket, deadline, &target.user);
+  let advertised = advertised_methods(session, socket, budget.deadline(), &target.user);
   let mut failures = Vec::new();
 
   if auth.use_agent && advertised.allows_publickey() {
-    match authenticate_with_agent(session, socket, deadline, &target.user) {
+    match authenticate_with_agent(session, socket, budget.deadline(), &target.user) {
       Ok(()) if session.authenticated() => return Ok(()),
       Ok(()) => failures.push("ssh-agent（服务端未通过）".to_owned()),
       Err(error) => failures.push(format!(
@@ -101,12 +101,25 @@ pub(in crate::transport) fn authenticate(
   if !auth.key_path.as_os_str().is_empty() && advertised.allows_publickey() {
     let path = auth.key_path.clone();
     let passphrase = auth.key_passphrase.clone();
-    match retry(session, socket, deadline, "使用私钥认证", |session| {
+    match retry(session, socket, budget.deadline(), "使用私钥认证", |session| {
       authenticate_with_key(session, &target.user, &path, passphrase.as_deref())
     }) {
       Ok(()) if session.authenticated() => return Ok(()),
       Ok(()) => failures.push(format!("私钥 {}（服务端未通过）", path.display())),
-      Err(error) => failures.push(format!("私钥 {}（{}）", path.display(), auth_failure_text(&error))),
+      Err(error) => {
+        // 私钥口令不落盘、列表直连也没有输入口（ADR-073）：把补法直接写进
+        // 失败原因，用户不必猜「认证失败」是钥匙错还是缺口令。
+        let hint = if passphrase.is_none() {
+          "；若私钥带口令，请先加入 ssh-agent"
+        } else {
+          ""
+        };
+        failures.push(format!(
+          "私钥 {}（{}{hint}）",
+          path.display(),
+          auth_failure_text(&error)
+        ));
+      }
     }
   }
 
@@ -114,7 +127,7 @@ pub(in crate::transport) fn authenticate(
     && try_password(
       session,
       socket,
-      deadline,
+      budget.deadline(),
       &target.user,
       &advertised,
       &password,
@@ -126,8 +139,8 @@ pub(in crate::transport) fn authenticate(
 
   // 回退：前面的路都没成且手头没有能用的密码——问 UI 要一把临时密码
   // （只用于本次认证，不落盘）。用户取消即止；全错则带着累积的原因
-  // 走普通认证失败。等答案不占连接预算：拿到答复重新起一段——用户
-  // 想密码想多久都行，不能让随后的认证带着过期预算必败
+  // 走普通认证失败。等答案不占连接预算：等待期间暂停，答复后恢复——
+  // 用户想密码想多久都行，不能让随后的认证带着过期预算必败（ADR-013/073）。
   let mut declined = false;
   if password_route_open(&advertised) && !session.authenticated() {
     let account = PasswordAccount {
@@ -136,15 +149,17 @@ pub(in crate::transport) fn authenticate(
       user: target.user.clone(),
     };
     for _ in 0..PASSWORD_PROMPT_ATTEMPTS {
-      let Some(password) = asks.password(&account)? else {
+      budget.pause();
+      let answer = asks.password(&account);
+      budget.resume();
+      let Some(password) = answer? else {
         declined = true;
         break;
       };
-      let deadline = Instant::now() + super::OPEN_BUDGET;
       if try_password(
         session,
         socket,
-        deadline,
+        budget.deadline(),
         &target.user,
         &advertised,
         &password,

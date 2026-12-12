@@ -23,8 +23,11 @@ use gpui::{
 #[cfg(not(target_os = "windows"))]
 use gpui::WindowButton;
 
-use zhimaterm_base::theme::UiTokens;
-use zhimaterm_base::ui::ui_rems;
+#[cfg(not(target_os = "windows"))]
+use zhimaterm_ui::icon;
+use zhimaterm_ui::text;
+use zhimaterm_ui::theme::UiTokens;
+use zhimaterm_ui::ui_rems;
 
 /// 顶栏高度：定值像素。红绿灯与窗口控制按钮都不随界面字号缩放，跟随缩放
 /// 只会让三平台高度与按钮命中区失配。
@@ -121,11 +124,11 @@ pub fn render(
     .whitespace_nowrap()
     .text_ellipsis()
     .px(px(6.))
-    .text_size(ui_rems(12.))
+    .text_size(ui_rems(text::BODY))
     .text_color(gpui::rgb(tokens.fg_secondary))
     .children(title_tip.clone());
   if let Some(tip) = title_tip {
-    title_el = title_el.tooltip(zhimaterm_base::ui::tooltip::tip(tip));
+    title_el = title_el.tooltip(zhimaterm_ui::tooltip::tip(tip));
   }
   let bar = bar.child(title_el);
   let bar = bar.child(
@@ -377,16 +380,17 @@ fn left_window_controls(_tokens: &UiTokens, _window: &Window, _cx: &App) -> Opti
   }
 }
 
-/// CSD 的一枚窗口控制按钮：最小化/最大化(还原)/关闭。图标用基础 Unicode
-/// 字形（不依赖图标字体）；点击走平台窗口原语，关闭即关窗口（与 macOS 红绿
-/// 灯等价：单窗口应用里窗口关闭即退出，退出路径统一落盘工作区，ADR-037）。
+/// CSD 的一枚窗口控制按钮：最小化/最大化(还原)/关闭。图标是 SVG，随主题
+/// 染色；点击走平台窗口原语，关闭即关窗口（与 macOS 红绿灯等价：单窗口
+/// 应用里窗口关闭即退出，退出路径统一落盘工作区，ADR-037）。
 #[cfg(not(target_os = "windows"))]
 fn decoration_button(button: WindowButton, tokens: &UiTokens, window: &Window) -> gpui::Stateful<gpui::Div> {
-  let (glyph, id) = match button {
-    WindowButton::Minimize => ("–", "window-minimize"),
-    WindowButton::Maximize if window.is_maximized() => ("❐", "window-restore"),
-    WindowButton::Maximize => ("□", "window-maximize"),
-    WindowButton::Close => ("✕", "window-close"),
+  let color = tokens.fg_secondary;
+  let (icon, id) = match button {
+    WindowButton::Minimize => (icon::minimize(11., color), "window-minimize"),
+    WindowButton::Maximize if window.is_maximized() => (icon::restore(11., color), "window-restore"),
+    WindowButton::Maximize => (icon::maximize(11., color), "window-maximize"),
+    WindowButton::Close => (icon::close(11., color), "window-close"),
   };
   let area = match button {
     WindowButton::Minimize => WindowControlArea::Min,
@@ -402,8 +406,6 @@ fn decoration_button(button: WindowButton, tokens: &UiTokens, window: &Window) -
     .items_center()
     .justify_center()
     .rounded(px(12.))
-    .text_size(ui_rems(11.))
-    .text_color(gpui::rgb(tokens.fg_secondary))
     .window_control_area(area)
     .hover(|style| style.bg(gpui::rgb(tokens.bg_hover)))
     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -415,7 +417,7 @@ fn decoration_button(button: WindowButton, tokens: &UiTokens, window: &Window) -
         WindowButton::Close => window.remove_window(),
       }
     })
-    .child(glyph)
+    .child(icon)
 }
 
 /// Windows 的 caption 按钮三连（最小化 / 最大化或还原 / 关闭）：每个按钮声明

@@ -21,16 +21,7 @@ use crate::editor::{self, EditorChoice};
 use crate::views::grid;
 use crate::views::run_panel;
 use crate::views::session_state::{FocusAction, SessionEffect, SessionSignal, fold_signal};
-use zhimaterm_base::font::{self, CellMetrics, FontConfig};
-use zhimaterm_base::input::{
-  CopySelection, GestureModifiers, MouseAction, MouseGesture, OpenSearch, PasteClipboard, WheelDirection,
-  horizontal_delta_lines, is_link_modifier, key_input, mouse_button, scroll_delta_lines,
-};
-use zhimaterm_base::ui::WindowAction;
-use zhimaterm_base::ui::dialog::{self, Dialog};
-use zhimaterm_base::ui::input::{ImeComposition, TextInput};
-use zhimaterm_base::ui::menu;
-use zhimaterm_base::ui::ui_rems;
+use zhimaterm_base::input::{MouseAction, MouseGesture, WheelDirection};
 use zhimaterm_session as session;
 use zhimaterm_session::agent_hook::{AgentHookStore, AgentHookTool};
 use zhimaterm_session::{
@@ -39,6 +30,18 @@ use zhimaterm_session::{
 };
 use zhimaterm_terminal::backend::BackendKind;
 use zhimaterm_terminal::{SearchDirection, SearchOutcome, TerminalLink, TerminalSnapshot};
+use zhimaterm_ui::WindowAction;
+use zhimaterm_ui::dialog::{self, Dialog};
+use zhimaterm_ui::font::{self, CellMetrics, FontConfig};
+use zhimaterm_ui::icon;
+use zhimaterm_ui::input::{Copy as InputCopy, ImeComposition, Paste as InputPaste, TextInput};
+use zhimaterm_ui::keys::{
+  CopySelection, PasteClipboard, gesture_modifiers, horizontal_delta_lines, is_link_modifier, key_input, mouse_button,
+  scroll_delta_lines,
+};
+use zhimaterm_ui::menu;
+use zhimaterm_ui::text;
+use zhimaterm_ui::ui_rems;
 
 // 连接看门狗与自动重连（ADR-013）的裁决都在 session 域的重连计划
 // （`zhimaterm_session::reconnect`），这里只保留每秒时钟的驱动。
@@ -219,10 +222,11 @@ pub struct TerminalView {
   connecting_started: Instant,
   /// 当前会话的代数：重连会换代，旧会话迟到的终态事件不得污染新会话状态
   generation: u64,
-  /// SSH 会话的 SFTP 面板：收到 SftpReady 时创建，句柄与任务事件流都在面板实体里
+  /// SSH 会话的 SFTP 面板：收到 SftpReady 时创建，句柄与任务事件流都在面板实体里；
+  /// 切走再切回 SFTP 段复用同一实例，不重建、不重连连路（ADR-073 修订）。
   sftp_panel: Option<gpui::Entity<crate::views::sftp_panel::SftpPanelView>>,
   /// 本地进程探针面板（ADR-028）：收到 ProbeReady 时创建；探针句柄在面板实体里
-  probe_panel: Option<gpui::Entity<zhimaterm_local::probe_panel::ProbePanelView>>,
+  probe_panel: Option<gpui::Entity<crate::views::probe_panel::ProbePanelView>>,
   /// 本地默认 Shell 格才有探针：按钮列从首帧就渲染（布局恒定，PTY 列数不因
   /// 事件到达的先后抖动）；WSL 的进程树在 Linux 子系统里，宿主枚举不到
   probe_capable: bool,
@@ -382,7 +386,7 @@ impl TerminalView {
     });
     // 主题经命令下发而不是构造参数：模型默认以 Default 方案起跑，
     // 首帧之前命令必然已处理，用户看到的永远是当前主题
-    session.set_theme(Arc::new(zhimaterm_base::theme::current(cx).scheme));
+    session.set_theme(Arc::new(zhimaterm_ui::theme::current(cx).scheme));
     // 运行参数同样经命令下发（与运行中调整同一条路径）：⌥ 语义由模型
     // 持有，编码时才知道修饰键语义；历史值重复设置是幂等的
     session.set_params(params.runtime);
@@ -865,7 +869,7 @@ impl TerminalView {
       agent_record: None,
       cwd_integration: false,
     });
-    session.set_theme(Arc::new(zhimaterm_base::theme::current(cx).scheme));
+    session.set_theme(Arc::new(zhimaterm_ui::theme::current(cx).scheme));
     self.session = session;
     Self::watch_events(events, self.generation, cx);
     self.ensure_clock(cx);
@@ -908,7 +912,7 @@ impl TerminalView {
   }
 
   /// 主题切换的会话侧入口：把新配色方案转给 worker。
-  pub fn apply_theme(&self, scheme: Arc<zhimaterm_base::theme::ColorScheme>) {
+  pub fn apply_theme(&self, scheme: Arc<zhimaterm_ui::theme::ColorScheme>) {
     self.session.set_theme(scheme);
   }
 
@@ -944,11 +948,11 @@ impl TerminalView {
     };
     match self.session.resume_agent(offer.record.clone()) {
       Ok(()) => {
-        zhimaterm_base::ui::toast::info(cx, "正在恢复 Agent 会话…".to_owned());
+        zhimaterm_ui::toast::info(cx, "正在恢复 Agent 会话…".to_owned());
       }
       Err(error) => {
         self.agent_offer = Some(offer);
-        zhimaterm_base::ui::toast::error(cx, format!("无法恢复 Agent 会话：{error}"));
+        zhimaterm_ui::toast::error(cx, format!("无法恢复 Agent 会话：{error}"));
       }
     }
     cx.notify();
@@ -962,7 +966,7 @@ impl TerminalView {
     };
     if let Err(error) = self.session.discard_agent_record(offer.record.identity()) {
       self.agent_offer = Some(offer);
-      zhimaterm_base::ui::toast::error(cx, format!("无法删除 Agent 会话记录：{error}"));
+      zhimaterm_ui::toast::error(cx, format!("无法删除 Agent 会话记录：{error}"));
       return;
     }
     if let (Some(path), Some(tool), Some(session_id)) = (
@@ -972,7 +976,7 @@ impl TerminalView {
     ) && let Err(error) = AgentHookStore::remove_if(path, tool, session_id)
     {
       self.agent_offer = Some(offer);
-      zhimaterm_base::ui::toast::error(cx, format!("无法删除 Agent hook 状态：{error:#}"));
+      zhimaterm_ui::toast::error(cx, format!("无法删除 Agent hook 状态：{error:#}"));
       return;
     }
     cx.notify();
@@ -1125,7 +1129,7 @@ impl TerminalView {
           // 探针面板实体自己持有句柄：开面板起采样、收面板停采样，
           // 会话关闭时实体随格销毁，采样线程随之回收
           let font = font::terminal_font(&self.font.family);
-          let panel = cx.new(|cx| zhimaterm_local::probe_panel::ProbePanelView::new(handle, font, cx));
+          let panel = cx.new(|cx| crate::views::probe_panel::ProbePanelView::new(handle, font, cx));
           if self.run_active {
             panel.update(cx, |panel, cx| panel.set_active(true, cx));
           }
@@ -1202,7 +1206,7 @@ impl TerminalView {
         }
         SessionEffect::Receipt(text) => {
           // 回执是瞬时反馈，不再占会话状态栏；本地格与远端格同一口径。
-          zhimaterm_base::ui::toast::info(cx, text);
+          zhimaterm_ui::toast::info(cx, text);
         }
         SessionEffect::AnswerPassword(password) => {
           self.session.answer_password(Some(password));
@@ -1482,7 +1486,7 @@ impl TerminalView {
           CommandError::QueueFull => "命令队列已满，这次输入被丢弃",
           CommandError::Closed => "会话已结束，无法再输入",
         };
-        zhimaterm_base::ui::toast::error(cx, text);
+        zhimaterm_ui::toast::error(cx, text);
         fold_signal(&mut self.state, SessionSignal::CommandRejected(error), Instant::now());
         cx.notify();
       }
@@ -1558,7 +1562,7 @@ impl TerminalView {
       column,
       row,
       side,
-      modifiers: GestureModifiers::from_gpui(modifiers),
+      modifiers: gesture_modifiers(modifiers),
     });
   }
 
@@ -1654,7 +1658,7 @@ impl TerminalView {
       match link {
         TerminalLink::Url(url) => {
           cx.open_url(&url);
-          zhimaterm_base::ui::toast::info(cx, format!("已打开链接：{url}"));
+          zhimaterm_ui::toast::info(cx, format!("已打开链接：{url}"));
         }
         TerminalLink::FilePath { path, line, column } => {
           let path = editor::expand_home(&path);
@@ -1827,7 +1831,7 @@ fn render_search_bar(
   outcome: Option<&SearchOutcome>,
   cx: &mut Context<TerminalView>,
 ) -> gpui::Div {
-  let tokens = zhimaterm_base::theme::tokens(cx);
+  let tokens = zhimaterm_ui::theme::tokens(cx);
   let view = cx.entity();
   let close_view = view.clone();
   let regex_view = view.clone();
@@ -1854,7 +1858,7 @@ fn render_search_bar(
     .occlude()
     .child(
       div()
-        .text_size(ui_rems(10.))
+        .text_size(ui_rems(text::CAPTION))
         .text_color(gpui::rgb(tokens.fg_muted))
         .flex_none()
         .child("搜索"),
@@ -1865,71 +1869,74 @@ fn render_search_bar(
   }
   // 正则开关：默认关（字面匹配），开着时文案提示当前解释方式
   bar = bar.child(
-    div()
-      .id("search-regex")
-      .flex_none()
-      .px(px(6.))
-      .py(px(2.))
-      .rounded(px(4.))
-      .bg(gpui::rgb(if regex_enabled { tokens.bg_warn } else { tokens.bg_row }))
-      .text_color(gpui::rgb(if regex_enabled {
-        tokens.warn_strong
-      } else {
-        tokens.fg_muted
-      }))
-      .text_size(ui_rems(10.))
-      .cursor(zhimaterm_base::ui::CLICKABLE)
-      .on_click(move |_, _, cx| {
-        regex_view.update(cx, |view, cx| view.toggle_search_regex(cx));
-      })
-      .child(".* 正则"),
+    zhimaterm_ui::panel::clickable_named(&tokens, "search-regex", "正则匹配", move |_, _, cx| {
+      regex_view.update(cx, |view, cx| view.toggle_search_regex(cx));
+    })
+    .flex_none()
+    .px(px(6.))
+    .py(px(2.))
+    .rounded(px(4.))
+    .bg(gpui::rgb(if regex_enabled { tokens.bg_warn } else { tokens.bg_row }))
+    .text_color(gpui::rgb(if regex_enabled {
+      tokens.warn_strong
+    } else {
+      tokens.fg_muted
+    }))
+    .text_size(ui_rems(text::CAPTION))
+    .child(".* 正则"),
   );
   // 匹配计数区常驻：「上跳 / 下跳 / 总数」在搜索条开着期间始终显示，没有
   // 可数的匹配（空模式、无命中、正则无效）时总数显示 0、上下置灰不可点；
   // 错误仍由红框表达，这里只按「无匹配」对待
   let total = outcome.and_then(SearchOutcome::total).unwrap_or(0);
   let jumpable = total > 0;
-  let jump = |direction, label, id: &'static str| {
+  let jump = |direction, label: &'static str, icon_data: fn(f32, u32) -> gpui::Svg, id: &'static str| {
     let nav_view = nav_view.clone();
-    div()
-      .id(id)
+    if jumpable {
+      zhimaterm_ui::panel::clickable_named(&tokens, id, label, move |_, _, cx| {
+        nav_view.update(cx, |view, cx| view.navigate_search(direction, cx));
+      })
       .flex_none()
       .px(px(3.))
       .rounded(px(4.))
-      .text_size(ui_rems(11.))
-      .text_color(gpui::rgb(if jumpable { tokens.accent } else { tokens.fg_faint }))
-      .when(jumpable, |btn| {
-        btn
-          .cursor(zhimaterm_base::ui::CLICKABLE)
-          .hover(|style| style.bg(gpui::rgb(tokens.bg_hover)))
-          .on_click(move |_, _, cx| {
-            nav_view.update(cx, |view, cx| view.navigate_search(direction, cx));
-          })
-      })
-      .child(label)
+      .hover(|style| style.bg(gpui::rgb(tokens.bg_hover)))
+      .child(icon_data(10., tokens.accent))
+    } else {
+      div()
+        .id(id)
+        .flex_none()
+        .px(px(3.))
+        .rounded(px(4.))
+        .child(icon_data(10., tokens.fg_faint))
+    }
   };
   bar = bar
-    .child(jump(SearchDirection::Backward, "↑", "search-prev"))
-    .child(jump(SearchDirection::Forward, "↓", "search-next"))
+    .child(jump(
+      SearchDirection::Backward,
+      "上一个匹配",
+      icon::chevron_up,
+      "search-prev",
+    ))
+    .child(jump(
+      SearchDirection::Forward,
+      "下一个匹配",
+      icon::chevron_down,
+      "search-next",
+    ))
     .child(
       div()
         .flex_none()
-        .text_size(ui_rems(10.))
+        .text_size(ui_rems(text::CAPTION))
         .text_color(gpui::rgb(if jumpable { tokens.accent } else { tokens.fg_faint }))
         .child(total.to_string()),
     );
   bar.child(
-    div()
-      .id("search-close")
-      .flex_none()
-      .px(px(4.))
-      .cursor(zhimaterm_base::ui::CLICKABLE)
-      .text_size(ui_rems(11.))
-      .text_color(gpui::rgb(tokens.fg_muted))
-      .on_click(move |_, window, cx| {
-        close_view.update(cx, |view, cx| view.close_search(window, cx));
-      })
-      .child("✕"),
+    zhimaterm_ui::panel::clickable_named(&tokens, "search-close", "关闭搜索", move |_, window, cx| {
+      close_view.update(cx, |view, cx| view.close_search(window, cx));
+    })
+    .flex_none()
+    .px(px(4.))
+    .child(icon::close(10., tokens.fg_muted)),
   )
 }
 
@@ -1941,8 +1948,8 @@ fn render_confirm_open(
   editor: &EditorChoice,
   cx: &mut Context<TerminalView>,
 ) -> Vec<gpui::AnyElement> {
-  use zhimaterm_base::ui::{panel, popover_shadow};
-  let tokens = zhimaterm_base::theme::tokens(cx);
+  use zhimaterm_ui::{panel, popover_shadow};
+  let tokens = zhimaterm_ui::theme::tokens(cx);
   // 目标一行写清（含定位后缀），编辑器档位给出打开后的归属
   let mut target = confirm.path.display().to_string();
   if let Some(line) = confirm.line {
@@ -1965,7 +1972,7 @@ fn render_confirm_open(
       );
       dialog::open(
         Dialog::alert("打开文件失败", message),
-        Rc::new(|_: zhimaterm_base::ui::dialog::DialogAnswer, _: &mut Window, _: &mut gpui::App| {}),
+        Rc::new(|_: zhimaterm_ui::dialog::DialogAnswer, _: &mut Window, _: &mut gpui::App| {}),
         window,
         cx,
       );
@@ -1994,13 +2001,13 @@ fn render_confirm_open(
     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
     .child(
       div()
-        .text_size(ui_rems(11.))
+        .text_size(ui_rems(text::META))
         .text_color(gpui::rgb(tokens.fg))
         .child(format!("在 {} 中打开", editor.label())),
     )
     .child(
       div()
-        .text_size(ui_rems(10.))
+        .text_size(ui_rems(text::CAPTION))
         .text_color(gpui::rgb(tokens.fg_muted))
         .child(target),
     )
@@ -2060,7 +2067,7 @@ struct OverlayActions {
 /// 行尾 ✕ 立即删除；底部「＋ 规则」与「同时保存到连接」勾选（ADR-038）。
 /// 开了 agent 转发时多一行运行状态。
 fn render_forward_overlay(
-  tokens: &zhimaterm_base::theme::UiTokens,
+  tokens: &zhimaterm_ui::theme::UiTokens,
   states: &[ForwardRuleState],
   agent_enabled: bool,
   agent_error: Option<&str>,
@@ -2072,17 +2079,17 @@ fn render_forward_overlay(
   for state in states {
     let status = if let Some(reason) = &state.failed {
       div()
-        .text_size(ui_rems(10.))
+        .text_size(ui_rems(text::CAPTION))
         .text_color(gpui::rgb(tokens.danger_text))
         .child(format!("监听失败：{reason}"))
     } else if let Some(port) = state.listening {
       div()
-        .text_size(ui_rems(10.))
+        .text_size(ui_rems(text::CAPTION))
         .text_color(gpui::rgb(tokens.accent))
         .child(format!("监听中 :{port} · {active} 条连接", active = state.active))
     } else {
       div()
-        .text_size(ui_rems(10.))
+        .text_size(ui_rems(text::CAPTION))
         .text_color(gpui::rgb(tokens.fg_faint))
         .child("等待建立…")
     };
@@ -2102,18 +2109,21 @@ fn render_forward_overlay(
             .gap(px(2.))
             .child(
               div()
-                .text_size(ui_rems(11.))
+                .text_size(ui_rems(text::META))
                 .text_color(gpui::rgb(tokens.fg))
                 .child(state.label.clone()),
             )
             .child(status),
         )
         .child(
-          zhimaterm_base::ui::panel::clickable(("forward-remove", id), move |_, window, cx| remove(id, window, cx))
-            .px(px(4.))
-            .text_size(ui_rems(11.))
-            .text_color(gpui::rgb(tokens.fg_muted))
-            .child("✕"),
+          zhimaterm_ui::panel::clickable_named(
+            tokens,
+            ("forward-remove", id),
+            "删除转发规则",
+            move |_, window, cx| remove(id, window, cx),
+          )
+          .px(px(4.))
+          .child(icon::close(10., tokens.fg_muted)),
         ),
     );
   }
@@ -2135,7 +2145,7 @@ fn render_forward_overlay(
     .occlude()
     .child(
       div()
-        .text_size(ui_rems(10.))
+        .text_size(ui_rems(text::CAPTION))
         .text_color(gpui::rgb(tokens.fg_muted))
         .child("端口转发"),
     )
@@ -2153,11 +2163,16 @@ fn render_forward_overlay(
         .gap(px(2.))
         .child(
           div()
-            .text_size(ui_rems(11.))
+            .text_size(ui_rems(text::META))
             .text_color(gpui::rgb(tokens.fg))
             .child("agent 转发"),
         )
-        .child(div().text_size(ui_rems(10.)).text_color(status.0).child(status.1))
+        .child(
+          div()
+            .text_size(ui_rems(text::CAPTION))
+            .text_color(status.0)
+            .child(status.1),
+        )
     }))
     .child(list)
     .child(
@@ -2166,34 +2181,54 @@ fn render_forward_overlay(
         .items_center()
         .gap(px(8.))
         .child(
-          zhimaterm_base::ui::panel::clickable("forward-add", {
+          zhimaterm_ui::panel::clickable_named(tokens, "forward-add", "添加转发规则", {
             let add = actions.add.clone();
             move |event, window, cx| add(event, window, cx)
           })
-          .text_size(ui_rems(11.))
+          .flex()
+          .items_center()
+          .gap(px(4.))
+          .text_size(ui_rems(text::META))
           .text_color(gpui::rgb(tokens.accent))
-          .child("＋ 规则"),
+          .child(icon::plus(10., tokens.accent))
+          .child("规则"),
         )
         .children(can_save.then(|| {
-          zhimaterm_base::ui::panel::clickable("forward-save-toggle", {
+          zhimaterm_ui::panel::clickable_named(tokens, "forward-save-toggle", "同时保存到连接", {
             let toggle = actions.toggle_save.clone();
             move |event, window, cx| toggle(event, window, cx)
           })
           .flex()
           .items_center()
           .gap(px(4.))
-          .text_size(ui_rems(10.))
+          .text_size(ui_rems(text::CAPTION))
           .text_color(gpui::rgb(if save_enabled {
             tokens.fg_secondary
           } else {
             tokens.fg_faint
           }))
-          .child(if save_enabled { "☑" } else { "☐" })
+          .child(
+            div()
+              .flex_none()
+              .w(ui_rems(text::CAPTION))
+              .h(ui_rems(text::CAPTION))
+              .rounded(px(2.))
+              .border_1()
+              .border_color(gpui::rgb(if save_enabled {
+                tokens.accent
+              } else {
+                tokens.border_control
+              }))
+              .flex()
+              .items_center()
+              .justify_center()
+              .when(save_enabled, |box_div| box_div.child(icon::check(8., tokens.accent))),
+          )
           .child("同时保存到连接")
         }))
         .children((!can_save).then(|| {
           div()
-            .text_size(ui_rems(10.))
+            .text_size(ui_rems(text::CAPTION))
             .text_color(gpui::rgb(tokens.fg_faint))
             .child("临时连接：规则只对本次会话生效")
         })),
@@ -2222,7 +2257,7 @@ impl Drop for TerminalView {
 
 impl Render for TerminalView {
   fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-    let tokens = zhimaterm_base::theme::tokens(cx);
+    let tokens = zhimaterm_ui::theme::tokens(cx);
     // 焦点裁决都在渲染时机做（事件循环拿不到 window）：重连后把焦点交回
     // 终端（活会话要输入）；会话结束把焦点移出输入网格、落到格内非输入
     // 容器——不能 blur 到无焦点（按键派发不经过应用层，死会话裸键全部
@@ -2268,9 +2303,12 @@ impl Render for TerminalView {
       })
       .track_focus(&self.focus)
       .on_key_down(cx.listener(|this, event, window, cx| this.handle_key_down(event, window, cx)))
-      .on_action(cx.listener(|this, _: &OpenSearch, window, cx| this.open_search(window, cx)))
       .on_action(cx.listener(|this, _: &CopySelection, _, _| this.copy_selection()))
       .on_action(cx.listener(|this, _: &PasteClipboard, _, cx| this.paste_clipboard(cx)))
+      // 编辑菜单走文本输入的通用编辑动作：终端持焦时菜单的「拷贝/粘贴」
+      // 与 ⌘C/⌘V 落到同一实现；表单输入框持焦时由输入组件自己处理
+      .on_action(cx.listener(|this, _: &InputCopy, _, _| this.copy_selection()))
+      .on_action(cx.listener(|this, _: &InputPaste, _, cx| this.paste_clipboard(cx)))
       .child(main_area)
       .children(notice)
       // 死会话的落焦锚点：零尺寸、不参与命中。track_focus 的元素会在
@@ -2295,7 +2333,7 @@ impl TerminalView {
   /// 只处理终端确实不可用的状态；监控不可用在运行段，回执走 toast。
   fn render_session_notice(
     &self,
-    tokens: &zhimaterm_base::theme::UiTokens,
+    tokens: &zhimaterm_ui::theme::UiTokens,
     cx: &mut Context<Self>,
   ) -> Option<gpui::AnyElement> {
     let data = self.state.data();
@@ -2318,7 +2356,7 @@ impl TerminalView {
         }
       });
       return Some(
-        crate::views::session_notice::password(tokens, &input, move |password, cx| {
+        crate::views::session_notice::password(tokens, &input, data.password_account.as_ref(), move |password, cx| {
           view.update(cx, |view, cx| view.answer_password(password, cx));
         })
         .on_key_down(enter)
@@ -2417,7 +2455,7 @@ impl TerminalView {
   /// 监控通道失败只在这里说明；终端仍然可用，不挡输入区。
   pub(crate) fn render_run_panel(
     &self,
-    tokens: &zhimaterm_base::theme::UiTokens,
+    tokens: &zhimaterm_ui::theme::UiTokens,
     cx: &mut Context<Self>,
   ) -> gpui::AnyElement {
     if self.local {
@@ -2482,7 +2520,7 @@ impl TerminalView {
 
   /// 主区容器：终端网格面与全部浮层（转发浮层、搜索条、文件路径确认）的
   /// 宿主。SFTP 与进程面板已迁到左侧栏，不再占用终端宽度。
-  fn render_main_area(&self, tokens: &zhimaterm_base::theme::UiTokens, cx: &mut Context<Self>) -> gpui::Div {
+  fn render_main_area(&self, tokens: &zhimaterm_ui::theme::UiTokens, cx: &mut Context<Self>) -> gpui::Div {
     let view_entity = cx.entity();
     div()
       .flex_1()
@@ -2526,7 +2564,7 @@ impl TerminalView {
   /// 终端网格面：字体与命中测试的宿主。画布三件套（resize 记录、全局鼠标
   /// 监听、输入处理器）与网格立即模式绘制都在这层；中央卡片层后挂，
   /// 画在定格画面之上。
-  fn render_grid_surface(&self, tokens: &zhimaterm_base::theme::UiTokens, cx: &mut Context<Self>) -> gpui::AnyElement {
+  fn render_grid_surface(&self, tokens: &zhimaterm_ui::theme::UiTokens, cx: &mut Context<Self>) -> gpui::AnyElement {
     let metrics = self.metrics;
     let font_size = self.font.size;
     let hovered = self.hovered;
@@ -2558,7 +2596,7 @@ impl TerminalView {
     let bounds_state = self.surface_bounds.clone();
     // 悬停到链接上时指针变成手型，其余情况用 worker 给的形状
     let cursor = if self.hovered_link.is_some() {
-      zhimaterm_base::ui::CLICKABLE
+      zhimaterm_ui::LINK_CURSOR
     } else {
       match self.state.data().pointer {
         PointerShape::Arrow => gpui::CursorStyle::Arrow,
@@ -2569,7 +2607,7 @@ impl TerminalView {
     // on_mouse_event 只能在 paint 阶段注册，因此借 canvas 完成。
     let app = cx.entity();
     let move_app = app.clone();
-    let mouse_listeners = zhimaterm_base::ui::canvas::mouse_listener_canvas(
+    let mouse_listeners = zhimaterm_ui::canvas::mouse_listener_canvas(
       move |event, _, cx| {
         move_app.update(cx, |this, cx| this.handle_mouse_move(event, cx));
       },
@@ -2641,7 +2679,7 @@ impl TerminalView {
         .inset(px(TERMINAL_GRID_PADDING)),
       )
       .child(mouse_listeners)
-      .child(zhimaterm_base::ui::canvas::input_handler_canvas(
+      .child(zhimaterm_ui::canvas::input_handler_canvas(
         &self.focus,
         cx.entity(),
         px(TERMINAL_GRID_PADDING),
@@ -2670,7 +2708,7 @@ impl TerminalView {
 
   /// 中央卡片层：叠在网格画面上的覆盖物，目前只剩内核徽标。调用方必须把它
   /// 挂在绘制画布之后：后挂的子元素画在上层，否则定格画面会把它盖住。
-  fn render_center_cards(&self, tokens: &zhimaterm_base::theme::UiTokens) -> Vec<gpui::AnyElement> {
+  fn render_center_cards(&self, tokens: &zhimaterm_ui::theme::UiTokens) -> Vec<gpui::AnyElement> {
     let mut cards = Vec::new();
     // 内核闪现：首个画面到达时中央亮 1 秒（本格后端身份，ADR-050/051）。
     // 中央覆盖不占布局、不 resize；纯展示不设 hitbox，鼠标事件穿透给网格；
@@ -2690,7 +2728,7 @@ impl TerminalView {
               .rounded(px(4.))
               .bg(gpui::rgb(tokens.bg_row))
               .text_color(gpui::rgb(tokens.fg_faint))
-              .text_size(ui_rems(10.))
+              .text_size(ui_rems(text::CAPTION))
               .child(self.backend.display_name()),
           )
           .into_any_element(),

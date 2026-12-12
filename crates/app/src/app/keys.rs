@@ -5,15 +5,15 @@ use std::rc::Rc;
 use gpui::{Context, KeyDownEvent, Window};
 
 use crate::views::terminal_keys::{DeadSessionKey, dead_session_key};
-use zhimaterm_base::ui::menu;
-use zhimaterm_base::ui::overlay::{KeyHandling, overlay_host};
+use zhimaterm_ui::menu;
+use zhimaterm_ui::overlay::{KeyHandling, overlay_host};
 
 use super::{Tab, ZhimaTermApp};
 
 impl ZhimaTermApp {
   /// 只剩不需要绑定判定的按键：浮层栈顶的键裁决、Tab 焦点环与结束态会话
   /// 的 R/Enter。退出、会话、复制/粘贴等快捷键由 keymap 绑定派发为 action
-  /// （见 `zhimaterm_base::input::app_key_bindings` 与本类型的 `on_action` 处理器），不在这里
+  /// （见 `zhimaterm_ui::keys::app_key_bindings` 与本类型的 `on_action` 处理器），不在这里
   /// 判定。
   pub(super) fn handle_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
     // 栈顶浮层在场时按键全归它（ADR-044）：Tab 走栈顶焦点环，其余按

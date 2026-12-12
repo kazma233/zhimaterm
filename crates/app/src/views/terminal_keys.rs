@@ -10,8 +10,8 @@ use gpui::Keystroke;
 #[cfg(test)]
 use crate::views::session_state::SessionViewState;
 use crate::views::session_state::SessionViewStateData;
-use zhimaterm_base::ui::overlay::bare_key;
 use zhimaterm_terminal::SearchDirection;
+use zhimaterm_ui::overlay::bare_key;
 
 /// 已结束会话上的裸键动作。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -158,6 +158,7 @@ mod tests {
       forwards: Vec::new(),
       jump: None,
       credential_id: None,
+      behavior: Default::default(),
     }))
   }
 

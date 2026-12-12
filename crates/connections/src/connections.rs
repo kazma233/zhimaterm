@@ -7,6 +7,7 @@
 //! 写入走临时文件 + rename：读到的要么是旧内容、要么是新内容，不会出现写坏的半个文件。
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -76,6 +77,80 @@ pub enum SavedForward {
   Socks { bind_addr: String, bind_port: u16 },
 }
 
+/// 每条连接的行为设置（ADR-073）：连接期读取，只影响下次连接。
+///
+/// 旧存档没有 `behavior` 字段时按 [`Default`] 读——与新增条目预填的值一致。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedBehavior {
+  /// keepalive 间隔（秒）：0 = 关（不发心跳、不按 keepalive 判死）
+  #[serde(default = "default_keepalive_secs")]
+  pub keepalive_secs: u32,
+  /// 断线自动重连次数：0 = 关（手动 R 仍可用）
+  #[serde(default = "default_reconnect_attempts")]
+  pub reconnect_attempts: u32,
+  /// 整次连接预算（秒）：TCP + 握手 + 认证 + 开通道 + PTY + shell；
+  /// 等待用户确认/输入密码的时间不计
+  #[serde(default = "default_connect_timeout_secs")]
+  pub connect_timeout_secs: u32,
+  /// 远端 PTY 的 TERM；None / 空白 = `xterm-256color`
+  #[serde(default)]
+  pub term: Option<String>,
+  /// SSH 压缩
+  #[serde(default)]
+  pub compression: bool,
+}
+
+impl Default for SavedBehavior {
+  fn default() -> Self {
+    Self {
+      keepalive_secs: DEFAULT_KEEPALIVE_SECS,
+      reconnect_attempts: DEFAULT_RECONNECT_ATTEMPTS,
+      connect_timeout_secs: DEFAULT_CONNECT_TIMEOUT_SECS,
+      term: None,
+      compression: false,
+    }
+  }
+}
+
+impl SavedBehavior {
+  /// 保存的字段 → 会话目标上的行为设置（ADR-073）：表单保存与列表直连
+  /// 两条路径共用这一份折算，避免两边漂移。手改文件里的越界值在这里夹住。
+  pub fn to_ssh(&self) -> zhimaterm_session::SshBehavior {
+    zhimaterm_session::SshBehavior {
+      keepalive: (self.keepalive_secs > 0).then(|| Duration::from_secs(u64::from(self.keepalive_secs.clamp(5, 3600)))),
+      reconnect_attempts: self.reconnect_attempts.min(20),
+      connect_timeout: Duration::from_secs(u64::from(self.connect_timeout_secs.clamp(1, 600))),
+      term: term_or_default(self.term.as_deref()),
+      compression: self.compression,
+    }
+  }
+}
+
+pub const DEFAULT_KEEPALIVE_SECS: u32 = 30;
+pub const DEFAULT_RECONNECT_ATTEMPTS: u32 = 5;
+pub const DEFAULT_CONNECT_TIMEOUT_SECS: u32 = 45;
+
+fn default_keepalive_secs() -> u32 {
+  DEFAULT_KEEPALIVE_SECS
+}
+
+fn default_reconnect_attempts() -> u32 {
+  DEFAULT_RECONNECT_ATTEMPTS
+}
+
+fn default_connect_timeout_secs() -> u32 {
+  DEFAULT_CONNECT_TIMEOUT_SECS
+}
+
+/// TERM 的归一化：空 / 纯空白回退默认，其余原样（用户可自定义终端类型）。
+pub fn term_or_default(term: Option<&str>) -> String {
+  term
+    .map(str::trim)
+    .filter(|term| !term.is_empty())
+    .unwrap_or(zhimaterm_session::DEFAULT_TERM)
+    .to_owned()
+}
+
 /// 保存的跳板机（ADR-020）：与 `SshJump` 对应，凭据只存引用（agent 开关与
 /// 私钥路径）；跳板密码不写钥匙串（记住密码只覆盖目标），口令类不落盘。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -95,6 +170,9 @@ pub struct SavedConnection {
   /// `用户@主机:端口`。不参与条目身份
   #[serde(default)]
   pub name: Option<String>,
+  /// 可选备注（ADR-073）：列表行第三行展示；trim 后为空即 None
+  #[serde(default)]
+  pub note: Option<String>,
   pub host: String,
   pub port: u16,
   pub user: String,
@@ -111,6 +189,9 @@ pub struct SavedConnection {
   /// 跳板机（ADR-020）：默认不走跳板
   #[serde(default)]
   pub jump: Option<SavedJump>,
+  /// 每条连接的行为设置（ADR-073）：旧档缺字段按默认值读
+  #[serde(default)]
+  pub behavior: SavedBehavior,
 }
 
 /// 新条目的 id：随机（uuid v4），不携带任何身份信息。
@@ -130,6 +211,8 @@ impl<'de> Deserialize<'de> for SavedConnection {
       id: Option<String>,
       #[serde(default)]
       name: Option<String>,
+      #[serde(default)]
+      note: Option<String>,
       host: String,
       port: u16,
       user: String,
@@ -145,6 +228,8 @@ impl<'de> Deserialize<'de> for SavedConnection {
       remember_password: bool,
       #[serde(default)]
       jump: Option<SavedJump>,
+      #[serde(default)]
+      behavior: SavedBehavior,
     }
 
     // 旧格式的互斥认证方式；kind 的取值与旧版写盘的 snake_case 一致
@@ -182,6 +267,7 @@ impl<'de> Deserialize<'de> for SavedConnection {
     Ok(Self {
       id: raw.id.unwrap_or_else(new_id),
       name: raw.name,
+      note: raw.note,
       host: raw.host,
       port: raw.port,
       user: raw.user,
@@ -190,6 +276,7 @@ impl<'de> Deserialize<'de> for SavedConnection {
       forwards: raw.forwards,
       remember_password: raw.remember_password && !legacy,
       jump: raw.jump,
+      behavior: raw.behavior,
     })
   }
 }
@@ -420,6 +507,7 @@ mod tests {
     SavedConnection {
       id: super::new_id(),
       name: None,
+      note: None,
       host: host.to_owned(),
       port: 22,
       user: user.to_owned(),
@@ -428,6 +516,7 @@ mod tests {
       forwards: Vec::new(),
       remember_password: false,
       jump: None,
+      behavior: super::SavedBehavior::default(),
     }
   }
 
@@ -783,5 +872,44 @@ mod tests {
 
     sources.remove(0).expect("删除应成功");
     assert!(sources.items().is_empty());
+  }
+
+  /// 行为设置（ADR-073）：旧档缺 behavior 按默认值读；备注随条目往返；
+  /// 越界值折算到会话目标时夹住。
+  #[test]
+  fn behavior_defaults_for_old_files_and_clamps_on_projection() {
+    let legacy = r#"{
+            "host": "a.example.com", "port": 22, "user": "root",
+            "credentials": { "use_agent": true, "key_path": null }
+        }"#;
+    let legacy: SavedConnection = serde_json::from_str(legacy).expect("旧存档应能加载");
+    assert_eq!(legacy.behavior, super::SavedBehavior::default());
+    assert_eq!(legacy.note, None);
+    assert_eq!(legacy.behavior.to_ssh().term, zhimaterm_session::DEFAULT_TERM);
+    assert_eq!(
+      legacy.behavior.to_ssh().keepalive,
+      Some(std::time::Duration::from_secs(30))
+    );
+
+    let behavior = super::SavedBehavior {
+      keepalive_secs: 0,
+      reconnect_attempts: 99,
+      connect_timeout_secs: 0,
+      term: Some("  ".into()),
+      compression: true,
+    };
+    let ssh = behavior.to_ssh();
+    assert_eq!(ssh.keepalive, None, "0 = 关");
+    assert_eq!(ssh.reconnect_attempts, 20, "手改文件夹到上限");
+    assert_eq!(ssh.connect_timeout, std::time::Duration::from_secs(1), "夹到下限");
+    assert_eq!(ssh.term, zhimaterm_session::DEFAULT_TERM, "空白 TERM 回退默认");
+    assert!(ssh.compression);
+
+    let mut named = connection("a.example.com", "root", agent_credentials());
+    named.note = Some("生产".into());
+    let json = serde_json::to_string(&named).expect("序列化应成功");
+    let reloaded: SavedConnection = serde_json::from_str(&json).expect("反序列化应成功");
+    assert_eq!(reloaded.note.as_deref(), Some("生产"));
+    assert_eq!(reloaded.behavior, named.behavior);
   }
 }

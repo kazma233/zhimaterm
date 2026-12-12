@@ -72,6 +72,39 @@ fn gesture(action: MouseAction, column: usize, row: usize) -> MouseGesture {
   }
 }
 
+/// 在快照视口里定位文本 needle 首次出现的（行, 起始列）。
+fn locate_in_snapshot(snapshot: &TerminalSnapshot, needle: &str) -> Option<(usize, usize)> {
+  for (row, runs) in snapshot.rows.iter().enumerate() {
+    let line: String = runs.iter().map(|run| run.text.as_str()).collect();
+    if let Some(column) = line.find(needle) {
+      return Some((row, column));
+    }
+  }
+  None
+}
+
+/// 收帧直到 quiet 窗口内不再有新帧：ConPTY 在提示符输出时会整帧重绘
+/// （2026-12 实测：ESC[2J 清屏会被随后一帧回滚成回显内容），对着定位帧
+/// 立刻点击会点在重绘前的坐标上。等画面静默后拿最新帧再定位。
+fn wait_for_settled_frame(events: &SessionEvents, timeout: Duration) -> Option<TerminalSnapshot> {
+  let deadline = Instant::now() + timeout;
+  let mut latest = None;
+  loop {
+    match wait_session_event(events, Duration::from_millis(300), |event| match event {
+      SessionEvent::Frame(snapshot) => Some(snapshot),
+      _ => None,
+    }) {
+      Some(snapshot) => {
+        latest = Some(snapshot);
+        if Instant::now() >= deadline {
+          return latest;
+        }
+      }
+      None => return latest,
+    }
+  }
+}
+
 /// 等一次搜索反馈（ADR-015）；超时返回 None。画面帧会被跳过。
 fn wait_for_search_result(events: &SessionEvents, timeout: Duration) -> Option<SearchOutcome> {
   wait_session_event(events, timeout, |event| match event {
@@ -182,10 +215,15 @@ fn local_scrollback_is_restored_by_the_next_session() {
   };
 
   let (session, events) = spawn_with(path.clone());
-  type_line(
-    &session,
-    "printf '\\033[1;31mscrollback-probe-4321\\033[0m \\033[38;2;18;52;86mtruecolor-probe\\033[0m\\n'",
-  );
+  // Windows 分支同 restored_scrollback_opens_at_the_delivered_size：用
+  // PowerShell 的 $e 原生拼 ESC。PATH 上的 printf 是外部环境依赖（scoop 装
+  // 的 git 不带 usr\bin），AGENTS.md 约定内联测试不依赖外部环境。
+  #[cfg(windows)]
+  let probe =
+    r##"$e=[char]27; Write-Output "$e[1;31mscrollback-probe-4321$e[0m $e[38;2;18;52;86mtruecolor-probe$e[0m""##;
+  #[cfg(not(windows))]
+  let probe = "printf '\\033[1;31mscrollback-probe-4321\\033[0m \\033[38;2;18;52;86mtruecolor-probe\\033[0m\\n'";
+  type_line(&session, probe);
   // 必须等到命令真正执行后的彩色输出，而不是刚敲下的命令行回显：
   // 后者也含探针文本，提前 close 会把输出行漏在回滚文件之外。
   wait_for_frame(&events, Duration::from_secs(10), |snapshot| output_visible(snapshot))
@@ -527,6 +565,10 @@ fn local_sessions_reject_runtime_forward_rules_without_dying() {
   }
 
   // 一条规则的失败不能波及会话本身
+  // Windows 本地 Shell 是 PowerShell，没有 PATH printf；探针换成内建输出。
+  #[cfg(windows)]
+  type_line(&session, "Write-Output 'still-alive'");
+  #[cfg(not(windows))]
   type_line(&session, "printf 'still-alive\\n'");
   assert!(
     wait_for_frame(&events, Duration::from_secs(5), |snapshot| {
@@ -544,6 +586,10 @@ fn local_sessions_reject_runtime_forward_rules_without_dying() {
 #[test]
 fn local_session_accepts_input_and_reports_shell_output() {
   let (session, events) = spawn(80, 24);
+  // 同上：PowerShell 内建输出，不依赖 PATH printf。
+  #[cfg(windows)]
+  type_line(&session, "Write-Output 'zhimaterm-local-session-ready'");
+  #[cfg(not(windows))]
   type_line(&session, "printf 'zhimaterm-local-session-ready\\n'");
 
   let output = wait_for_frame(&events, Duration::from_secs(5), |snapshot| {
@@ -642,6 +688,11 @@ fn search_reaches_scrollback_and_reports_highlight_in_frames() {
   .expect("应看到 Shell 输出");
   assert!(latest.history_size > 0, "输出应进入滚动历史");
 
+  // PS 提示符与 ConPTY 重绘在 flood 之后仍有尾流；带着运动中的视口搜索，
+  // 高亮坐标会被 follow_output 的回底帧冲掉（实测高亮行与内容错位）。
+  // 等画面静默再搜，高亮帧才稳定。
+  wait_for_settled_frame(&events, Duration::from_secs(3));
+
   session
     .search("line-3", false, SearchDirection::Forward)
     .expect("搜索命令应被接受");
@@ -694,6 +745,11 @@ fn search_reaches_scrollback_and_reports_highlight_in_frames() {
 #[test]
 fn selection_copy_round_trips_through_the_worker() {
   let (session, events) = spawn(40, 4);
+  // 40 列视口里 printf 命令的回显会把探针词折断（contains 匹配不上回显），
+  // 必须等真实输出；Windows 无 PATH printf，用内建输出。
+  #[cfg(windows)]
+  type_line(&session, "Write-Output 'zhimaterm-copy-me'");
+  #[cfg(not(windows))]
   type_line(&session, "printf 'zhimaterm-copy-me\\n'");
   assert!(
     wait_for_frame(&events, Duration::from_secs(5), |snapshot| {
@@ -761,6 +817,7 @@ fn failed_connection_reports_the_reason_instead_of_hanging() {
       forwards: Vec::new(),
       jump: None,
       credential_id: None,
+      behavior: Default::default(),
     }),
     backend: zhimaterm_terminal::backend::BackendKind::Alacritty,
     history: 10_000,
@@ -829,6 +886,9 @@ fn sessions_keep_independent_state() {
   let (first, first_events) = spawn(40, 6);
   let (second, second_events) = spawn(40, 6);
 
+  #[cfg(windows)]
+  type_line(&first, "Write-Output 'ONLY-FIRST'");
+  #[cfg(not(windows))]
   type_line(&first, r#"printf 'ONLY-%s\n' FIRST"#);
   assert!(
     wait_for_frame(&first_events, Duration::from_secs(5), |snapshot| {
@@ -838,6 +898,9 @@ fn sessions_keep_independent_state() {
     "第一个会话应有输出"
   );
 
+  #[cfg(windows)]
+  type_line(&second, "Write-Output 'ONLY-SECOND'");
+  #[cfg(not(windows))]
   type_line(&second, r#"printf 'ONLY-%s\n' SECOND"#);
   let second_frame = wait_for_frame(&second_events, Duration::from_secs(5), |snapshot| {
     snapshot.rendered_text().contains("ONLY-SECOND")
@@ -851,6 +914,9 @@ fn sessions_keep_independent_state() {
 
   // 关闭其中一个，另一个继续可用
   first.close();
+  #[cfg(windows)]
+  type_line(&second, "Write-Output 'STILL-ALIVE'");
+  #[cfg(not(windows))]
   type_line(&second, r#"printf 'STILL-%s\n' ALIVE"#);
   assert!(
     wait_for_frame(&second_events, Duration::from_secs(5), |snapshot| {
@@ -867,8 +933,12 @@ fn sessions_keep_independent_state() {
 #[test]
 fn double_click_selects_the_word_under_the_pointer() {
   let (session, events) = spawn(40, 4);
-  // 清屏后把内容放在第 0 行固定位置，避免断言依赖命令行回显的位置。
-  // 文本用 %s 拼出来：命令行回显里不含完整文本，断言不会匹配到回显本身。
+  // ConPTY 会把 ESC[2J 的清屏效果在随后一帧回滚（整帧重绘为回显内容），
+  // 清屏定位不可依赖：探针输出纯文本，等画面静默后在最新帧里定位词的
+  // 真实坐标再双击。回显里完整词被 40 列折行截断，定位命中的必是输出行。
+  #[cfg(windows)]
+  type_line(&session, "Write-Output 'alpha beta gamma'");
+  #[cfg(not(windows))]
   type_line(&session, r#"printf '\033[2J\033[Halpha beta %s\n' gamma"#);
   assert!(
     wait_for_frame(&events, Duration::from_secs(5), |snapshot| {
@@ -877,15 +947,17 @@ fn double_click_selects_the_word_under_the_pointer() {
     .is_some(),
     "应有可点击的文本"
   );
+  let frame = wait_for_settled_frame(&events, Duration::from_secs(3)).expect("应等到静默帧");
+  let (row, column) = locate_in_snapshot(&frame, "alpha beta gamma").expect("静默帧里应有探针文本");
 
-  // "beta" 在第 0 行第 6 列起
+  // "beta" 从探针文本起始列 +6 起（alpha 5 字符 + 1 空格）
   session.mouse(gesture(
     MouseAction::Press {
       button: MouseButton::Left,
       click_count: 2,
     },
-    6,
-    0,
+    column + 6,
+    row,
   ));
   session.copy_selection();
 
@@ -1012,17 +1084,21 @@ fn pixel_size_queries_use_the_reported_cell_size() {
 
 /// 程序开关鼠标上报时，指针形状要跟着切换。
 #[test]
+#[cfg_attr(
+  windows,
+  ignore = "ConPTY 的 conhost 会把鼠标 DECSET 从输出流吃掉，宿主模型收不到（ADR-025 实测，2026-12 复核）；指针切换行为由 terminal::tests 与 contract.rs 的模型单测覆盖"
+)]
 fn pointer_shape_follows_mouse_reporting() {
   let (session, events) = spawn(80, 24);
 
   // 直接等指针事件：等待辅助函数会丢弃不匹配的事件，所以这里不先等画面帧。
   // Windows 默认 Shell 是 PowerShell：它向外传参时会丢参数里的反斜杠，且
-  // .NET 写出的 DECSET 不被 ConPTY 透传，因此借 --% 让参数原样过给 cmd，
-  // 再由 PATH 里的 printf 产生序列。
+  // .NET 写出的 DECSET 不被 ConPTY 透传，因此用 $e 在字符串内拼 ESC 原生
+  // 输出序列（同 restored_scrollback 的探针，不依赖 PATH 里的 printf）。
   #[cfg(windows)]
   let (enable, disable) = (
-    r#"cmd --% /c printf '\033[?1000h'"#,
-    r#"cmd --% /c printf '\033[?1000l'"#,
+    r##"$e=[char]27; Write-Output "$e[?1000h""##,
+    r##"$e=[char]27; Write-Output "$e[?1000l""##,
   );
   #[cfg(not(windows))]
   let (enable, disable) = (r#"printf '\033[?1000h'"#, r#"printf '\033[?1000l'"#);
@@ -1459,6 +1535,7 @@ mod ssh {
         auth: SshAuth::private_key(setup.key.clone(), None),
       })),
       credential_id: None,
+      behavior: Default::default(),
     });
     let (session, events) = crate::spawn(crate::SessionConfig {
       size: StartupSize::Fixed(80, 24),
@@ -1529,6 +1606,7 @@ mod ssh {
           auth: SshAuth::private_key(setup.key.clone(), None),
         })),
         credential_id: None,
+        behavior: Default::default(),
       }),
       backend: zhimaterm_terminal::backend::BackendKind::Alacritty,
       history: 10_000,
@@ -2025,6 +2103,7 @@ mod ssh {
         forwards: Vec::new(),
         jump: None,
         credential_id: None,
+        behavior: Default::default(),
       }),
       backend: zhimaterm_terminal::backend::BackendKind::Alacritty,
       history: 10_000,
@@ -2114,6 +2193,7 @@ mod ssh {
         forwards,
         jump: None,
         credential_id: None,
+        behavior: Default::default(),
       }),
       backend: zhimaterm_terminal::backend::BackendKind::Alacritty,
       history: 10_000,

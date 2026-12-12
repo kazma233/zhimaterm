@@ -387,3 +387,63 @@ ADR-017/045 退役（ADR-066）：`recording` 的 `output_log` 与 `recorder` �
 `SessionConfig::pane` 与 `session → recording` 依赖边随之消失。该 crate 仍是
 独立叶域，只保留 `history`（操作记录模型与模态，ADR-044），由 app 消费；
 `recorder::PaneId` 不再存在，「格标识」只剩 `workspace::PaneId`。
+
+## 修订（2026-12-10，十四）：gpui 收敛到 ui/app 两 crate，领域 crate 零 UI 框架依赖
+
+修订八曾记录「crate 分层是依赖方向边界，不是『内核零 UI』的证明」。本修订
+把这条边界收紧为：**gpui 只允许出现在 `zhimaterm-ui` 与 `zhimaterm-app`
+两个 crate**；`base`/`local`/`recording` 由此摘除 gpui 依赖（`session`/
+`terminal` 在修订十一/十二已达零 gpui）。迁移自 nsh 分支 ADR-072 的 crate
+分层设计（同日对照批次）：
+
+```
+crates/base         zhimaterm-base         基础层：config_paths / diagnostics / input / theme / wake
+                                           （纯数据与语义，零 UI 框架依赖）
+crates/ui           zhimaterm-ui           界面层基础：theme（进程级主题状态）/ font /
+                                           通用组件（原 base::ui）/ keys（gpui 事件桥与快捷键表）
+crates/local        zhimaterm-local        本地终端域（pty/shells/cwd/wsl/peb/probe + pty 探针；
+                                           probe_panel 视图上移 app::views）
+crates/recording    zhimaterm-recording    会话留痕域（history 纯数据模型；
+                                           HistoryModal 视图上移 app::views）
+crates/connections  zhimaterm-connections  SSH 连接管理域（不变）
+crates/app          zhimaterm-app          外壳与视图（新增 views/probe_panel、views/history）
+```
+
+依赖边：`app → connections → session → terminal → base`、`app/connections →
+ui → base`、`session → local`。
+
+配套改动：
+
+- `base::ui` 整树上移为 `zhimaterm-ui`（crate 根 = 原 `ui/mod.rs` 的尺度
+  token 与展示口径）；`base::font`、`theme` 的 gpui Global 状态
+  （`init`/`current`/`tokens`/`set_theme`）、`input` 的 gpui 事件桥与
+  `actions!`/keymap 快捷键表同迁（后者落 `zhimaterm-ui::keys`；纯终端输入
+  语义类型仍留在 `base::input`，session/terminal 只依赖那份纯数据）。
+  `GestureModifiers::from_gpui` 因 orphan rule 改为 `keys::gesture_modifiers`
+  自由函数。
+- `local::probe_panel`、`recording::HistoryModal`（视图与渲染函数）搬进
+  `app::views`；`recording` 只剩模型，连带不再依赖任何内部 crate。
+- 设计尺度新增 `ui::text` 语义字号档（caption 10 / meta 11 / body 12 /
+  title 14），存量 `ui_rems` 精确匹配值机械迁移到档位；非档位数值（宽度、
+  几何、终端 px）是记录在案的例外。
+- `base` 的 log 依赖显式启用 `std` feature：`set_boxed_logger` 此前靠 gpui
+  的传递依赖启用，摘除后由 base 自己声明（diagnostics 与 ghostty 测试捕获
+  都用它）。
+
+已知的记录例外：**`connections` 保留 gpui 依赖**。连接/转发/设置表单状态机
+是 gpui 反应式实体（`FocusHandle` 是键盘焦点的框架原语，字段观察靠实体通
+知），渲染（`connect::view`、`forward_form`）与实体同 crate 是 ADR-007
+决策一「模态渲染下沉表单领域 + ModalActions 回调」的既定模式；把表单改写
+为非实体状态机才能摘除该依赖，属行为风险重写，不随本修订做。修订十四的
+验收口径对 `connections` 降为「不新增 gpui 使用面」。
+
+后果：
+
+- `base`/`local`/`recording` 的构建不再传递链接 gpui；pty 探针、ssh_sftp
+  探针与领域 crate 的测试环境彻底与 UI 框架解耦。
+- 新代码归属判定：画组件进 `ui`，画业务视图进 `app::views`，碰按键桥/
+  快捷键进 `ui::keys`；领域 crate 出现 `use gpui` 即违规（`connections`
+  按上述口径豁免）。
+- 界面语义与行为不变：本次为纯搬移 + 导入路径改写 + 档位字面量迁移，
+  `cargo fmt`/clippy/`cargo test --workspace` 全绿（Windows 实机；5 例
+  session e2e 失败为既存环境问题，与本修订无关）。

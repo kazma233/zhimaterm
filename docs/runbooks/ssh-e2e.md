@@ -103,11 +103,11 @@ export SSH_AUTH_SOCK SSH_AGENT_PID
 （agent / 私钥 / 密码）是叠加关系，不互斥（ADR-010）。
 
 - 侧栏底部「SSH」→「新建连接」：主机 `127.0.0.1` / 端口 `2222` / 当前用户名，
-  认证信息加私钥文件 `/tmp/zhimaterm-sshd/client_ed25519`，「保存并连接」：
-  应弹主机密钥确认，确认后进入远端 shell，侧栏该会话行的第二行显示来源标签
+  认证信息加私钥文件 `/tmp/zhimaterm-sshd/client_ed25519`，点「保存」回列表，
+  再点该行「连接」：应弹主机密钥确认，确认后进入远端 shell，侧栏该会话行的第二行显示来源标签
   `user@127.0.0.1:2222`。
 - 同一表单填 `127.0.0.1` / `2223` / `tester` + 密码（`cat /tmp/zhimaterm-sshd/password`），
-  「保存并连接」
+  保存后回列表点「连接」
   应直接连上（agent 开关默认开，找不到 agent 时只是失败信息里说明，不影响密码路）。
 - 复现「指纹变化」：改掉受管记录（macOS 上是
   `~/Library/Application Support/Zhimaterm/known_hosts`）里那条密钥再连一次，

@@ -5,8 +5,8 @@
 use gpui::prelude::*;
 use gpui::{App, Context, Entity, Font, div, px};
 
-use zhimaterm_base::ui::{panel, ui_rems};
 use zhimaterm_session::ForwardRule;
+use zhimaterm_ui::{icon, panel, ui_rems};
 
 use crate::forward_draft::{ForwardKind, ForwardRuleDraft};
 
@@ -127,7 +127,7 @@ impl ConnectForm {
 /// 会和旁边的 chip 错位，句法式排布才排得整齐。规则行没有标签可贴，校验错误画在
 /// 盒子里的最后一行。
 pub(super) fn forward_rule_row(
-  tokens: &zhimaterm_base::theme::UiTokens,
+  tokens: &zhimaterm_ui::theme::UiTokens,
   index: usize,
   draft: &ForwardRuleDraft,
   form: &Entity<ConnectForm>,
@@ -181,7 +181,7 @@ pub(super) fn forward_rule_row(
   listen_line = listen_line
     .child(div().w(px(76.)).child(draft.listen_port.clone()))
     .child(
-      panel::clickable(("remove-forward", index), {
+      panel::clickable_named(tokens, ("remove-forward", index), "删除转发规则", {
         let form = form.clone();
         move |_, _, cx| {
           form.update(cx, |form, cx| form.edit_forward(ForwardEdit::Remove(index), cx));
@@ -189,9 +189,7 @@ pub(super) fn forward_rule_row(
       })
       .ml_auto()
       .px(px(4.))
-      .text_size(ui_rems(11.))
-      .text_color(gpui::rgb(tokens.fg_muted))
-      .child("✕"),
+      .child(icon::close(10., tokens.fg_muted)),
     );
 
   // 一条规则一个盒子：留白分组，多条规则不会糊成一片。

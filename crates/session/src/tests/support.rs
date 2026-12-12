@@ -98,6 +98,7 @@ pub fn ssh_session_with(setup: &SshSetup, auth: SshAuth, columns: usize, lines: 
       forwards: Vec::new(),
       jump: None,
       credential_id: None,
+      behavior: Default::default(),
     }),
     backend: zhimaterm_terminal::backend::BackendKind::Alacritty,
     history: 10_000,

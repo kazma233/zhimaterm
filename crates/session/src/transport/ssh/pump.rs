@@ -21,8 +21,7 @@ use super::super::monitor::MonitorChannelState;
 use super::super::poll::{Events, PollFd, RawSock, poll_sockets, shutdown_socket};
 use super::super::sftp_task::{RemoteFs, SshRemoteFs, StepOutcome, TransferTask};
 use super::{
-  KEEPALIVE_INTERVAL, KEEPALIVE_MAX_SILENCE, LangStatus, MONITOR_EVENT_CAPACITY, PIPE_CAPACITY, PUMP_STEP,
-  STALL_TIMEOUT, block_events, is_eagain, retry_brief,
+  LangStatus, MONITOR_EVENT_CAPACITY, PIPE_CAPACITY, PUMP_STEP, STALL_TIMEOUT, block_events, is_eagain, retry_brief,
 };
 use crate::sftp::{
   RemoteEntry, RemoteFileType, SftpCommand, SftpEvent, SftpHandle, TaskId, TaskOutcome, TaskProgress, remote_join,
@@ -205,6 +204,7 @@ pub(super) fn spawn_pump(
   agent_forward: Result<(), String>,
   jump: Option<super::jump::JumpGuard>,
   lang_status: Option<LangStatus>,
+  keepalive: Option<Duration>,
 ) -> Result<Transport> {
   let (wakeup, wakeup_read) = wakeup_pair().context("创建 SSH pump 唤醒管道失败")?;
   let (incoming_tx, incoming_rx) = smol::channel::bounded(PIPE_CAPACITY);
@@ -258,15 +258,16 @@ pub(super) fn spawn_pump(
         socket,
         &forward_wakeup,
       );
-      let exit = pump_loop(
-        &session,
+      let exit = pump_loop(PumpLoop {
+        session: &session,
         socket,
         channel,
         monitor,
-        &mut forward,
-        agent_forward.is_ok(),
-        &mut wiring,
-      );
+        forward: &mut forward,
+        agent_forward: agent_forward.is_ok(),
+        wiring: &mut wiring,
+        keepalive,
+      });
       if let Ok(mut state) = pump_state.lock() {
         state.exit = Some(exit);
       }
@@ -308,17 +309,32 @@ pub(super) fn spawn_pump(
   Ok(transport)
 }
 
-/// 一条线程里照看 shell 双向数据、SFTP 命令、尺寸变化、远端监控与结束检测；
-/// 返回给用户看的会话结束描述。
-fn pump_loop(
-  session: &SshSession,
+/// pump 线程一轮生命期里不变的一组输入（连接句柄、通道与事件接线）。
+/// 收成一个结构，避免逐项穿透 `pump_loop` 的参数表。
+struct PumpLoop<'a> {
+  session: &'a SshSession,
   socket: RawSock,
   channel: ssh2::Channel,
   monitor: Result<ssh2::Channel, String>,
-  forward: &mut ForwardSet,
+  forward: &'a mut ForwardSet,
   agent_forward: bool,
-  wiring: &mut PumpWiring,
-) -> SessionExit {
+  wiring: &'a mut PumpWiring,
+  keepalive: Option<Duration>,
+}
+
+/// 一条线程里照看 shell 双向数据、SFTP 命令、尺寸变化、远端监控与结束检测；
+/// 返回给用户看的会话结束描述。
+fn pump_loop(task: PumpLoop<'_>) -> SessionExit {
+  let PumpLoop {
+    session,
+    socket,
+    channel,
+    monitor,
+    forward,
+    agent_forward,
+    wiring,
+    keepalive,
+  } = task;
   let PumpWiring {
     incoming,
     outgoing,
@@ -350,10 +366,14 @@ fn pump_loop(
   // 进行中的传输任务与任务 id 分配器
   let mut tasks: Vec<TransferTask> = Vec::new();
   let mut next_task_id: TaskId = 1;
-  // keepalive（ADR-013）：want_reply 开着，服务端的响应表现为 socket 可读
-  session.set_keepalive(true, KEEPALIVE_INTERVAL.as_secs() as u32);
+  // keepalive（ADR-013/073）：want_reply 开着，服务端的响应表现为 socket 可读。
+  // 关闭时不发心跳、不按静默判死，等待预算回到只等 socket / 唤醒。
+  let silence = keepalive.map(|interval| interval * 3);
+  if let Some(interval) = keepalive {
+    session.set_keepalive(true, interval.as_secs() as u32);
+  }
   let mut last_inbound = Instant::now();
-  let mut next_keepalive = Instant::now() + KEEPALIVE_INTERVAL;
+  let mut next_keepalive = keepalive.map(|interval| Instant::now() + interval);
 
   loop {
     // 1) 控制命令：尺寸变化立刻生效，关闭命令立刻退出
@@ -621,11 +641,13 @@ fn pump_loop(
       }
     }
 
-    // 8) keepalive（ADR-013）：到点发一拍；连续 3 个间隔没有任何入向数据
+    // 8) keepalive（ADR-013/073）：到点发一拍；连续 3 个间隔没有任何入向数据
     //    （keepalive 响应、shell 输出都算）判定连接死亡，走与断线同一出路。
-    //    EAGAIN（socket 暂时写不动）顺延 1 秒重试，不占预算。
-    if Instant::now() >= next_keepalive {
-      if last_inbound.elapsed() >= KEEPALIVE_MAX_SILENCE {
+    //    EAGAIN（socket 暂时写不动）顺延 1 秒重试，不占预算。关闭时不发心跳。
+    if let Some(next) = next_keepalive
+      && Instant::now() >= next
+    {
+      if silence.is_some_and(|silence| last_inbound.elapsed() >= silence) {
         return finish_session(
           session,
           socket,
@@ -634,9 +656,11 @@ fn pump_loop(
         );
       }
       match session.keepalive_send() {
-        Ok(_) => next_keepalive = Instant::now() + KEEPALIVE_INTERVAL,
+        Ok(_) => {
+          next_keepalive = keepalive.map(|interval| Instant::now() + interval);
+        }
         Err(error) if is_eagain(&error) => {
-          next_keepalive = Instant::now() + Duration::from_secs(1);
+          next_keepalive = Some(Instant::now() + Duration::from_secs(1));
         }
         Err(_) => {
           return finish_session(session, socket, "SSH 连接已断开", ExitReason::ConnectionLost);
@@ -657,7 +681,7 @@ fn pump_loop(
     if any_blocked {
       events |= block_events(session);
     }
-    let keepalive_due = next_keepalive.checked_duration_since(Instant::now());
+    let keepalive_due = next_keepalive.and_then(|next| next.checked_duration_since(Instant::now()));
     let sftp_backlog = !sftp_commands.is_empty();
     let timeout = wait_budget(any_blocked, &tasks, sftp_backlog, wakeup_alive, keepalive_due);
     let wakeup = wakeup_alive.then_some(&mut *wakeup_read);
@@ -811,6 +835,7 @@ fn dir_entry(dir: &Path, name: &Path, stat: &ssh2::FileStat) -> Option<RemoteEnt
     path,
     file_type: remote_file_type(stat.file_type()),
     size: stat.size,
+    perm: stat.perm,
   })
 }
 
@@ -826,6 +851,7 @@ fn stat_entry(path: &Path, stat: &ssh2::FileStat) -> RemoteEntry {
     path: path.to_owned(),
     file_type: remote_file_type(stat.file_type()),
     size: stat.size,
+    perm: stat.perm,
   }
 }
 
@@ -885,9 +911,13 @@ impl Write for ChannelWriter {
 #[cfg(test)]
 mod tests {
   use std::path::Path;
+  use std::time::Duration;
 
-  use super::{KEEPALIVE_INTERVAL, PUMP_STEP, dir_entry, wait_budget};
+  use super::{PUMP_STEP, dir_entry, wait_budget};
   use ssh2::FileStat;
+
+  /// 测试用的心跳间隔（默认值 30s，ADR-013）。
+  const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(30);
 
   /// keepalive 预算（ADR-013）：空闲等待收窄到下次心跳；唤醒退化时仍按轮拍兜底；
   /// 未启用时维持"空闲无限等待"。任务分支无法廉价构造真实 TransferTask，
@@ -926,6 +956,8 @@ mod tests {
     let entry = dir_entry(dir, Path::new("payload.txt"), &file).expect("普通条目应保留");
     assert_eq!(entry.name, "payload.txt");
     assert_eq!(entry.path.to_string_lossy(), "/root/payload.txt");
+    // stat 的权限位随条目带到 UI，目录行尾才能显示权限
+    assert_eq!(entry.perm, Some(0o100644));
     // `\` 是服务端合法的文件名字符：名字不动，也不把它当分隔符解释
     let entry = dir_entry(dir, Path::new("a\\b.txt"), &file).expect("带反斜杠的名字应保留");
     assert_eq!(entry.name, "a\\b.txt");
@@ -938,7 +970,7 @@ mod tests {
       size,
       uid: None,
       gid: None,
-      perm: None,
+      perm: Some(0o100644),
       atime: None,
       mtime: None,
     }

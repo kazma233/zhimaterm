@@ -21,7 +21,7 @@ pub use ime::ImeComposition;
 
 pub use input::TextInput;
 
-pub use core::bindings;
+pub use core::{Copy, Cut, Paste, Redo, SelectAll, Undo, bindings};
 
 use gpui::prelude::*;
 use gpui::{div, px};
@@ -65,7 +65,7 @@ pub fn field_with_hint(
   // 可见标签与错误行，渲染期不改实体。
   let mut head = div().flex().items_center().gap(px(6.)).child(
     div()
-      .text_size(ui_rems(10.))
+      .text_size(ui_rems(crate::text::CAPTION))
       .text_color(gpui::rgb(tokens.fg_muted))
       .child(label.to_owned()),
   );
@@ -75,7 +75,7 @@ pub fn field_with_hint(
       div()
         .flex_1()
         .min_w(px(0.))
-        .text_size(ui_rems(10.))
+        .text_size(ui_rems(crate::text::CAPTION))
         .text_color(gpui::rgb(tokens.danger_text))
         .child(error.to_owned()),
     );

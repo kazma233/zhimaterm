@@ -7,12 +7,15 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::prelude::*;
-use gpui::{App, ElementId, Keystroke, MouseButton, MouseDownEvent, Pixels, Point, Size, Window, div, point, px, size};
+use gpui::{
+  App, ElementId, Keystroke, MouseButton, MouseDownEvent, Pixels, Point, Role, Size, Window, div, point, px, size,
+};
 
+use crate::overlay::bare_key;
+use crate::text;
 use crate::theme::UiTokens;
-use crate::ui::overlay::bare_key;
-use crate::ui::ui_rems;
-use crate::ui::{CLICKABLE, popover_shadow};
+use crate::ui_rems;
+use crate::{popover_shadow, radius, space};
 
 /// 菜单固定宽度：条目都是短词，给足中文四字加余量即可。
 const MENU_WIDTH: f32 = 120.0;
@@ -33,6 +36,8 @@ pub type MenuPick = Rc<dyn Fn(&mut Window, &mut App)>;
 pub struct MenuItem {
   pub label: String,
   pub on_pick: MenuPick,
+  /// 销毁性动作（ADR-073）：文字用危险色，与普通动作区分。
+  pub danger: bool,
 }
 
 /// 菜单条目：条目或分隔线。分隔线只负责把相邻条目分组（同类动作聚在一起、
@@ -48,6 +53,16 @@ impl MenuEntry {
     Self::Item(MenuItem {
       label: label.into(),
       on_pick,
+      danger: false,
+    })
+  }
+
+  /// 销毁性条目：文字用危险色，动作仍由调用方叠确认。
+  pub fn danger_item(label: impl Into<String>, on_pick: MenuPick) -> Self {
+    Self::Item(MenuItem {
+      label: label.into(),
+      on_pick,
+      danger: true,
     })
   }
 
@@ -199,12 +214,13 @@ pub fn context_menu(
       MenuEntry::Item(item) => div()
         .id(("menu-item", index))
         .flex_none()
-        .px(px(8.))
-        .py(px(5.))
-        .rounded(px(4.))
-        .cursor(CLICKABLE)
-        .text_size(ui_rems(11.))
-        .text_color(gpui::rgb(tokens.fg))
+        .px(px(space::MD))
+        .py(px(space::XS))
+        .rounded(px(radius::CONTROL))
+        .role(Role::MenuItem)
+        .aria_label(item.label.clone())
+        .text_size(ui_rems(text::META))
+        .text_color(gpui::rgb(if item.danger { tokens.danger_text } else { tokens.fg }))
         .when_some(cursor.get().filter(|&i| i == index), |row, _| {
           row.bg(gpui::rgb(tokens.bg_row_hover))
         })

@@ -18,16 +18,10 @@ use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-  Bounds, Context, Entity, FocusHandle, IntoElement, KeyDownEvent, MouseButton, Render, Role, Window, div, point, px,
+  Bounds, Context, ElementId, Entity, FocusHandle, IntoElement, KeyDownEvent, MouseButton, Render, Role,
+  ScrollStrategy, Window, div, px, uniform_list,
 };
 
-use zhimaterm_base::theme::{UiTokens, tokens};
-use zhimaterm_base::ui::CLICKABLE;
-use zhimaterm_base::ui::WindowAction;
-use zhimaterm_base::ui::input::TextInput;
-use zhimaterm_base::ui::menu;
-use zhimaterm_base::ui::ui_rems;
-use zhimaterm_base::ui::{card, panel};
 use zhimaterm_recording::history::{
   ProgressUnit, SessionHistory, TaskItem, TaskOutcome, TaskProgress, TaskState, file_name_of,
 };
@@ -35,6 +29,14 @@ use zhimaterm_session::sftp::{
   RemoteEntry, RemoteFileType, SftpEvent, SftpEvents, SftpHandle, TaskId, TaskOutcome as SftpTaskOutcome,
   TaskProgress as SftpTaskProgress, remote_join,
 };
+use zhimaterm_ui::WindowAction;
+use zhimaterm_ui::icon;
+use zhimaterm_ui::input::TextInput;
+use zhimaterm_ui::menu;
+use zhimaterm_ui::text;
+use zhimaterm_ui::theme::{UiTokens, tokens};
+use zhimaterm_ui::ui_rems;
+use zhimaterm_ui::{card, panel};
 
 /// 请求-响应型删除落历史用的占位任务 id：这类条目不进运行区、不参与取消，
 /// 只躺在历史里（运行区按 id 找任务，pump 分配的 id 从 0 递增，不会相撞）。
@@ -53,7 +55,7 @@ pub struct SftpPanelView {
   /// 在当前列表里选中的条目（完整远端路径）
   selected: Option<PathBuf>,
   /// 文件列表滚动句柄：键盘选中项滚入视口
-  list_scroll: gpui::ScrollHandle,
+  list_scroll: gpui::UniformListScrollHandle,
   loading: bool,
   error: Option<String>,
   tasks: Vec<TaskItem>,
@@ -135,7 +137,7 @@ impl SftpPanelView {
       path: PathBuf::from("."),
       entries: Vec::new(),
       selected: None,
-      list_scroll: gpui::ScrollHandle::new(),
+      list_scroll: gpui::UniformListScrollHandle::default(),
       loading: false,
       error: None,
       tasks: Vec::new(),
@@ -212,7 +214,7 @@ impl SftpPanelView {
         // 列表刷新后旧选中多半已不存在：清掉，避免对着幽灵条目操作；
         // 目录切换后滚动回到顶部
         self.selected = None;
-        self.list_scroll.set_offset(point(px(0.), px(0.)));
+        self.list_scroll.scroll_to_item(0, ScrollStrategy::Top);
       }
       Err(error) => self.fail(format!("读取 {} 失败：{error}", path.display()), cx),
     }
@@ -252,7 +254,7 @@ impl SftpPanelView {
       return;
     };
     self.selected = Some(self.entries[index].path.clone());
-    self.list_scroll.scroll_to_item(index);
+    self.list_scroll.scroll_to_item(index, ScrollStrategy::Nearest);
     cx.notify();
   }
 
@@ -262,12 +264,13 @@ impl SftpPanelView {
     }
     let index = if last { self.entries.len() - 1 } else { 0 };
     self.selected = Some(self.entries[index].path.clone());
-    self.list_scroll.scroll_to_item(index);
+    self.list_scroll.scroll_to_item(index, ScrollStrategy::Nearest);
     cx.notify();
   }
 
   /// 文件列表持焦时的键：↑↓/Home/End 选择，Enter/→ 进目录，Backspace/← 上级，
-  /// Delete 删除（走既有确认），Esc 把焦点还给终端格。
+  /// Delete 删除（走既有确认），D 下载、R 重命名（右键菜单的键盘等价入口），
+  /// Esc 把焦点还给终端格。
   fn handle_list_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
     let key = &event.keystroke;
     if key.modifiers.platform || key.modifiers.control || key.modifiers.alt {
@@ -304,6 +307,14 @@ impl SftpPanelView {
       }
       "delete" => {
         self.start_remove(cx);
+        cx.stop_propagation();
+      }
+      "d" => {
+        self.start_download(window, cx);
+        cx.stop_propagation();
+      }
+      "r" => {
+        self.start_rename(window, cx);
         cx.stop_propagation();
       }
       "escape" => {
@@ -813,13 +824,13 @@ impl Render for SftpPanelView {
         .gap(px(4.))
         .child(
           div()
-            .text_size(ui_rems(12.))
+            .text_size(ui_rems(text::BODY))
             .text_color(gpui::rgb(palette.fg_muted))
             .child("会话已结束"),
         )
         .child(
           div()
-            .text_size(ui_rems(11.))
+            .text_size(ui_rems(text::META))
             .text_color(gpui::rgb(palette.fg_muted))
             .child("SFTP 已随之关闭"),
         );
@@ -838,7 +849,7 @@ impl Render for SftpPanelView {
       .track_focus(&self.focus)
       .focus(|style| style.border_color(gpui::rgb(palette.border_focus)))
       .bg(gpui::rgb(palette.bg_panel))
-      .text_size(ui_rems(12.))
+      .text_size(ui_rems(text::BODY))
       .text_color(gpui::rgb(palette.fg))
       // 对话框与历史弹层开着时，Enter/Esc 从聚焦的输入框冒泡到这里
       .on_key_down(cx.listener(|panel, event: &KeyDownEvent, window, cx| {
@@ -880,11 +891,11 @@ impl Render for SftpPanelView {
         }
         panel.handle_list_key(event, window, cx);
       }))
-      .child(self.render_header(cx))
       .child(self.render_path_bar(cx))
       .child(self.render_list(cx))
       .children(self.render_tasks(cx))
-      .children(self.render_status(&palette));
+      .children(self.render_status(&palette))
+      .child(self.render_action_bar(cx));
 
     if let Some(overlay) = self.render_dialog(cx) {
       column = column.child(overlay);
@@ -912,7 +923,7 @@ impl Render for SftpPanelView {
       }
     }
     // 面板 bounds 每帧写入：菜单的容器内定位与夹取按它换算
-    column = column.child(zhimaterm_base::ui::canvas::bounds_recorder(self.panel_bounds.clone()));
+    column = column.child(zhimaterm_ui::canvas::bounds_recorder(self.panel_bounds.clone()));
     column
   }
 }
@@ -928,9 +939,11 @@ impl SftpPanelView {
     }
   }
 
-  /// 顶栏：只放「往远端放东西」的入口（上传/新建，不依赖选中项）与历史。
-  /// 段名由侧栏顶部的 SFTP 段承担，不再重复标题与关闭按钮；窄面板下按钮换行。
-  fn render_header(&self, cx: &mut Context<Self>) -> gpui::Div {
+  /// 底栏：只放「往远端放东西」的入口（上传/新建，不依赖选中项）与历史。
+  /// 动作置底并加顶部分隔线：列表与路径栏占住上方，按钮不随内容滚动；
+  /// 顶部因此不再画横线。段名由侧栏顶部的 SFTP 段承担，不重复标题与关闭按钮；
+  /// 窄面板下按钮换行。
+  fn render_action_bar(&self, cx: &mut Context<Self>) -> gpui::Div {
     let palette = tokens(cx);
     div()
       .flex_none()
@@ -940,7 +953,7 @@ impl SftpPanelView {
       .flex_wrap()
       .items_center()
       .gap(px(6.))
-      .border_b_1()
+      .border_t_1()
       .border_color(gpui::rgb(palette.border_subtle))
       .child(action_button(
         &palette,
@@ -961,27 +974,25 @@ impl SftpPanelView {
         cx.listener(|panel, _, window, cx| panel.start_mkdir(window, cx)),
       ))
       .child(
-        panel::clickable(
+        panel::clickable_named(
+          &palette,
           "sftp-history",
+          "操作历史",
           cx.listener(|panel, _, window, cx| {
             let history = panel.history.clone();
             history.update(cx, |history, cx| {
               history.mark_seen();
               cx.notify();
             });
-            zhimaterm_base::ui::overlay::overlay_open(
-              Box::new(zhimaterm_recording::history::HistoryModal { history }),
-              window,
-              cx,
-            );
+            zhimaterm_ui::overlay::overlay_open(Box::new(crate::views::history::HistoryModal { history }), window, cx);
           }),
         )
         .px(px(6.))
         .py(px(2.))
         .rounded(px(4.))
         .bg(gpui::rgb(palette.bg_row))
-        .text_size(ui_rems(11.))
-        .tooltip(zhimaterm_base::ui::tooltip::tip("操作历史"))
+        .text_size(ui_rems(text::META))
+        .tooltip(zhimaterm_ui::tooltip::tip("操作历史"))
         .child("历史"),
       )
   }
@@ -996,20 +1007,29 @@ impl SftpPanelView {
       .items_center()
       .gap(px(6.))
       .child(
-        panel::clickable("sftp-up", cx.listener(|panel, _, _, cx| panel.go_up(cx)))
-          .px(px(6.))
-          .py(px(2.))
-          .rounded(px(4.))
-          .bg(gpui::rgb(palette.bg_row))
-          .text_size(ui_rems(11.))
-          .child("↑ 上级"),
+        panel::clickable_named(
+          &palette,
+          "sftp-up",
+          "上级目录",
+          cx.listener(|panel, _, _, cx| panel.go_up(cx)),
+        )
+        .px(px(6.))
+        .py(px(2.))
+        .rounded(px(4.))
+        .bg(gpui::rgb(palette.bg_row))
+        .text_size(ui_rems(text::META))
+        .flex()
+        .items_center()
+        .gap(px(3.))
+        .child(icon::arrow_up(10., palette.fg_secondary))
+        .child("上级"),
       )
       .child(
         div()
           .flex_1()
           .min_w(px(0.))
           .text_ellipsis()
-          .text_size(ui_rems(11.))
+          .text_size(ui_rems(text::META))
           .text_color(gpui::rgb(palette.fg_muted))
           .child(self.path.display().to_string()),
       )
@@ -1019,83 +1039,108 @@ impl SftpPanelView {
   /// 刷新按钮：导航栏右缘的唯一刷新入口；loading 时显示 …，再点只是重发一次
   /// 列目录请求，幂等。
   fn refresh_button(&self, id: &'static str, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
-    panel::clickable_named(id, "刷新", cx.listener(|panel, _, _, cx| panel.refresh(cx)))
+    let palette = tokens(cx);
+    panel::clickable_named(&palette, id, "刷新", cx.listener(|panel, _, _, cx| panel.refresh(cx)))
       .px(px(6.))
       .py(px(2.))
       .rounded(px(4.))
-      .bg(gpui::rgb(tokens(cx).bg_row))
-      .text_size(ui_rems(11.))
-      .tooltip(zhimaterm_base::ui::tooltip::tip("刷新"))
-      .child(if self.loading { "…" } else { "↻" })
+      .bg(gpui::rgb(palette.bg_row))
+      .text_size(ui_rems(text::META))
+      .tooltip(zhimaterm_ui::tooltip::tip("刷新"))
+      .child(if self.loading {
+        "…".into_any_element()
+      } else {
+        icon::refresh(10., palette.fg_secondary).into_any_element()
+      })
   }
 
-  fn render_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
-    let mut list = div()
-      .id("sftp-entries")
+  fn render_list(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+    let palette = tokens(cx);
+    if self.entries.is_empty() {
+      return div()
+        .flex_1()
+        .min_h(px(0.))
+        .px(px(6.))
+        .child(
+          div()
+            .p(px(10.))
+            .text_size(ui_rems(text::META))
+            .text_color(gpui::rgb(palette.fg_muted))
+            .child(if self.loading {
+              "读取中…"
+            } else {
+              "（空目录）"
+            }),
+        )
+        .into_any_element();
+    }
+
+    // 大目录只画可见范围：远端目录可能有上万条，整表挂进元素树会把布局
+    // 和首帧拖死。行高由文件名单行 + 固定内边距决定，满足 uniform_list
+    // 的等高考验。
+    div()
+      .id("sftp-list")
       .role(Role::List)
-      .track_scroll(&self.list_scroll)
+      .aria_label("远端文件")
       .flex_1()
       .min_h(px(0.))
-      .flex()
-      .flex_col()
-      .overflow_y_scroll()
-      .px(px(6.));
-
-    if self.entries.is_empty() {
-      list = list.child(
-        div()
-          .p(px(10.))
-          .text_size(ui_rems(11.))
-          .text_color(gpui::rgb(tokens(cx).fg_muted))
-          .child(if self.loading {
-            "读取中…"
-          } else {
-            "（空目录）"
+      .px(px(6.))
+      .child(
+        uniform_list(
+          "sftp-entries",
+          self.entries.len(),
+          cx.processor(|panel, range: std::ops::Range<usize>, _window, cx| {
+            range
+              .filter_map(|index| {
+                // 条目可能在上一帧到本次绘制之间被刷新掉：列表按旧数量取
+                // 范围时不能越界
+                let entry = panel.entries.get(index)?;
+                let selected = panel.selected.as_ref() == Some(&entry.path);
+                Some(panel.render_entry(entry, selected, cx).into_any_element())
+              })
+              .collect()
           }),
-      );
-    }
-    for (index, entry) in self.entries.iter().enumerate() {
-      let selected = self.selected.as_ref() == Some(&entry.path);
-      list = list.child(self.render_entry(index, entry, selected, cx));
-    }
-    list
+        )
+        .track_scroll(&self.list_scroll)
+        .size_full(),
+      )
+      .into_any_element()
   }
 
-  fn render_entry(
-    &self,
-    index: usize,
-    entry: &RemoteEntry,
-    selected: bool,
-    cx: &mut Context<Self>,
-  ) -> impl IntoElement {
+  fn render_entry(&self, entry: &RemoteEntry, selected: bool, cx: &mut Context<Self>) -> impl IntoElement {
     let palette = tokens(cx);
-    let icon = match entry.file_type {
-      RemoteFileType::Dir => "▸",
-      RemoteFileType::Symlink => "⇱",
-      RemoteFileType::File => "·",
-      RemoteFileType::Other => "?",
+    let icon: gpui::AnyElement = match entry.file_type {
+      RemoteFileType::Dir => icon::folder(10., palette.accent).into_any_element(),
+      RemoteFileType::Symlink => icon::link(10., palette.fg_secondary).into_any_element(),
+      RemoteFileType::File => icon::file(10., palette.fg_secondary).into_any_element(),
+      RemoteFileType::Other => icon::dot(3., palette.warn).into_any_element(),
     };
-    let size = match entry.file_type {
-      RemoteFileType::Dir => "目录".to_owned(),
+    // 行尾只放该类条目最有用的属性：目录看权限位（目录大小是元数据块大小），
+    // 其余看大小
+    let meta = match entry.file_type {
+      RemoteFileType::Dir => format_permissions(entry.perm),
       _ => entry.size.map(format_size).unwrap_or_default(),
     };
     let entry = entry.clone();
     let is_dir = entry.file_type == RemoteFileType::Dir;
-    let icon_color = if is_dir { palette.accent } else { palette.fg_muted };
     let name = entry.name.clone();
     let menu_entry = entry.clone();
     let mut row = div()
-      .id(("sftp-entry", index))
+      // 稳定标识用完整路径而不是行号：刷新/排序后元素状态与选中不应跟着
+      // 位置漂到另一条上
+      .id(ElementId::Name(format!("sftp-entry-{}", entry.path.display()).into()))
       .role(Role::ListItem)
       .aria_label(name.clone())
       .aria_selected(selected)
+      // uniform_list 的行是布局根，根宽 auto 会收缩到内容宽；不撑满列表，
+      // 行尾的大小/权限就贴不到面板右缘，hover 背景也只剩半行
+      .w_full()
       .flex()
       .items_center()
       .gap_x(px(6.))
       .px(px(6.))
       .py(px(4.))
       .rounded(px(4.))
-      .cursor(CLICKABLE)
       .hover(|style| style.bg(gpui::rgb(palette.bg_row_hover)))
       .on_mouse_down(
         MouseButton::Left,
@@ -1124,27 +1169,21 @@ impl SftpPanelView {
       row = row.bg(gpui::rgb(palette.bg_success));
     }
     row
-      .child(
-        div()
-          .flex_none()
-          .w(px(10.))
-          .text_color(gpui::rgb(icon_color))
-          .child(icon),
-      )
+      .child(div().flex_none().w(px(10.)).child(icon))
       .child(
         div()
           .flex_1()
           .min_w(px(0.))
           .text_ellipsis()
-          .text_size(ui_rems(11.))
+          .text_size(ui_rems(text::META))
           .child(name),
       )
       .child(
         div()
           .flex_none()
-          .text_size(ui_rems(10.))
+          .text_size(ui_rems(text::CAPTION))
           .text_color(gpui::rgb(palette.fg_muted))
-          .child(size),
+          .child(meta),
       )
   }
 
@@ -1230,19 +1269,21 @@ impl SftpPanelView {
                 div()
                   .flex_1()
                   .min_w(px(0.))
-                  .text_size(ui_rems(11.))
+                  .text_size(ui_rems(text::META))
                   .child(task.label.clone()),
               )
               .child(
-                panel::clickable(
+                panel::clickable_named(
+                  &palette,
                   ("sftp-task-cancel", task_id as usize),
+                  "取消任务",
                   cx.listener(move |panel, _, _, _| {
                     panel.handle.cancel_task(task_id);
                   }),
                 )
                 .flex_none()
                 .px(px(6.))
-                .text_size(ui_rems(11.))
+                .text_size(ui_rems(text::META))
                 .text_color(gpui::rgb(palette.fg_secondary))
                 .child("取消"),
               ),
@@ -1256,14 +1297,14 @@ impl SftpPanelView {
                 div()
                   .flex_1()
                   .min_w(px(0.))
-                  .text_size(ui_rems(10.))
+                  .text_size(ui_rems(text::CAPTION))
                   .text_color(gpui::rgb(palette.fg_muted))
                   .child(task.current.clone().unwrap_or_default()),
               )
               .child(
                 div()
                   .flex_none()
-                  .text_size(ui_rems(10.))
+                  .text_size(ui_rems(text::CAPTION))
                   .text_color(gpui::rgb(palette.fg_muted))
                   .child(progress_text(task.unit, task.done, task.total)),
               ),
@@ -1281,7 +1322,7 @@ impl SftpPanelView {
         .flex_none()
         .px(px(10.))
         .py(px(4.))
-        .text_size(ui_rems(10.))
+        .text_size(ui_rems(text::CAPTION))
         .text_color(gpui::rgb(tokens.danger_text))
         .child(error.clone()),
     )
@@ -1378,15 +1419,16 @@ fn dialog_content(tokens: &UiTokens, label: &str, input: &Entity<TextInput>) -> 
 /// 确认弹窗的正文：完整路径按卡片宽度换行，不做省略截断——确认「删的是哪个
 /// 路径」时看不全路径就失去了确认的意义。
 fn confirm_content(tokens: &UiTokens, message: &str, warning: Option<&str>) -> gpui::Div {
-  let mut content = div()
-    .flex()
-    .flex_col()
-    .gap(px(6.))
-    .child(div().text_size(ui_rems(12.)).min_w(px(0.)).child(message.to_owned()));
+  let mut content = div().flex().flex_col().gap(px(6.)).child(
+    div()
+      .text_size(ui_rems(text::BODY))
+      .min_w(px(0.))
+      .child(message.to_owned()),
+  );
   if let Some(warning) = warning {
     content = content.child(
       div()
-        .text_size(ui_rems(10.))
+        .text_size(ui_rems(text::CAPTION))
         .text_color(gpui::rgb(tokens.danger_text))
         .child(warning.to_owned()),
     );
@@ -1415,12 +1457,12 @@ fn action_button(
   label: &str,
   on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
-  panel::clickable_named(id, label, on_click)
+  panel::clickable_named(tokens, id, label, on_click)
     .px(px(8.))
     .py(px(3.))
     .rounded(px(4.))
     .bg(gpui::rgb(tokens.bg_row))
-    .text_size(ui_rems(11.))
+    .text_size(ui_rems(text::META))
     .text_color(gpui::rgb(tokens.fg))
     .hover(|style| style.bg(gpui::rgb(tokens.bg_row_hover)))
     .child(label.to_owned())
@@ -1465,6 +1507,35 @@ fn format_size(bytes: u64) -> String {
   } else {
     format!("{value:.1} {}", UNITS[unit])
   }
+}
+
+/// POSIX 权限位（`rwxr-xr-x`）。服务端的 `perm` 含文件类型位，只取低 12 位；
+/// 没给权限时返回空串——宁可不显示，也不猜。setuid/setgid/sticky 按 `ls` 的
+/// 习惯显示为 `s`/`S`/`t`/`T`。
+fn format_permissions(perm: Option<u32>) -> String {
+  let Some(perm) = perm else {
+    return String::new();
+  };
+  let mode = perm & 0o7777;
+  let mut text = String::with_capacity(9);
+  for (shift, special_bit, special_char) in [(6, 0o4000, 's'), (3, 0o2000, 's'), (0, 0o1000, 't')] {
+    let bits = (mode >> shift) & 0o7;
+    text.push(if bits & 0o4 != 0 { 'r' } else { '-' });
+    text.push(if bits & 0o2 != 0 { 'w' } else { '-' });
+    let executable = bits & 0o1 != 0;
+    text.push(if mode & special_bit != 0 {
+      if executable {
+        special_char
+      } else {
+        special_char.to_ascii_uppercase()
+      }
+    } else if executable {
+      'x'
+    } else {
+      '-'
+    });
+  }
+  text
 }
 
 /// 运行中任务行的进度文本。总量未知（树传输是累计字节、递归删除只数已删
@@ -1542,8 +1613,8 @@ fn overwrite_message(action: &PendingTransfer, local: &Path) -> String {
 #[cfg(test)]
 mod tests {
   use super::{
-    PendingTransfer, clean_name, format_size, next_selection, overwrite_message, progress_text, sibling_path,
-    sort_entries, upload_message,
+    PendingTransfer, clean_name, format_permissions, format_size, next_selection, overwrite_message, progress_text,
+    sibling_path, sort_entries, upload_message,
   };
   use std::path::{Path, PathBuf};
   use zhimaterm_recording::history::ProgressUnit;
@@ -1555,6 +1626,7 @@ mod tests {
       path: PathBuf::from(format!("/remote/{name}")),
       file_type,
       size: Some(1),
+      perm: None,
     }
   }
 
@@ -1587,6 +1659,19 @@ mod tests {
     assert_eq!(format_size(512), "512 B");
     assert_eq!(format_size(2048), "2.0 KiB");
     assert_eq!(format_size(5 * 1024 * 1024), "5.0 MiB");
+  }
+
+  /// 目录行尾显示权限位：`perm` 常带文件类型位（0o40000 = 目录），展示只取
+  /// 低 12 位；特殊位按 ls 习惯显示，服务端没给权限时留空而不是猜。
+  #[test]
+  fn directory_permissions_read_like_ls() {
+    assert_eq!(format_permissions(None), "");
+    assert_eq!(format_permissions(Some(0o40755)), "rwxr-xr-x");
+    assert_eq!(format_permissions(Some(0o100644)), "rw-r--r--");
+    assert_eq!(format_permissions(Some(0o4755)), "rwsr-xr-x");
+    assert_eq!(format_permissions(Some(0o2750)), "rwxr-s---");
+    assert_eq!(format_permissions(Some(0o1777)), "rwxrwxrwt");
+    assert_eq!(format_permissions(Some(0o7000)), "--S--S--T");
   }
 
   /// 四种任务形态的进度文本各对一路：单文件传输有总量（字节/字节），树传输

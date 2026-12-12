@@ -15,9 +15,9 @@ use gpui::{
   div, point, px,
 };
 
+use crate::scrollbar::Scrollbar;
 use crate::theme::UiTokens;
-use crate::ui::scrollbar::Scrollbar;
-use crate::ui::{CLICKABLE, CONTROL_HEIGHT, popover_shadow, ui_rems};
+use crate::{CONTROL_HEIGHT, focus_ring, icon, popover_shadow, radius, space, text, ui_rems};
 
 /// 选择框 bounds 槽位：渲染帧写入，展开的浮层按它定位。
 type BoundsSlot = Rc<Cell<Bounds<Pixels>>>;
@@ -84,16 +84,19 @@ fn select_row_with(
     .flex()
     .items_center()
     .h(ui_rems(CONTROL_HEIGHT))
-    .gap_x(px(6.))
+    .gap_x(ui_rems(space::SM))
     // 内边距与输入框同基（ui_rems，随界面字号缩放）：两者是同排等高契约，
     // 留白比例也要一致
-    .px(ui_rems(6.))
-    .py(ui_rems(3.))
-    .rounded(px(5.))
+    .px(ui_rems(space::SM))
+    .py(ui_rems(space::XXS))
+    .rounded(px(radius::CONTROL_LG))
     .border_1()
     .border_color(gpui::rgb(tokens.border_control))
     .bg(gpui::rgb(tokens.bg_input))
-    .cursor(CLICKABLE)
+    .focusable()
+    .tab_stop(true)
+    .capture_any_mouse_down(|_, window, _| window.prevent_default())
+    .focus_visible(|style| style.shadow(focus_ring(tokens)))
     .role(Role::ComboBox)
     .aria_label(label.to_owned())
     .aria_expanded(open)
@@ -102,18 +105,17 @@ fn select_row_with(
       div()
         .flex_1()
         .min_w(px(0.))
-        .text_size(ui_rems(13.))
+        .text_size(ui_rems(text::BODY))
         .text_color(gpui::rgb(tokens.fg))
         .child(label.to_owned()),
     ))
-    .child(
-      div()
-        .text_size(ui_rems(10.))
-        .text_color(gpui::rgb(tokens.fg_muted))
-        .child(if open { "▴" } else { "▾" }),
-    )
+    .child(if open {
+      icon::chevron_up(10., tokens.fg_muted).into_any_element()
+    } else {
+      icon::chevron_down(10., tokens.fg_muted).into_any_element()
+    })
     // 记录这一行的窗口 bounds：展开的浮层按它定位到正下方
-    .child(crate::ui::canvas::bounds_recorder(bounds_slot.clone()))
+    .child(crate::canvas::bounds_recorder(bounds_slot.clone()))
 }
 
 /// 下拉展开期间的全窗口点击遮罩：点哪里都交给 `on_dismiss`（通常是收起下拉）。
@@ -439,17 +441,16 @@ fn option_row(
     .id(("select-option", index))
     .flex()
     .items_center()
-    .gap_x(px(6.))
-    .px(px(6.))
-    .py(px(4.))
-    .rounded(px(4.))
+    .gap_x(ui_rems(space::SM))
+    .px(ui_rems(space::SM))
+    .py(ui_rems(space::XS))
+    .rounded(px(radius::CONTROL))
     .bg(gpui::rgb(if selected { tokens.bg_accent } else { tokens.bg_row }))
     // 键盘高亮与鼠标 hover 同一档底色（bg_hover，列表悬停语义，侧栏/
     // theme_picker 同款）：行自带 bg_row 底，bg_row_hover 与它只差 0.005
     // 视觉不可辨。选中项被高亮时底色让给 bg_hover，身份由 ● 标记保留
     .when(highlighted, |row| row.bg(gpui::rgb(tokens.bg_hover)))
     .hover(|style| style.bg(gpui::rgb(tokens.bg_hover)))
-    .cursor(CLICKABLE)
     .on_mouse_down(MouseButton::Left, move |event: &MouseDownEvent, window, cx| {
       on_press(index, event, window, cx)
     })
@@ -457,16 +458,22 @@ fn option_row(
     .on_click(move |_, window, cx| on_pick(index, window, cx))
     .child(
       div()
-        .text_size(ui_rems(10.))
-        .text_color(gpui::rgb(if selected { tokens.accent } else { tokens.fg_faint }))
-        .child(if selected { "●" } else { "○" }),
+        .flex_none()
+        .w(ui_rems(space::SM))
+        .h(ui_rems(space::SM))
+        .rounded_full()
+        .border_1()
+        .border_color(gpui::rgb(if selected { tokens.accent } else { tokens.fg_faint }))
+        .when(selected, |dot| dot.bg(gpui::rgb(tokens.accent))),
     )
     .child(
       // 不换行：行以完整单行宽度撑开浮层（浮层宽度是下限不是上限）
       style_text(
-        div()
-          .text_size(ui_rems(13.))
-          .text_color(gpui::rgb(if selected { tokens.fg } else { tokens.fg_secondary })),
+        div().text_size(ui_rems(text::BODY)).text_color(gpui::rgb(if selected {
+          tokens.fg
+        } else {
+          tokens.fg_secondary
+        })),
         name,
       )
       .whitespace_nowrap()
@@ -619,7 +626,7 @@ mod tests {
   /// 「标签 + 控件」列同构摆放，量的是最终布局不是组件声明。
   #[gpui::test]
   fn select_and_single_line_input_render_equal_heights(cx: &mut gpui::TestAppContext) {
-    use crate::ui::input::TextInput;
+    use crate::input::TextInput;
     use gpui::prelude::*;
 
     struct Harness {
@@ -635,7 +642,7 @@ mod tests {
             .flex()
             .flex_col()
             .gap(px(3.))
-            .child(div().text_size(ui_rems(10.)).child(label.to_owned()))
+            .child(div().text_size(ui_rems(crate::text::CAPTION)).child(label.to_owned()))
             .child(control)
         };
         div()

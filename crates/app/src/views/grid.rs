@@ -20,12 +20,12 @@ use gpui::{
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthChar;
 
-use zhimaterm_base::font::CellMetrics;
 use zhimaterm_base::input::CellSide;
 use zhimaterm_terminal::{
   CursorKind, ImageLayer, ImagePlacement, ImageSourceRect, SearchHighlight, TerminalLink, TerminalRun,
   TerminalSnapshot, UnderlineKind,
 };
+use zhimaterm_ui::font::CellMetrics;
 
 /// 由终端区域尺寸推算行列数，下限与终端模型一致（至少 2 列 1 行）。
 pub fn grid_size(bounds: Bounds<Pixels>, metrics: CellMetrics) -> (usize, usize) {

@@ -426,7 +426,7 @@ pub struct AreaActions {
 /// `view_of` 由调用方给出格到视图实体的映射；`key` 只用于元素 id 去重。
 /// 区域未知（首帧）时退回单格铺满，避免闪一帧空白。
 pub fn render_area(
-  tokens: &zhimaterm_base::theme::UiTokens,
+  tokens: &zhimaterm_ui::theme::UiTokens,
   key: usize,
   area: Rect,
   tree: &PaneTree,
@@ -547,7 +547,7 @@ pub fn render_area(
   let divider_listeners = dragging.then(|| {
     let drag_move = actions.drag_move.clone();
     let drag_end = actions.drag_end.clone();
-    zhimaterm_base::ui::canvas::mouse_listener_canvas(
+    zhimaterm_ui::canvas::mouse_listener_canvas(
       move |event, _, cx| {
         drag_move(f32::from(event.position.x), f32::from(event.position.y), cx);
       },

@@ -13,10 +13,11 @@ use std::time::Duration;
 use gpui::prelude::*;
 use gpui::{Bounds, ClipboardItem, Context, ElementId, IntoElement, Render, div, px};
 
-use crate::probe::{ProbeEvent, ProbeHandle, ProbeSample};
-use zhimaterm_base::theme::{UiTokens, tokens};
-use zhimaterm_base::ui::human_bytes;
-use zhimaterm_base::ui::{card, panel, ui_rems};
+use zhimaterm_local::probe::{ProbeEvent, ProbeHandle, ProbeSample};
+use zhimaterm_ui::human_bytes;
+use zhimaterm_ui::text;
+use zhimaterm_ui::theme::{UiTokens, tokens};
+use zhimaterm_ui::{card, panel, ui_rems};
 
 /// 树导线每格宽度：树根是会话 shell 本身，后代沿真实父子链每层一格（谁拉起了谁
 /// 一眼可见）；格中点画竖线，相邻行对齐成连续线。
@@ -193,7 +194,7 @@ impl Render for ProbePanelView {
       .overflow_hidden()
       .flex()
       .flex_col()
-      .text_size(ui_rems(12.))
+      .text_size(ui_rems(text::BODY))
       .text_color(gpui::rgb(palette.fg))
       .child(self.render_header(&palette))
       .child(self.render_body(&palette, cx));
@@ -205,7 +206,7 @@ impl Render for ProbePanelView {
       column = column.child(overlay);
     }
 
-    column.child(zhimaterm_base::ui::canvas::bounds_recorder(self.panel_bounds.clone()))
+    column.child(zhimaterm_ui::canvas::bounds_recorder(self.panel_bounds.clone()))
   }
 }
 
@@ -231,7 +232,7 @@ impl ProbePanelView {
       .border_color(gpui::rgb(palette.border_subtle))
       .child(
         div()
-          .text_size(ui_rems(12.))
+          .text_size(ui_rems(text::BODY))
           .text_color(gpui::rgb(palette.fg_value))
           .child("本地进程"),
       )
@@ -241,7 +242,7 @@ impl ProbePanelView {
           .min_w(px(0.))
           .overflow_hidden()
           .text_ellipsis()
-          .text_size(ui_rems(11.))
+          .text_size(ui_rems(text::META))
           .text_color(gpui::rgb(if matches!(self.state, ProbeState::Failed(_)) {
             palette.danger_text
           } else {
@@ -297,7 +298,6 @@ impl ProbePanelView {
             // 整行可点开端口详情，交互与进程行同款
             div()
               .id(format!("probe-port-row-{port_no}-{pid}"))
-              .cursor(zhimaterm_base::ui::CLICKABLE)
               .hover(move |style| style.bg(gpui::rgb(palette.bg_row_hover)))
               .when(selected, |row| row.bg(gpui::rgb(palette.bg_hover)))
               .on_click(cx.listener(move |panel, _, _, cx| {
@@ -324,14 +324,14 @@ impl ProbePanelView {
                   .min_w(px(0.))
                   .overflow_hidden()
                   .text_ellipsis()
-                  .text_size(ui_rems(11.))
+                  .text_size(ui_rems(text::META))
                   .text_color(gpui::rgb(palette.fg_muted))
                   .child(format_addrs(&port.addrs)),
               )
               .child(
                 div()
                   .flex_none()
-                  .text_size(ui_rems(11.))
+                  .text_size(ui_rems(text::META))
                   .text_color(gpui::rgb(palette.fg_muted))
                   .child(format!("{process} · {}", port.pid)),
               )
@@ -398,7 +398,7 @@ impl ProbePanelView {
     let kill_line = match &self.kill {
       Some(KillState::Sent) => Some(
         div()
-          .text_size(ui_rems(11.))
+          .text_size(ui_rems(text::META))
           .text_color(gpui::rgb(palette.success))
           .child("已发送结束信号，等待进程退出…"),
       ),
@@ -444,7 +444,7 @@ impl ProbePanelView {
       .content(content)
       .footer(
         div()
-          .text_size(ui_rems(10.))
+          .text_size(ui_rems(text::CAPTION))
           .text_color(gpui::rgb(palette.fg_muted))
           .child("点击任意值复制"),
       )
@@ -500,13 +500,13 @@ impl ProbePanelView {
       .gap(px(6.))
       .child(
         div()
-          .text_size(ui_rems(12.))
+          .text_size(ui_rems(text::BODY))
           .min_w(px(0.))
           .child(format!("将结束进程 {name}（{pid}）。")),
       )
       .child(
         div()
-          .text_size(ui_rems(10.))
+          .text_size(ui_rems(text::CAPTION))
           .text_color(gpui::rgb(palette.danger_text))
           .child("此操作不可恢复"),
       );
@@ -560,14 +560,14 @@ fn section_header(palette: &UiTokens, title: &str) -> gpui::Div {
     .border_t_1()
     .border_color(gpui::rgb(palette.border_subtle))
     .flex()
-    .text_size(ui_rems(11.))
+    .text_size(ui_rems(text::META))
     .text_color(gpui::rgb(palette.fg_value))
     .child(title.to_owned())
 }
 
 /// 弹层目标在最新拍里是否仍然成立：进程在树内，或 (端口, 进程) 行还在——
 /// 同端口换了别的进程接管也算过期（详情绑定的是那个进程，不是端口本身）。
-fn detail_alive(detail: &Detail, sample: &crate::probe::ProbeSample) -> bool {
+fn detail_alive(detail: &Detail, sample: &zhimaterm_local::probe::ProbeSample) -> bool {
   match detail {
     Detail::Process(pid) => sample.root.find(*pid).is_some(),
     Detail::Port { port, pid } => sample.ports.iter().any(|row| row.port == *port && row.pid == *pid),
@@ -580,7 +580,7 @@ fn detail_alive(detail: &Detail, sample: &crate::probe::ProbeSample) -> bool {
 /// 面板。行可点击打开详情弹层——行内文本必须裁剪，完整内容只有弹层放得下。
 fn render_process_row(
   palette: &UiTokens,
-  process: &crate::probe::ProbeProcess,
+  process: &zhimaterm_local::probe::ProbeProcess,
   depth: usize,
   guides: &RowGuides,
   font: &gpui::Font,
@@ -591,7 +591,6 @@ fn render_process_row(
   let rss = process.rss_bytes.map(human_bytes).unwrap_or_else(|| "—".to_owned());
   let mut row = div()
     .id(("probe-process-row", pid))
-    .cursor(zhimaterm_base::ui::CLICKABLE)
     .hover(move |style| style.bg(gpui::rgb(palette.bg_row_hover)))
     .when(selected, |row| row.bg(gpui::rgb(palette.bg_hover)))
     .on_click(cx.listener(move |panel, _, _, cx| {
@@ -661,7 +660,7 @@ fn render_process_row(
             .child(
               div()
                 .flex_none()
-                .text_size(ui_rems(10.))
+                .text_size(ui_rems(text::CAPTION))
                 .text_color(gpui::rgb(palette.fg_muted))
                 .child(process.pid.to_string()),
             ),
@@ -669,7 +668,7 @@ fn render_process_row(
         .child(
           div()
             .flex_none()
-            .text_size(ui_rems(11.))
+            .text_size(ui_rems(text::META))
             .text_color(gpui::rgb(palette.fg_value))
             .child(rss),
         ),
@@ -682,7 +681,7 @@ fn render_process_row(
       div()
         .overflow_hidden()
         .text_ellipsis()
-        .text_size(ui_rems(10.))
+        .text_size(ui_rems(text::CAPTION))
         .text_color(gpui::rgb(palette.fg_muted))
         .font(font.clone())
         .child(command.to_owned()),
@@ -784,7 +783,7 @@ fn detail_field(
   let text_block = |text: String| {
     let block = div()
       .min_w(px(0.))
-      .text_size(ui_rems(11.))
+      .text_size(ui_rems(text::META))
       .text_color(gpui::rgb(value_color))
       .child(text);
     if mono { block.font(font.clone()) } else { block }
@@ -796,7 +795,6 @@ fn detail_field(
       // 同 id 的元素共用一份，mouse_up 时被别的字段先取走，点击就丢了
       div()
         .id(ElementId::Name(format!("probe-detail-{label}").into()))
-        .cursor(zhimaterm_base::ui::CLICKABLE)
         .rounded(px(3.))
         .hover(move |style| style.bg(gpui::rgb(palette.bg_row_hover)))
         .on_click(cx.listener(move |panel, _, _, cx| {
@@ -828,7 +826,7 @@ fn detail_field(
     .min_w(px(0.))
     .child(
       div()
-        .text_size(ui_rems(10.))
+        .text_size(ui_rems(text::CAPTION))
         .text_color(gpui::rgb(palette.fg_muted))
         .child(label),
     )
@@ -852,7 +850,7 @@ fn empty_hint(palette: &UiTokens, text: &str) -> gpui::Div {
   div()
     .px(px(10.))
     .py(px(6.))
-    .text_size(ui_rems(11.))
+    .text_size(ui_rems(text::META))
     .text_color(gpui::rgb(palette.fg_muted))
     .child(text.to_owned())
 }
@@ -860,7 +858,7 @@ fn empty_hint(palette: &UiTokens, text: &str) -> gpui::Div {
 #[cfg(test)]
 mod tests {
   use super::{Detail, detail_alive, tree_guides};
-  use crate::probe::{ProbePort, ProbeProcess, ProbeSample, ProcessNode};
+  use zhimaterm_local::probe::{ProbePort, ProbeProcess, ProbeSample, ProcessNode};
 
   fn node(pid: u32, children: Vec<ProcessNode>) -> ProcessNode {
     ProcessNode {

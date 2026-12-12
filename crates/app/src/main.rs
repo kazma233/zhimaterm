@@ -25,9 +25,19 @@ mod workspace;
 use gpui::{App, AppContext, Bounds, WindowBounds, WindowOptions, point, px, size};
 #[cfg(target_os = "macos")]
 use gpui::{Menu, MenuItem, SystemMenuType};
+#[cfg(target_os = "macos")]
+use zhimaterm_ui::input::{
+  Copy as InputCopy, Cut as InputCut, Paste as InputPaste, Redo as InputRedo, SelectAll as InputSelectAll,
+  Undo as InputUndo,
+};
+#[cfg(target_os = "macos")]
+use zhimaterm_ui::keys::{
+  CloseSession, FocusSidebar, NewSession, NextSession, OpenRunPanel, OpenSearch, OpenSettings, OpenShortcuts,
+  PrevSession, ShowAbout, ToggleSftp,
+};
 
 use app::ZhimaTermApp;
-use zhimaterm_base::input::{Quit, app_key_bindings};
+use zhimaterm_ui::keys::{Quit, app_key_bindings};
 
 fn main() {
   // hook helper 是 Agent 子进程里的内部 CLI：必须在诊断与 GUI 初始化之前
@@ -57,7 +67,7 @@ fn main() {
     cx.bind_keys(app_key_bindings());
     // 输入组件的编辑键位（选区、剪贴板、撤销重做、多行换行等）：
     // 命中即被输入框消费，终端等其他焦点位置没有处理器时按键回落给 on_key_down
-    cx.bind_keys(zhimaterm_base::ui::input::bindings());
+    cx.bind_keys(zhimaterm_ui::input::bindings());
     cx.on_action::<Quit>(|_, cx| cx.quit());
     #[cfg(target_os = "macos")]
     set_app_menu(cx);
@@ -85,40 +95,47 @@ fn main() {
       Some(bounds) => bounds,
       None => WindowBounds::Windowed(bounds),
     };
-    let main_window = cx
-      .open_window(
-        WindowOptions {
-          window_bounds: Some(window_bounds),
-          // 顶栏固定占位约 180px、侧栏默认 340px：再窄就只剩挤压与裁剪。
-          // 下限按「顶栏 + 侧栏 + 一列可用终端」定，不跟随界面字号缩放
-          // （ADR-067 将下限从 480 提到 640）。
-          window_min_size: Some(size(px(640.), px(320.))),
-          titlebar: Some(gpui::TitlebarOptions {
-            title: Some("ZhimaTerm".into()),
-            // 自绘顶栏（ADR-057）：系统标题栏退场，顶栏由 views::title_bar 画
-            appears_transparent: true,
-            // 红绿灯挪进顶栏高度内（仅 macOS 生效，其余平台忽略该字段）
-            traffic_light_position: Some(point(px(12.), px(12.))),
-          }),
-          // macOS：AppKit 让出标题栏区域的拖拽与双击判定，顶栏按钮才能收到
-          // 点击，拖拽由 views::title_bar 的状态机驱动（start_window_move）；
-          // Windows 的拖拽走 HTCAPTION 原生命中，无此语义
-          #[cfg(target_os = "macos")]
-          app_owns_titlebar_drag: true,
-          // Linux 请求 CSD：compositor 可协商回 Server 装饰，运行时以
-          // window.window_decorations() 为准（顶栏据此决定画不画控制按钮）；
-          // macOS/Windows 的装饰由 appears_transparent 承担，该请求被忽略
-          #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-          window_decorations: Some(gpui::WindowDecorations::Client),
-          ..Default::default()
-        },
-        move |window, cx| cx.new(|cx| ZhimaTermApp::new(window, workspace, workspace_error, cx)),
-      )
-      .expect("打开 ZhimaTerm 窗口失败");
-    let main_window_id = gpui::AnyWindowHandle::from(main_window).window_id();
-    cx.on_window_closed(move |cx, _| {
-      if !cx.windows().iter().any(|window| window.window_id() == main_window_id) {
+    // 官方 gpui 0.3 的 `open_window` 改为异步 `Task`：窗口在事件循环启动后
+    // 才创建。失败时显式退出，避免应用无窗口空转；退出时机改为最后一个窗口
+    // 关闭（当前只有主窗口，与原先按主窗口判定等价）。
+    let open_window = cx.open_window(
+      WindowOptions {
+        window_bounds: Some(window_bounds),
+        // 顶栏固定占位约 180px、侧栏默认 340px：再窄就只剩挤压与裁剪。
+        // 下限按「顶栏 + 侧栏 + 一列可用终端」定，不跟随界面字号缩放
+        // （ADR-067 将下限从 480 提到 640）。
+        window_min_size: Some(size(px(640.), px(320.))),
+        titlebar: Some(gpui::TitlebarOptions {
+          title: Some("ZhimaTerm".into()),
+          // 自绘顶栏（ADR-057）：系统标题栏退场，顶栏由 views::title_bar 画
+          appears_transparent: true,
+          // 红绿灯挪进顶栏高度内（仅 macOS 生效，其余平台忽略该字段）
+          traffic_light_position: Some(point(px(12.), px(12.))),
+        }),
+        // macOS：AppKit 让出标题栏区域的拖拽与双击判定，顶栏按钮才能收到
+        // 点击，拖拽由 views::title_bar 的状态机驱动（start_window_move）；
+        // Windows 的拖拽走 HTCAPTION 原生命中，无此语义
+        #[cfg(target_os = "macos")]
+        app_owns_titlebar_drag: true,
+        // Linux 请求 CSD：compositor 可协商回 Server 装饰，运行时以
+        // window.window_decorations() 为准（顶栏据此决定画不画控制按钮）；
+        // macOS/Windows 的装饰由 appears_transparent 承担，该请求被忽略
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        window_decorations: Some(gpui::WindowDecorations::Client),
+        ..Default::default()
+      },
+      move |window, cx| cx.new(|cx| ZhimaTermApp::new(window, workspace, workspace_error, cx)),
+    );
+    cx.on_window_closed(|cx, _| {
+      if cx.windows().is_empty() {
         cx.quit();
+      }
+    })
+    .detach();
+    cx.spawn(async move |cx| {
+      if let Err(error) = open_window.await {
+        log::error!(target: "zhimaterm_app", "打开 ZhimaTerm 窗口失败: {error:#}");
+        cx.update(|cx| cx.quit());
       }
     })
     .detach();
@@ -128,13 +145,53 @@ fn main() {
 }
 
 /// 应用菜单（仅 macOS）。菜单项的键等效提示取自 keymap 绑定（`input::app_key_bindings`），
-/// 点击菜单与按 ⌘Q 都以 Quit action 派发到上面注册的处理器。Windows/Linux 没有系统
-/// 菜单栏，退出只走 keymap 的按键路径。
+/// 点击菜单与按快捷键派发到同一个 action；名称、快捷键与可用状态因此不会和
+/// 设置页的快捷键参考表互相矛盾。Windows/Linux 没有系统菜单栏，命令仍能通过
+/// 应用自己的控件与 keymap 到达（ADR-057 自绘顶栏）。
 #[cfg(target_os = "macos")]
 fn set_app_menu(cx: &mut App) {
-  cx.set_menus([Menu::new("ZhimaTerm").items([
-    MenuItem::os_submenu("服务", SystemMenuType::Services),
-    MenuItem::separator(),
-    MenuItem::action("退出 ZhimaTerm", Quit),
-  ])]);
+  cx.set_menus([
+    Menu::new("ZhimaTerm").items([
+      MenuItem::action("关于 ZhimaTerm", ShowAbout),
+      MenuItem::separator(),
+      MenuItem::action("设置…", OpenSettings),
+      MenuItem::separator(),
+      MenuItem::os_submenu("服务", SystemMenuType::Services),
+      MenuItem::separator(),
+      MenuItem::action("退出 ZhimaTerm", Quit),
+    ]),
+    Menu::new("文件").items([
+      MenuItem::action("新建本地会话", NewSession),
+      MenuItem::action("关闭会话", CloseSession),
+    ]),
+    Menu::new("编辑").items([
+      MenuItem::action("撤销", InputUndo),
+      MenuItem::action("重做", InputRedo),
+      MenuItem::separator(),
+      MenuItem::action("剪切", InputCut),
+      MenuItem::action("拷贝", InputCopy),
+      MenuItem::action("粘贴", InputPaste),
+      MenuItem::action("全选", InputSelectAll),
+    ]),
+    Menu::new("显示").items([
+      MenuItem::action("聚焦会话列表", FocusSidebar),
+      MenuItem::action("运行信息", OpenRunPanel),
+      MenuItem::action("SFTP", ToggleSftp),
+      MenuItem::separator(),
+      MenuItem::action("下一个会话", NextSession),
+      MenuItem::action("上一个会话", PrevSession),
+      MenuItem::separator(),
+      MenuItem::action("终端内搜索", OpenSearch),
+    ]),
+    Menu::new("帮助").items(help_menu_items()),
+  ]);
+}
+
+#[cfg(target_os = "macos")]
+fn help_menu_items() -> Vec<MenuItem> {
+  let mut items = vec![MenuItem::action("快捷键", OpenShortcuts)];
+  // 组件 gallery 只给开发构建：正式用户不需要一个展示内部控件的入口。
+  #[cfg(debug_assertions)]
+  items.push(MenuItem::action("界面组件（调试）", zhimaterm_ui::keys::OpenGallery));
+  items
 }

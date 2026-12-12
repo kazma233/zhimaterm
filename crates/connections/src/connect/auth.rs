@@ -9,7 +9,7 @@ use crate::connections::{SavedConnection, SavedConnections};
 use zhimaterm_session::{SshAuth, SshJump};
 
 use super::parse::expand_home;
-use super::{ConnectForm, Field, FormError};
+use super::{ConnectForm, FormError};
 
 /// 钥匙串失败进底栏（ADR-048 §5 的动作级错误）：保存/迁移是「保存」这个动作
 /// 的一部分，不属于哪个输入框；补法是重试或修系统。
@@ -57,12 +57,7 @@ pub(super) fn form_jump(form: &ConnectForm, cx: &App) -> Result<Option<SshJump>,
     key_passphrase: (!passphrase.is_empty()).then_some(passphrase),
     password: (!password.is_empty()).then_some(password),
   };
-  if auth.is_empty() {
-    return Err(FormError::at(
-      Field::JumpPassword,
-      "跳板机没有认证信息：请启用 ssh-agent、填写私钥文件或密码",
-    ));
-  }
+  // 空口令不拦：会话走到跳板认证时会向 UI 询问（ADR-073）
   let (host, port, user) = form.parse_jump_target(cx)?;
   Ok(Some(SshJump { host, port, user, auth }))
 }

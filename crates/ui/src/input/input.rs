@@ -14,7 +14,8 @@ use gpui::{
 };
 
 use super::core::{TextCore, TextWidget};
-use crate::ui::{panel, ui_rems};
+use crate::text;
+use crate::{panel, ui_rems};
 
 /// 「显示」时框里是空的，取要展示的密文的来源（钥匙串这类外部存储）；
 /// None = 没有可取回的，只切换掩码。
@@ -192,14 +193,16 @@ impl Render for TextInput {
         .child(super::core::TextElement { entity: cx.entity() });
       let masked = self.core.masked;
       base = base.child(text_area).child(
-        panel::clickable(
+        panel::clickable_named(
+          &tokens,
           "input-reveal",
+          if masked { "显示密码" } else { "隐藏密码" },
           cx.listener(move |this, _: &ClickEvent, _, cx| this.toggle_reveal(cx)),
         )
         .flex_none()
         .ml(px(6.))
         .px(px(2.))
-        .text_size(ui_rems(11.))
+        .text_size(ui_rems(text::META))
         .text_color(gpui::rgb(tokens.fg_muted))
         .hover(|style| style.text_color(gpui::rgb(tokens.fg_secondary)))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -294,7 +297,7 @@ impl EntityInputHandler for TextInput {
 #[cfg(test)]
 mod tests {
   use super::TextInput;
-  use crate::ui::input::core::TextWidget;
+  use crate::input::core::TextWidget;
   use gpui::AppContext;
 
   /// 无障碍名称与校验错误同源：可见标签注入名称，错误注入描述。

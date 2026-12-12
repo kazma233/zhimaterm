@@ -68,16 +68,16 @@ impl ZhimaTermApp {
   /// 常显——零分发版也能在线安装，不再是死按钮。
   #[cfg(windows)]
   pub(super) fn open_wsl_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-    // 开会话是外壳的编排动作，经回调注入页面（ADR-007 修订七）。行主体
-    // 点击 = 开会话并收掉管理模态（需求口径 §3.2）：会话落终端标签区，
-    // 模态自动退出，不让用户再按一次 Esc
+    // 开会话是外壳的编排动作，经回调注入页面（ADR-007 修订七）。行内
+    // 「连接」按钮 = 开会话并收掉管理模态（需求口径 §3.2）：会话落终端
+    // 标签区，模态自动退出，不让用户再按一次 Esc
     let on_pick: crate::views::wsl_page::PickAction = Rc::new(|name, window, cx| {
       super::update_app(window, cx, |app, window, cx| {
-        zhimaterm_base::ui::overlay::overlay_close_top(window, cx);
+        zhimaterm_ui::overlay::overlay_close_top(window, cx);
         app.open_wsl_distro(name, window, cx);
       });
     });
-    let font = zhimaterm_base::font::terminal_font(&self.font.family);
+    let font = zhimaterm_ui::font::terminal_font(&self.font.family);
     let page = cx.new(|cx| crate::views::wsl_page::WslManagerPage::new(font, on_pick, cx));
     // 页面构造时自起首屏加载（注册表 + 磁盘占用），先渲染空态不卡入口。
     // 外壳方法已在自身 update 里，入栈必须走 self.overlay_open（无钩子通道）：
@@ -86,8 +86,8 @@ impl ZhimaTermApp {
     cx.notify();
   }
 
-  /// 开一个 WSL 分发版会话（管理模态的行主体点击后到这里）：模态已先被
-  /// pick 回调收掉，会话直接落标签区。
+  /// 开一个 WSL 分发版会话（管理模态行内「连接」按钮点到这里）：模态已先
+  /// 被 pick 回调收掉，会话直接落标签区。
   #[cfg(windows)]
   pub(crate) fn open_wsl_distro(&mut self, distro: &str, window: &mut Window, cx: &mut Context<Self>) {
     self.open_session_with(
@@ -123,6 +123,7 @@ impl ZhimaTermApp {
     let mut views = HashMap::new();
     views.insert(pane, view.clone());
     self.tabs.push(Tab {
+      id: Tab::next_id(),
       tree: PaneTree::new(pane),
       views,
       name,
@@ -345,7 +346,8 @@ impl ZhimaTermApp {
     cx.notify();
   }
 
-  /// ⌘⇧S：在会话与 SFTP 之间切换（再按一次收起）。
+  /// ⌘⇧S：在会话与 SFTP 之间切换（再按一次收起）。SFTP 段始终显示当前
+  /// 聚焦格自己的面板实例；切走再切回不重建。
   pub(super) fn toggle_sftp_segment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
     let segment = if self.sidebar_segment == SidebarSegment::Sftp {
       SidebarSegment::Sessions
@@ -545,7 +547,7 @@ impl ZhimaTermApp {
   pub(crate) fn confirm_close_target(&mut self, target: CloseTarget, window: &mut Window, cx: &mut Context<Self>) {
     // 出栈不归还焦点：关闭路径自己落焦点（丢掉打开前的持有者是对的——
     // 那个会话马上就要没了）
-    zhimaterm_base::ui::overlay::overlay_host(cx).update(cx, |host, cx| {
+    zhimaterm_ui::overlay::overlay_host(cx).update(cx, |host, cx| {
       if host.drop_top() {
         cx.notify();
       }
@@ -754,6 +756,7 @@ mod tests {
       forwards: Vec::new(),
       jump: None,
       credential_id: None,
+      behavior: Default::default(),
     });
     assert_eq!(scrollback_file_for(&ssh, 7), None, "SSH 永不持久化回滚");
   }

@@ -29,3 +29,13 @@
   「松开才算」的一层保险。
 - 新增按钮一律走基座,不再手写 `on_mouse_down`;元素 id 由调用方给(gpui
   的点击状态按元素 id 记账)。
+
+## 修订（2026-12-10，ADR-072）
+
+按钮基座同时是键盘语义基座：`clickable(tokens, id, on_click)` 声明
+`focusable()`、`tab_stop(true)` 与键盘焦点环，元素聚焦后 GPUI 原生把
+Enter/Space 映射成与鼠标相同的 click。鼠标按下在捕获阶段
+`prevent_default`，点击工具栏/侧栏按钮不把输入焦点从终端拿走。
+`CLICKABLE` 手型光标更名为 `LINK_CURSOR`，只用于外部链接；按钮与行使用
+平台默认光标。图标不再用文字字形或 emoji（键位徽章除外），统一走
+`ui::icon` 的 SVG。

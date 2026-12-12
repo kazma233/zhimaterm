@@ -11,10 +11,10 @@ use std::rc::Rc;
 use gpui::prelude::*;
 use gpui::{AnyElement, App, Keystroke, Window, div, px};
 
-use zhimaterm_base::ui::input;
-use zhimaterm_base::ui::overlay::{KeyHandling, ModalView, Species};
-use zhimaterm_base::ui::{WindowAction, card, panel, ui_rems};
 use zhimaterm_session::{ForwardId, ForwardRule};
+use zhimaterm_ui::input;
+use zhimaterm_ui::overlay::{KeyHandling, ModalView, Species};
+use zhimaterm_ui::{WindowAction, card, panel, ui_rems};
 
 use crate::forward_draft::{ForwardKind, ForwardRuleDraft};
 
@@ -124,12 +124,12 @@ impl ModalView for ForwardModal {
     Species::Modal
   }
 
-  fn title(&self) -> Option<String> {
+  fn title(&self) -> Option<gpui::SharedString> {
     Some("添加转发规则".into())
   }
 
   fn content(&self, _window: &Window, cx: &App) -> AnyElement {
-    let tokens = zhimaterm_base::theme::tokens(cx);
+    let tokens = zhimaterm_ui::theme::tokens(cx);
     let form = &self.form;
     let actions = &self.actions;
     let prefix = |text: &'static str| {
@@ -213,7 +213,7 @@ impl ModalView for ForwardModal {
   }
 
   fn footer(&self, cx: &App) -> Option<AnyElement> {
-    let tokens = zhimaterm_base::theme::tokens(cx);
+    let tokens = zhimaterm_ui::theme::tokens(cx);
     self
       .form
       .error()
@@ -222,7 +222,7 @@ impl ModalView for ForwardModal {
   }
 
   fn actions(&self, cx: &App) -> AnyElement {
-    let tokens = zhimaterm_base::theme::tokens(cx);
+    let tokens = zhimaterm_ui::theme::tokens(cx);
     panel::dialog_actions(
       [panel::primary_button(&tokens, "forward-apply", "添加", Some("⏎"), {
         let apply = self.actions.apply.clone();
@@ -241,11 +241,11 @@ impl ModalView for ForwardModal {
   }
 
   fn key_action(&self, key: &Keystroke, _cx: &App) -> KeyHandling {
-    if zhimaterm_base::ui::overlay::bare_key(key) && key.key.eq_ignore_ascii_case("enter") {
+    if zhimaterm_ui::overlay::bare_key(key) && key.key.eq_ignore_ascii_case("enter") {
       let apply = self.actions.apply.clone();
       return KeyHandling::Action(Rc::new(move |window, cx| apply(window, cx)));
     }
-    zhimaterm_base::ui::overlay::default_key_action(key)
+    zhimaterm_ui::overlay::default_key_action(key)
   }
 
   fn focus_ring(&self, cx: &App) -> Vec<gpui::FocusHandle> {
@@ -266,7 +266,7 @@ mod tests {
   use super::*;
 
   fn font_for_test() -> gpui::Font {
-    zhimaterm_base::font::terminal_font("monospace")
+    zhimaterm_ui::font::terminal_font("monospace")
   }
 
   #[gpui::test]

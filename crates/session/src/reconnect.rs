@@ -69,19 +69,24 @@ pub struct ReconnectPlanner {
   reconnectable: bool,
   /// 已完成的自动尝试次数；成功连接即归零
   attempts: u32,
+  /// 自动重连上限（ADR-073）：连接级配置，0 = 不自动重连
+  max_attempts: u32,
   /// 下次自动重连的时刻；None = 没有进行中的自动重连
   plan: Option<Instant>,
 }
 
 impl ReconnectPlanner {
-  pub const MAX_ATTEMPTS: u32 = 5;
+  /// 缺省上限（旧调用与测试用；ADR-013 原值）。
+  pub const DEFAULT_ATTEMPTS: u32 = 5;
 
   /// `reconnectable`：会话是否有可原地重连的目标（SSH 有、本地无）。
-  pub fn new(reconnectable: bool) -> Self {
+  /// `max_attempts`：连接级上限，0 = 关闭自动重连。
+  pub fn new(reconnectable: bool, max_attempts: u32) -> Self {
     Self {
       ever_authenticated: false,
       reconnectable,
       attempts: 0,
+      max_attempts,
       plan: None,
     }
   }
@@ -151,7 +156,7 @@ impl ReconnectPlanner {
     Some(AutoReconnectState {
       seconds_left: next_at.checked_duration_since(now)?.as_secs(),
       attempt: self.attempts + 1,
-      max_attempts: Self::MAX_ATTEMPTS,
+      max_attempts: self.max_attempts,
     })
   }
 
@@ -160,12 +165,17 @@ impl ReconnectPlanner {
     self.plan.is_some()
   }
 
+  /// 连接级上限（ADR-073）：结束文案与倒计时展示共用。
+  pub fn max_attempts(&self) -> u32 {
+    self.max_attempts
+  }
+
   fn schedule(&mut self, now: Instant) -> ScheduleOutcome {
     if !self.ever_authenticated || !self.reconnectable {
       self.plan = None;
       return ScheduleOutcome::Ineligible;
     }
-    if self.attempts >= Self::MAX_ATTEMPTS {
+    if self.attempts >= self.max_attempts {
       self.plan = None;
       return ScheduleOutcome::Exhausted;
     }
@@ -214,7 +224,7 @@ mod tests {
   /// 退避全链：断线 → 1s → 失败 → 2s → 4s → 8s → 16s → 用尽。
   #[test]
   fn backoff_advances_1_2_4_8_16_then_exhausts() {
-    let mut planner = ReconnectPlanner::new(true);
+    let mut planner = ReconnectPlanner::new(true, ReconnectPlanner::DEFAULT_ATTEMPTS);
     planner.started();
     let base = Instant::now();
     let mut elapsed = 0;
@@ -250,7 +260,7 @@ mod tests {
   /// 首次连接失败不自动重试（防爆破）：资格守门，从未认证成功就没有计划。
   #[test]
   fn first_failure_without_authentication_never_schedules() {
-    let mut planner = ReconnectPlanner::new(true);
+    let mut planner = ReconnectPlanner::new(true, ReconnectPlanner::DEFAULT_ATTEMPTS);
     let now = Instant::now();
     assert_eq!(
       planner.connect_failed(now),
@@ -269,7 +279,7 @@ mod tests {
   /// 真 bug：用户 exit 也自动重连）。
   #[test]
   fn voluntary_exits_stay_ended() {
-    let mut planner = ReconnectPlanner::new(true);
+    let mut planner = ReconnectPlanner::new(true, ReconnectPlanner::DEFAULT_ATTEMPTS);
     planner.started();
     let now = Instant::now();
     assert_eq!(planner.exited(ExitReason::ShellExit, now), ScheduleOutcome::Ineligible);
@@ -280,7 +290,7 @@ mod tests {
   /// 本地格没有可重连的目标：任何事件都不排计划。
   #[test]
   fn unreconnectable_sessions_never_schedule() {
-    let mut planner = ReconnectPlanner::new(false);
+    let mut planner = ReconnectPlanner::new(false, ReconnectPlanner::DEFAULT_ATTEMPTS);
     planner.started();
     assert_eq!(
       planner.exited(ExitReason::ConnectionLost, Instant::now()),
@@ -292,7 +302,7 @@ mod tests {
   /// 重连成功（Started）：计数归零，新一轮从 1 秒起满额退避。
   #[test]
   fn successful_reconnect_restores_full_budget() {
-    let mut planner = ReconnectPlanner::new(true);
+    let mut planner = ReconnectPlanner::new(true, ReconnectPlanner::DEFAULT_ATTEMPTS);
     planner.started();
     let base = Instant::now();
     // 消耗两次尝试（等过 1s 与 2s）
@@ -310,7 +320,7 @@ mod tests {
   /// Esc 取消：清掉进行中的计划并反馈发生过；没有计划时不误报。
   #[test]
   fn user_cancel_clears_the_plan_once() {
-    let mut planner = ReconnectPlanner::new(true);
+    let mut planner = ReconnectPlanner::new(true, ReconnectPlanner::DEFAULT_ATTEMPTS);
     planner.started();
     planned(&mut planner, Instant::now());
     assert!(planner.user_cancel(), "有计划时应反馈已取消");
@@ -321,7 +331,7 @@ mod tests {
   /// R 手动：清计数、清计划，下一次失败从 1 秒满额起步。
   #[test]
   fn user_manual_resets_budget_for_immediate_retry() {
-    let mut planner = ReconnectPlanner::new(true);
+    let mut planner = ReconnectPlanner::new(true, ReconnectPlanner::DEFAULT_ATTEMPTS);
     planner.started();
     let base = Instant::now();
     planned(&mut planner, base);
@@ -339,7 +349,7 @@ mod tests {
   #[test]
   fn watchdog_fires_only_for_stalled_remote_handshake() {
     let base = Instant::now();
-    let mut planner = ReconnectPlanner::new(true);
+    let mut planner = ReconnectPlanner::new(true, ReconnectPlanner::DEFAULT_ATTEMPTS);
     planner.started();
     assert_eq!(
       planner.tick(base + CONNECT_WATCHDOG, connecting(false, false, base)),
@@ -364,7 +374,7 @@ mod tests {
       TickOutcome::Idle
     );
     // 未认证成功的会话触发看门狗也排不了计划（资格守门）
-    let mut never_connected = ReconnectPlanner::new(true);
+    let mut never_connected = ReconnectPlanner::new(true, ReconnectPlanner::DEFAULT_ATTEMPTS);
     assert_eq!(
       never_connected.tick(base + CONNECT_WATCHDOG * 2, connecting(false, false, base)),
       TickOutcome::WatchdogFired(ScheduleOutcome::Ineligible)
@@ -375,7 +385,7 @@ mod tests {
   /// 到点边界的精度：毫秒级早一点不发起，到秒发起。
   #[test]
   fn tick_fires_only_at_or_after_the_planned_instant() {
-    let mut planner = ReconnectPlanner::new(true);
+    let mut planner = ReconnectPlanner::new(true, ReconnectPlanner::DEFAULT_ATTEMPTS);
     planner.started();
     let base = Instant::now();
     planned(&mut planner, base);
@@ -389,7 +399,7 @@ mod tests {
   /// 倒计时折算：剩余秒数、即将第几次、上限；无计划为 None。
   #[test]
   fn display_reports_seconds_attempt_and_cap() {
-    let mut planner = ReconnectPlanner::new(true);
+    let mut planner = ReconnectPlanner::new(true, ReconnectPlanner::DEFAULT_ATTEMPTS);
     planner.started();
     assert_eq!(planner.display(Instant::now()), None, "没有计划没有倒计时");
     let base = Instant::now();
@@ -411,6 +421,32 @@ mod tests {
         seconds_left: 2,
         attempt: 2,
         max_attempts: 5,
+      })
+    );
+  }
+
+  /// 连接级上限（ADR-073）：0 = 不自动重连；非 0 时倒计时展示同一份值。
+  #[test]
+  fn max_attempts_is_injected_and_zero_disables_auto_reconnect() {
+    let mut disabled = ReconnectPlanner::new(true, 0);
+    disabled.started();
+    assert_eq!(
+      disabled.exited(ExitReason::ConnectionLost, Instant::now()),
+      ScheduleOutcome::Exhausted,
+      "0 次直接不排计划"
+    );
+    assert!(!disabled.has_plan());
+
+    let mut custom = ReconnectPlanner::new(true, 3);
+    custom.started();
+    let base = Instant::now();
+    planned(&mut custom, base);
+    assert_eq!(
+      custom.display(base),
+      Some(super::AutoReconnectState {
+        seconds_left: 1,
+        attempt: 1,
+        max_attempts: 3,
       })
     );
   }

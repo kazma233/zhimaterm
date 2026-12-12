@@ -68,6 +68,7 @@ impl ZhimaTermApp {
         views.insert(pane, view);
       }
       self.tabs.push(Tab {
+        id: Tab::next_id(),
         tree,
         views,
         name: tab.name.clone(),
@@ -563,6 +564,7 @@ mod tests {
       forwards: Vec::new(),
       jump: None,
       credential_id: None,
+      behavior: Default::default(),
     });
     assert!(
       super::super::sessions::agent_record_file_for(&ssh, 7).is_none(),

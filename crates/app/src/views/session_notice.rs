@@ -7,11 +7,12 @@
 use gpui::prelude::*;
 use gpui::{App, Entity, Window, div, px};
 
-use zhimaterm_base::theme::UiTokens;
-use zhimaterm_base::ui::WindowAction;
-use zhimaterm_base::ui::input::TextInput;
-use zhimaterm_base::ui::{panel, ui_rems};
 use zhimaterm_session::TrustRequest;
+use zhimaterm_ui::WindowAction;
+use zhimaterm_ui::input::TextInput;
+use zhimaterm_ui::text;
+use zhimaterm_ui::theme::UiTokens;
+use zhimaterm_ui::{panel, ui_rems};
 
 /// 自动重连的展示数据；剩余秒数由每秒时钟现算。
 #[derive(Clone, Copy)]
@@ -51,7 +52,7 @@ fn block(tokens: &UiTokens, tone: Tone) -> gpui::Div {
     .flex_col()
     .gap(px(8.))
     .whitespace_normal()
-    .text_size(ui_rems(12.))
+    .text_size(ui_rems(text::BODY))
     .text_color(gpui::rgb(tokens.fg))
 }
 
@@ -225,6 +226,7 @@ pub fn write_error(tokens: &UiTokens, status: &str, close: WindowAction) -> gpui
 pub fn password(
   tokens: &UiTokens,
   input: &Entity<TextInput>,
+  account: Option<&zhimaterm_session::PasswordAccount>,
   on_answer: impl Fn(Option<String>, &mut App) + Clone + 'static,
 ) -> gpui::Div {
   let confirm = on_answer.clone();
@@ -233,11 +235,16 @@ pub fn password(
   let confirm = move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
     confirm(Some(input_for_confirm.read(cx).text().to_owned()), cx);
   };
+  let who = account
+    .map(|account| format!("{}@{}:{} ", account.user, account.host, account.port))
+    .unwrap_or_default();
   block(tokens, Tone::Warn)
     .child(title(tokens, "连接需要密码"))
     .child(body(
       tokens,
-      "前面的认证方式没有成功。这里输入的密码只用于本次连接、不会保存；想下次免输，到连接表单里输入一次。",
+      &format!(
+        "{who}前面的认证方式没有成功。这里输入的密码只用于本次连接、不会保存；目标密码想下次免输，到连接表单里输入一次；跳板密码每次连接都要重新输入。"
+      ),
     ))
     .child(input.clone())
     .child(

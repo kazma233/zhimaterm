@@ -4,20 +4,17 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.98"
 license = "MIT"
-description = "ZhimaTerm 基础层：配置路径、输入语义、字体、主题、通用组件与唤醒管道"
+description = "ZhimaTerm 基础层：配置路径、诊断、输入语义、主题纯数据与唤醒管道（零 UI 框架依赖）"
 
 [dependencies]
 anyhow = "1"
 chrono = "0.4"
-gpui = { package = "gpui-pre", version = "=0.3.12" }
-log = "0.4"
+# std feature 提供 set_boxed_logger（diagnostics 初始化与 ghostty 测试捕获用）；
+# 此前由 gpui 的传递依赖启用，base 摘除 UI 框架依赖后需显式声明
+log = { version = "0.4", features = ["std"] }
 serde = { version = "1", default-features = false }
 serde_json = "1"
 smol = "2"
-unicode-segmentation = "1"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
-
-[dev-dependencies]
-gpui = { package = "gpui-pre", version = "=0.3.12", features = ["test-support"] }

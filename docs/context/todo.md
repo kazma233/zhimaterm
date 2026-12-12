@@ -9,108 +9,37 @@ perf-acceptance §5、mobaxterm-gap-and-priorities，现以本文件为唯一入
 
 具体步骤见 `manual-acceptance.md`（该文件全空后删除）：
 
-- Windows cwd 恢复、新开格不恢复旧输出、probe argv/可执行路径三项（2026-10-22 小节）。
-- 探针结束进程（2026-10-28 小节，ADR-028 修订；macOS 已实机验收通过，
-  Linux/Windows 剩余两端各验一遍，无机器时可跳过——类型已交叉 check）。
-- 自动重连倒计时逐秒递减（2026-10-29 小节）。
-- 侧栏会话行重命名（2026-10-27 小节，ADR-047）。
-- 连接弹窗列表优先与连接名称（2026-10-27 小节，ADR-048）。
-- 输入即保存与钥匙串读取时机（2026-10-29 小节，ADR-018/048 修订）。
-- 连接期密码回退（2026-10-29 小节，ADR-018/048 修订）。
-- 询问门与身份随行（2026-10-29 小节，ADR-018 修订补记；键盘交互-only 形态
-  优先真机验收，测试容器改制只作降级路径）。
-- 窗口顶栏与侧栏动作行（2026-11-16 小节，ADR-057 及修订）：macOS 全套
-  （红绿灯留位、拖拽/双击、搜索过滤、图标入口、几何往返、全屏切换）；
-  Windows/Linux 实机验证与冒烟步骤见小节。
-- 终端搜索条位置（2026-11-16 小节，ADR-015 修订）：右上角浮动条的人工
-  验收（不挤占网格、增量搜索与 Esc 语义不变）。
-- 左栏三段与内联提示（2026-12-03 小节，ADR-067）：Windows 实机已用隔离
-  `ZHIMATERM_CONFIG_DIR` + 自建 WSL sshd 走通分段点击/快捷键、信任与密码
-  内联提示、运行监控、SFTP 浏览/新建/删除/历史圆点/历史模态、复制 toast、
-  断线自动重连与关闭按钮、656×400 最小窗口；剩余仅 SFTP 原生选择器上传/
-  下载与 toast 自动消失的逐秒观察。
-- 2026-11-17 批次（ADR-058/059，ADR-015/023/055 修订）：格右上角动作
-  图标行（三个图标动作生效、满 8 格拆分钮禁用、tooltip 与 hover；点哪格
-  拆哪格、搜索开在本格）；搜索条与转发卡片下移后不与动作行重叠；右键
-  菜单只剩两个拆分项；设置模态「打开设置文件」按钮（动作区与冻结横幅
-  两处）在配置的编辑器里打开 settings.json；打开设置模态重读盘上值
-  （手改 settings.json 后预填可见、应用不覆盖外部改动；修好坏文件后
-  冻结解除）；连字开关即时生效（Fira Code 看 `->`）、字体特性非法输入
-  报错、合法输入（如 `zero 1`）应用后生效。
-  已验证部分：图标行在 macOS 实机渲染正确（三个图标形状与位置）；
-  「打开设置文件」按钮与连字开关的存在/点击由渲染级测试守住
-  （`the_settings_modal_renders_the_new_controls_and_the_open_file_button`）。
-  连字成形的实测结论（2026-11-17，ADR-059 已知限制段）：macOS CoreText
-  整形对 calt 完全不应用（默认与显式 calt=1 都逐字符），连字开关在
-  macOS 两态同显——上游/平台限制，非设置实现缺陷；连字测试方法：字形
-  数判据（`->` 成形 = 1 字形，逐字符 = 2 字形），生产侧经网格绘制探针
-  或独立 CTLine 实验取证（`cargo test` 环境 gpui 字体枚举为空，整形
-  无法在单测里验证）。
-  未验证：Windows（DirectWrite）与 Linux 上连字开关/字体特性是否有
-  可见效果，待实机验证——方法同上（字形数判据）；tooltip 文案、满格
-  禁用态的实机观感需真人过一遍。
-  2026-11-25 更新：格右上角动作行与终端右键菜单已由 ADR-063 退役，
-  本批次中动作行/右键菜单相关的验收项作废；搜索条与转发卡片回到右上角
-  8px，右键改为转发前台程序。
-- 分屏焦点描边与网格留白（2026-11-25，ADR-064）：多格切焦点时 2px 描边
-  跟随且框住整格（含停靠面板与状态底栏）、单格不显示；网格四周 6px 留白
-  在单格/分屏/SFTP 与状态底栏在场时不遮挡文字；切焦点不触发 PTY 重排；
-  点击留白只聚焦；回看标记在左侧留白内、颜色随主题 accent（明度偏一档）、
-  沿实际滚动方向 10 行渐隐拖尾，停止滚动 1s 内整体淡出消失。
-- kitty 图像协议静态图（2026-11-29，ADR-065，ghostty 后端）——2026-11-30
-  Windows 实机验收过半（SSH 会话 + 自写发射器替代未安装的 `chafa`/`timg`，
-  记录见 platform-verification）。已过：RGB 直传看图（色彩/位置/尺寸）、
-  缺省动作仅传输不显示、滚出视口消失与回看重绘、`vim`/`top` 零回归、
-  备用屏隔离与退出恢复、动图停在首帧不闪不崩、alacritty 后端静默忽略。
-  验收暴露的两处缺口（启动格像素、PNG 解码钩子）当日已修（ADR-065 修订段
-  1/2）。剩余待真人过（步骤见
-  `manual-acceptance.md` 2026-11-30 小节；Windows 上必须走 SSH 会话）：
-  `chafa`/`timg` 实机口径；分层 z 序、裁剪矩形、分块大图、删除命令的
-  画面级效果（模型层已并入契约测试）；应用内 WSL 会话确认只有文本；
-  macOS/Linux 实机。
-- PowerShell 下「cd 后退出」的目录恢复：ADR-070 已提供默认开启的会话级
-  OSC 7 prompt 包装（不改 `$PROFILE`）；待 Windows 实机用 PowerShell 5.1/7
-  验收开启/关闭两种状态。
-- Agent 会话恢复（ADR-069）：Pi 1.7+ 发一条消息后退出应用 → 重启 →
-  网格下方出现恢复提示 → 点「恢复」回到原会话；点「忽略」后记录删除；
-  带 `-t read` 等自定义限制参数的 Pi 不提供自动恢复；关闭设置后目录清空。
-  三平台各过一遍（Windows 还需确认 `OSC7577_TOKEN` 经 ConPTY 继承）。
-  2026-12-05：Claude Code/Codex/Grok/OpenCode 的显式安装 hook 通道已落地
-  （独立 `agent-hooks` 状态、helper、设置页逐工具安装/卸载），恢复用基础
-  resume 模板；7577 与 hook 按 `captured_at` 取新、时间相同 7577 优先，hook
-  SessionEnd 不要求 cwd。人工验收待过：四工具各跑一次安装/重启提示/忽略/
-  卸载，Codex 额外确认 `/hooks` 信任步骤；同格旧 Pi + 新 Claude 的取新规则、
-  卸载后不再提示、Unix 配置 mode 保持。实测载荷见
-  `docs/context/agent-hooks-experiment.md`。
+- 连接编辑模态分页与每条连接行为设置（ADR-073）剩余：各页滚动位置、高级页
+  键盘换档/TERM、既有条目删除菜单、跳板密码会话内询问、私钥口令限制、
+  保活/重连/超时/TERM/压缩与备注、SFTP 段复用。
+- 窗口顶栏与侧栏动作行剩余：macOS 全套；Windows 关闭钮悬停红底与最小化；
+  Linux 平台验证。
+- 终端搜索条位置剩余：分屏聚焦格；正则开关与「正则无效」文案。
+- 左栏三段剩余：SFTP 原生选择器上传/下载、toast 自动消失逐秒观察、
+  本地探针切段停采样的线程级观察。
+- 2026-11-17 批次剩余：Windows/Linux 连字开关与字体特性实机（字形数判据）。
+- 分屏焦点描边与网格留白剩余：点击留白只聚焦、切焦点不重排、回看滚动标记、
+  搜索/转发/运行/SFTP/提示块不被遮挡。
+- kitty 图像协议静态图剩余：`chafa`/`timg` 实机口径；分层 z 序、裁剪矩形、
+  分块大图、删除命令的画面级效果；应用内 WSL 会话只有文本；macOS/Linux 实机。
+- PowerShell cwd 同步剩余：含空格路径、注册表路径不落工作区、`$PROFILE` 未改、
+  关闭后新会话回 PEB 行为。
+- Agent 会话恢复（ADR-069）与 Agent hooks 实际安装/重启提示/忽略/卸载：
+  Pi/Claude/Codex/Grok/OpenCode 各过一遍，Codex 额外确认 `/hooks` 信任；
+  同格旧 Pi + 新 Claude 的取新规则、Unix 配置 mode 保持。
+- WSL 管理剩余：稀疏 VHD 开/关、调整磁盘大小、移动的真实执行；命令进行中
+  禁用态；关停 WSL / 强制关停的实际执行与确认。
 
 ## 平台验证
 
 - macOS 手工冒烟：键位惯例、菜单、字体回退、探针面板实机显示（libproc 修复后
   需重启应用确认；lsof unverified）。
 - Linux 侧只记录过 `cargo check --all-targets`（2026-10-18），`cargo test` 与 perf
-  套件在 Linux 的运行记录缺失（unverified）。2026-10-21 批次起的新 `#[cfg]` 分叉
-  （ConPTY cwd 覆盖、`LocalShell::Program` 的 Windows 启动分支、WSL 格持久化恢复、
-  2026-10-22 的 peb/probe 改动）Windows 侧已随当日 `cargo check --all-targets` +
-  `cargo test` 全量验证；Linux 侧仍缺一次同款验证（本机 Linux 交叉 check 卡在
-  wayland 系统依赖）。
-- 2026-10-22 技术债批次（settings 测试 fixture 按平台取路径、known_hosts 文件锁
-  与原子写，详见 ADR-002 落盘串行化段）macOS 已全量 `cargo test`（326 过 0 挂）；
-  含 `#[cfg]` 分叉与 std 文件锁，Windows 待实机 `cargo check --all-targets` +
-  `cargo test`——此前失败的 5 个 settings 用例应转绿，known_hosts 的 4 个新用例
-  （合并、幂等、锁互斥 ×1 + forget 原有 2 个）应同过。
-- 2026-10-23 之后的批次（连接弹窗列表优先、侧栏重命名、探针结束进程与详情弹层、
-  连接期密码询问全链路、gpui-pre 0.3.10 升级）只在本机（macOS）验证过；
-  Windows/Linux 无实机记录（Windows 侧编译门控 unverified）。
-- 2026-12-03 ADR-067 收尾：Windows 实机 `cargo test --workspace` 中
-  app/base/local/recording 全过；`zhimaterm-session` 的 5 个本地 shell e2e
-  （double_click_selection、pointer_shape、selection_copy、sessions_keep、
-  local_scrollback）在干净 HEAD 上同样失败（PowerShell 下 `printf` 用例不走
-  本地 shell 命令语义），属既有平台环境问题，与本次布局改动无关。
-- 窗口顶栏（ADR-057，2026-11-16）：macOS 全量收尾检查通过；Windows/Linux
-  分支（caption 按钮、Client 装饰请求与按钮渲染）是同源 gpui API 的统一代码，
-  rustc/clippy 在 macOS 侧已过，但两平台均未编译与实机验证——待 Windows/
-  Linux 桌面各跑一遍 `cargo check --all-targets` + 冒烟（步骤见
-  `manual-acceptance.md` 窗口顶栏小节）。Linux CSD 的阴影/圆角精修
+  套件在 Linux 的运行记录缺失（unverified）；含 ConPTY/PEB 等平台分叉的
+  功能 Linux 侧仍缺一次同款构建与实机验证（本机 Linux 交叉 check 卡在 wayland
+  系统依赖）。
+- 窗口顶栏（ADR-057）：Linux 分支待一次 `cargo check --all-targets` + 实机冒烟
+  （caption 按钮、Client 装饰、拖拽/双击/缩放）；Linux CSD 的阴影/圆角精修
   （`set_client_inset`/`set_client_corner_radii`）后置。
 - 遗留（2026-11-16 发现，先于顶栏批次存在）：`wsl::tests::wsl2_size_reads_ext4_vhdx`
   与 `wsl1_size_sums_directory` 在 macOS 上失败（干净 main 同样失败，
@@ -122,19 +51,6 @@ perf-acceptance §5、mobaxterm-gap-and-priorities，现以本文件为唯一入
   验证（表格对齐、TUI、IME、SSH 长尾；Windows 已于同日实机过探针三内核
   对照，见 platform-verification）；验证通过后把默认后端从 alacritty 切到
   ghostty（切默认是单独决策，需先更新 ADR-060 再动行为）。
-- 2026-11-30/12-01（Windows，kitty 图像验收批次）：清理诊断代码并修缺口后
-  `cargo fmt` 通过、clippy（含 bindgen-tool 目标）0 warning；`cargo test
-  --workspace` 中 `zhimaterm-session` 的本地 PowerShell `session_e2e` 失败
-  6 例：`sessions_keep_independent_state`、
-  `pointer_shape_follows_mouse_reporting`、
-  `runtime_switch_pauses_and_resumes_without_backfill`、
-  `double_click_selects_the_word_under_the_pointer`、
-  `selection_copy_round_trips_through_the_worker`、
-  `local_scrollback_is_restored_by_the_next_session`。根因已查清（详述见
-  `manual-acceptance.md`「Windows 实机测试的相邻问题」）：上一条命令的输出
-  出现后约 10–30ms 内送入的回车被 Windows PowerShell 的行编辑器丢弃；与本仓
-  代码无关，`--test-threads=1` 仍失败。待定用例如何适配（键入下一条前等
-  提示符就绪）。
 
 ## 功能池 P2 剩余
 

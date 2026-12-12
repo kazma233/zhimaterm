@@ -1,9 +1,10 @@
 //! SSH 连接表单：目标解析、认证信息、转发规则、表单与连接弹窗的渲染。
 //!
-//! 弹窗是列表优先的两视图（ADR-048）：默认只列已保存的连接，行上「连接」直接连；
-//! 行上的「编辑」与底栏「新建连接」才进入编辑视图（表单）。表单只是采集输入，
-//! 连接与信任判定都在 worker 里（见 ADR-002）：密码与私钥口令随会话配置一次性
-//! 交给会话线程，只活在内存里；路径与口令都不写进任何配置。
+//! 弹窗是列表优先的两层模态（ADR-048 及其修订）：列表模态默认只列已保存的
+//! 连接，行上「连接」直接连；行主体点击与底栏「新建连接」在浮层栈上叠开
+//! 编辑模态（表单）。表单只是采集输入，连接与信任判定都在 worker 里
+//! （见 ADR-002）：密码与私钥口令随会话配置一次性交给会话线程，只活在
+//! 内存里；路径与口令都不写进任何配置。
 //! 认证信息可叠加（ADR-010）：agent 开关、私钥文件、密码互不排斥；
 //! 转发规则（ADR-011）与 agent 转发开关（ADR-012）随连接配置编辑。
 //! 渲染层通过 [`ModalActions`] 回调改应用状态，不接触应用实体。
@@ -23,15 +24,15 @@ mod view;
 mod tests;
 
 pub use target::target_of_saved;
-pub use view::{ConnectModal, ConnectView, ModalActions, SavedAction};
+pub use view::{ConnectEditModal, ConnectModal, EditActions, ModalActions, SavedAction};
 
 use std::rc::Rc;
 
 use gpui::{App, AppContext as _, Context, Entity, FocusHandle, Font};
 
 use crate::connections::{SavedConnection, SavedForward, SavedJump};
-use zhimaterm_base::ui::input::TextInput;
 use zhimaterm_session::SshTarget;
+use zhimaterm_ui::input::TextInput;
 
 use crate::forward_draft::{ForwardKind, ForwardRuleDraft, parse_port};
 
@@ -53,6 +54,7 @@ struct EditBaseline {
   jump_password: String,
   password: String,
   key_path: String,
+  term: String,
 }
 
 /// 输入框文字相对基线是否变了（变了就更新基线）。`False` = 这次通知不是用户
@@ -87,6 +89,136 @@ pub enum ConnectToggle {
   JumpEnabled,
   /// 跳板的本地 ssh-agent 开关
   JumpUseAgent,
+  /// SSH 压缩（ADR-073）
+  Compression,
+}
+
+/// 编辑模态的顶部 tab（ADR-073）：一页只画一类，声明顺序即 tab 顺序，
+/// 也是校验顺序。目标页含名称 / 主机 / 端口 / 用户 / 备注。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ConnectTab {
+  Target,
+  Auth,
+  Jump,
+  Forward,
+  Advanced,
+}
+
+impl ConnectTab {
+  pub const ALL: [Self; 5] = [Self::Target, Self::Auth, Self::Jump, Self::Forward, Self::Advanced];
+
+  pub fn title(self) -> &'static str {
+    match self {
+      Self::Target => "目标",
+      Self::Auth => "认证",
+      Self::Jump => "跳板",
+      Self::Forward => "转发",
+      Self::Advanced => "高级",
+    }
+  }
+
+  /// 元素 id 与测试锚点用；与 [`Self::ALL`] 的下标一致。
+  pub fn index(self) -> usize {
+    self as usize
+  }
+}
+
+/// 行为设置的固定档位（ADR-073）：值域与标签一一对应；存的是值，界面用
+/// 下标选中。旧档 / 手改文件落在档位之外时回落到默认值的下标。
+pub const KEEPALIVE_VALUES: [u32; 5] = [0, 15, 30, 60, 120];
+pub const KEEPALIVE_LABELS: [&str; 5] = ["关", "15 秒", "30 秒", "60 秒", "120 秒"];
+pub const RECONNECT_VALUES: [u32; 5] = [0, 1, 3, 5, 10];
+pub const RECONNECT_LABELS: [&str; 5] = ["关", "1 次", "3 次", "5 次", "10 次"];
+pub const TIMEOUT_VALUES: [u32; 5] = [15, 30, 45, 60, 120];
+pub const TIMEOUT_LABELS: [&str; 5] = ["15 秒", "30 秒", "45 秒", "60 秒", "120 秒"];
+
+/// 值 → 档位下标；不在档位里的值回落到 `fallback`。
+fn preset_index(values: &[u32], value: u32, fallback: usize) -> usize {
+  values
+    .iter()
+    .position(|candidate| *candidate == value)
+    .unwrap_or(fallback)
+}
+
+/// 预设档位的语义字段（tab / 焦点环 / 键盘步进共用）。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ConnectPreset {
+  Keepalive,
+  Reconnect,
+  Timeout,
+}
+
+/// 一个档位组的全部事实：取值表、标签、默认值、读写字段与焦点句柄。
+/// 五处（值 / 下标 / 选中 / 左右步进 / 焦点）共用这一份，改档位只动这里。
+struct PresetSpec {
+  values: &'static [u32],
+  labels: &'static [&'static str],
+  default: u32,
+  get: fn(&ConnectForm) -> u32,
+  set: fn(&mut ConnectForm, u32),
+  focus: fn(&ConnectForm) -> FocusHandle,
+}
+
+pub fn preset_labels(preset: ConnectPreset) -> &'static [&'static str] {
+  preset_spec(preset).labels
+}
+
+fn preset_spec(preset: ConnectPreset) -> PresetSpec {
+  match preset {
+    ConnectPreset::Keepalive => PresetSpec {
+      values: &KEEPALIVE_VALUES,
+      labels: &KEEPALIVE_LABELS,
+      default: crate::connections::DEFAULT_KEEPALIVE_SECS,
+      get: |form| form.keepalive_secs,
+      set: |form, value| form.keepalive_secs = value,
+      focus: |form| form.keepalive_focus.clone(),
+    },
+    ConnectPreset::Reconnect => PresetSpec {
+      values: &RECONNECT_VALUES,
+      labels: &RECONNECT_LABELS,
+      default: crate::connections::DEFAULT_RECONNECT_ATTEMPTS,
+      get: |form| form.reconnect_attempts,
+      set: |form, value| form.reconnect_attempts = value,
+      focus: |form| form.reconnect_focus.clone(),
+    },
+    ConnectPreset::Timeout => PresetSpec {
+      values: &TIMEOUT_VALUES,
+      labels: &TIMEOUT_LABELS,
+      default: crate::connections::DEFAULT_CONNECT_TIMEOUT_SECS,
+      get: |form| form.connect_timeout_secs,
+      set: |form, value| form.connect_timeout_secs = value,
+      focus: |form| form.timeout_focus.clone(),
+    },
+  }
+}
+
+/// 非文本控件的 Enter 分派（ADR-072/073）：焦点在复选框或标题菜单上时，
+/// Enter 执行该控件而不是保存表单。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ConnectControl {
+  Compression,
+  UseAgent,
+  ForwardAgent,
+  JumpEnabled,
+  JumpUseAgent,
+  DeleteMenu,
+  PickKeyFile,
+  AddForward,
+}
+
+impl ConnectControl {
+  /// 复选框类控件的 Enter 语义统一折算成 `ConnectToggle`；其余控件
+  /// （菜单、选文件、添加转发）由调用方单独分派。
+  pub fn toggle(self) -> Option<ConnectToggle> {
+    match self {
+      Self::Compression => Some(ConnectToggle::Compression),
+      Self::UseAgent => Some(ConnectToggle::UseAgent),
+      Self::ForwardAgent => Some(ConnectToggle::ForwardAgent),
+      Self::JumpEnabled => Some(ConnectToggle::JumpEnabled),
+      Self::JumpUseAgent => Some(ConnectToggle::JumpUseAgent),
+      Self::DeleteMenu | Self::PickKeyFile | Self::AddForward => None,
+    }
+  }
 }
 
 /// 校验错误落在哪：单字段的贴在该字段标签右侧（错误状态挂在 `TextInput` 上，
@@ -104,6 +236,8 @@ pub enum Field {
   JumpTarget,
   JumpUser,
   JumpPassword,
+  /// 远端 TERM（ADR-073）：空值回退默认
+  Term,
   /// 第几条转发规则草稿：规则行没有标签，错误画在规则盒子里
   Forward(usize),
 }
@@ -156,12 +290,20 @@ impl FormError {
 pub struct ConnectForm {
   /// 连接名称（ADR-048）：可选，列表行与新建标签的标题；留空回退目标串
   name: Entity<TextInput>,
+  /// 备注（ADR-073）：可空，列表行第三行展示
+  note: Entity<TextInput>,
   host: Entity<TextInput>,
   port: Entity<TextInput>,
   user: Entity<TextInput>,
   password: Entity<TextInput>,
   key_path: Entity<TextInput>,
   key_passphrase: Entity<TextInput>,
+  /// 远端 TERM（ADR-073）：预填 xterm-256color，可自定义
+  term: Entity<TextInput>,
+  /// 当前页（ADR-073）：打开/载入恒落目标页
+  tab: ConnectTab,
+  /// tab bar 的焦点：持焦时 ←/→ 切页，位于焦点环首位
+  tab_focus: FocusHandle,
   /// 本地 ssh-agent 是否参与认证（ADR-010，默认开）
   use_agent: bool,
   /// agent 转发开关（ADR-012，默认关）
@@ -176,12 +318,36 @@ pub struct ConnectForm {
   jump: JumpInputs,
   /// 转发规则草稿（ADR-011）
   forwards: Vec<ForwardRuleDraft>,
+  /// 行为设置（ADR-073）：只影响下次连接
+  keepalive_secs: u32,
+  reconnect_attempts: u32,
+  connect_timeout_secs: u32,
+  compression: bool,
+  /// 非文本控件的焦点：预设档位组、复选框、选择文件与标题菜单。
+  /// 文本输入的句柄由各自实体持有。
+  keepalive_focus: FocusHandle,
+  reconnect_focus: FocusHandle,
+  timeout_focus: FocusHandle,
+  compression_focus: FocusHandle,
+  use_agent_focus: FocusHandle,
+  forward_agent_focus: FocusHandle,
+  jump_enabled_focus: FocusHandle,
+  jump_use_agent_focus: FocusHandle,
+  pick_key_focus: FocusHandle,
+  add_forward_focus: FocusHandle,
+  menu_focus: FocusHandle,
+  /// 标题行「⋯」菜单（ADR-073）：只放删除；游标与按钮 bounds 用于键盘与锚定
+  delete_menu_open: bool,
+  delete_menu_cursor: zhimaterm_ui::menu::MenuCursor,
+  delete_menu_bounds: Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
   /// 正在编辑的条目 id（ADR-018 修订）：钥匙串「显示/补填」按它取凭据，
   /// 保存沿它原位替换。新建态为 None，保存成功后带上新条目的 id。
   editing_id: Option<String>,
   /// 底栏错误：段级组合校验（认证信息不够）与动作失败（落盘、钥匙串读写
   /// 这类）。单字段的错误挂在各自的输入框上，不经过这里
   error: Option<String>,
+  /// 底栏错误属于哪个字段（`Field::Auth` 用来给认证页打红点；全局错误为 None）
+  error_field: Option<Field>,
   /// 观察输入框的上一次已知文字（见 [`EditBaseline`]）：程序化回填后同步，
   /// 让观察者只把用户改值当编辑
   edit_baseline: EditBaseline,
@@ -209,12 +375,16 @@ impl ConnectForm {
     });
     let mut form = Self {
       name: make("名称", "可选，留空显示 用户@主机:端口", false, cx),
+      note: make("备注", "可选，显示在列表行", false, cx),
       host: make("主机", "example.com（或粘贴 user@example.com）", false, cx),
       port: make("端口", "22", false, cx),
       user: make("用户", "用户名", false, cx),
       password,
       key_path: make("私钥文件", "~/.ssh/id_ed25519", false, cx),
       key_passphrase: make("私钥口令", "私钥口令", true, cx),
+      term: make("TERM", zhimaterm_session::DEFAULT_TERM, false, cx),
+      tab: ConnectTab::Target,
+      tab_focus: cx.focus_handle(),
       use_agent: true,
       forward_agent: false,
       remember_password: false,
@@ -228,11 +398,33 @@ impl ConnectForm {
         password: make("跳板密码", "跳板密码", true, cx),
       },
       forwards: Vec::new(),
+      keepalive_secs: crate::connections::DEFAULT_KEEPALIVE_SECS,
+      reconnect_attempts: crate::connections::DEFAULT_RECONNECT_ATTEMPTS,
+      connect_timeout_secs: crate::connections::DEFAULT_CONNECT_TIMEOUT_SECS,
+      compression: false,
+      keepalive_focus: cx.focus_handle(),
+      reconnect_focus: cx.focus_handle(),
+      timeout_focus: cx.focus_handle(),
+      compression_focus: cx.focus_handle(),
+      use_agent_focus: cx.focus_handle(),
+      forward_agent_focus: cx.focus_handle(),
+      jump_enabled_focus: cx.focus_handle(),
+      jump_use_agent_focus: cx.focus_handle(),
+      pick_key_focus: cx.focus_handle(),
+      add_forward_focus: cx.focus_handle(),
+      menu_focus: cx.focus_handle(),
+      delete_menu_open: false,
+      delete_menu_cursor: Default::default(),
+      delete_menu_bounds: Rc::new(std::cell::Cell::new(gpui::Bounds::default())),
       editing_id: None,
       error: None,
+      error_field: None,
       edit_baseline: EditBaseline::default(),
       font,
     };
+    form
+      .term
+      .update(cx, |input, cx| input.set_text(zhimaterm_session::DEFAULT_TERM, cx));
     form.rebase_edits(cx);
     form.track_field_errors(cx);
     form
@@ -280,6 +472,8 @@ impl ConnectForm {
       }
     })
     .detach();
+    // TERM 不是必填项（ADR-073）：空 / 纯空白在保存与会话目标里都回退默认，
+    // 因此没有单字段错误需要观察。
   }
 
   /// 记录各观察输入框的当前文字，作为「用户编辑」判定的基线。程序化回填
@@ -296,6 +490,7 @@ impl ConnectForm {
       jump_password: text(&self.jump.password),
       password: text(&self.password),
       key_path: text(&self.key_path),
+      term: text(&self.term),
     };
   }
 
@@ -308,6 +503,7 @@ impl ConnectForm {
       Field::JumpTarget => input_edited(&self.jump.target, &mut self.edit_baseline.jump_target, cx),
       Field::JumpUser => input_edited(&self.jump.user, &mut self.edit_baseline.jump_user, cx),
       Field::JumpPassword => input_edited(&self.jump.password, &mut self.edit_baseline.jump_password, cx),
+      Field::Term => input_edited(&self.term, &mut self.edit_baseline.term, cx),
       Field::Auth | Field::Forward(_) => false,
     }
   }
@@ -350,8 +546,8 @@ impl ConnectForm {
           None
         }
       }
-      // 密码本身没有单字段校验（组合校验在底栏）
-      Field::JumpPassword | Field::Auth | Field::Forward(_) => None,
+      // 密码本身没有单字段校验（组合校验在底栏）；TERM 允许为空并回退默认
+      Field::Term | Field::JumpPassword | Field::Auth | Field::Forward(_) => None,
     };
     self.set_field_error(*field, message, cx);
   }
@@ -365,6 +561,7 @@ impl ConnectForm {
       Field::JumpTarget => &self.jump.target,
       Field::JumpUser => &self.jump.user,
       Field::JumpPassword => &self.jump.password,
+      Field::Term => &self.term,
       Field::Auth | Field::Forward(_) => return,
     };
     input.update(cx, |input, cx| input.set_error(message, cx));
@@ -374,6 +571,7 @@ impl ConnectForm {
   fn clear_combined_error(&mut self, cx: &mut Context<Self>) {
     if self.error.is_some() {
       self.error = None;
+      self.error_field = None;
       cx.notify();
     }
   }
@@ -388,6 +586,7 @@ impl ConnectForm {
       &self.jump.target,
       &self.jump.user,
       &self.jump.password,
+      &self.term,
     ] {
       input.update(cx, |input, cx| input.set_error(None, cx));
     }
@@ -395,6 +594,7 @@ impl ConnectForm {
       draft.error = None;
     }
     self.error = None;
+    self.error_field = None;
     cx.notify();
   }
 
@@ -405,6 +605,7 @@ impl ConnectForm {
       ConnectToggle::ForwardAgent => self.forward_agent = !self.forward_agent,
       ConnectToggle::JumpEnabled => self.jump_enabled = !self.jump_enabled,
       ConnectToggle::JumpUseAgent => self.jump_use_agent = !self.jump_use_agent,
+      ConnectToggle::Compression => self.compression = !self.compression,
     }
     if matches!(field, ConnectToggle::UseAgent) {
       self.clear_combined_error(cx);
@@ -431,19 +632,6 @@ impl ConnectForm {
   fn stored_password(&self) -> Option<String> {
     let id = self.editing_id.as_deref()?;
     crate::keychain::load(id).ok().flatten()
-  }
-
-  /// 连接确需密码而框里为空时，从钥匙串取回填进密码框——钥匙串的第二个读取
-  /// 时机（第一个是「显示」）。「确需」= 密码是唯一能用的认证信息。读不到就
-  /// 保持为空，交给随后的目标装配按「没有认证信息」报错。外壳在建立连接前调用。
-  pub fn fill_stored_password_if_needed(&mut self, cx: &mut Context<Self>) {
-    let needs = self.has_stored_password()
-      && !self.use_agent
-      && self.key_path.read(cx).text().trim().is_empty()
-      && self.password.read(cx).text().is_empty();
-    if needs && let Some(stored) = self.stored_password() {
-      self.password.update(cx, |input, cx| input.set_text(&stored, cx));
-    }
   }
 
   /// 把主机字段里粘贴的 `[user@]host[:port]` 拆进「用户」「端口」。
@@ -510,27 +698,193 @@ impl ConnectForm {
     self.host.read(cx).focus_handle()
   }
 
-  /// 表单里输入框的焦点环：按视觉顺序排（ADR-043）。模态内的 Tab 沿它移动，
-  /// 走完一圈回到作用域根。所有字段常显，环里也就永远是全部输入框。
+  /// 当前页（ADR-073）。
+  pub fn tab(&self) -> ConnectTab {
+    self.tab
+  }
+
+  /// tab bar 的焦点：持焦时 ←/→ 切页，点 tab 也把焦点落回这里。
+  pub fn tab_focus(&self) -> FocusHandle {
+    self.tab_focus.clone()
+  }
+
+  /// 切到某一页（ADR-026：表单内部交互，渲染层直调表单实体）。
+  pub fn select_tab(&mut self, tab: ConnectTab, cx: &mut Context<Self>) {
+    if self.tab == tab {
+      return;
+    }
+    self.tab = tab;
+    // 菜单属于整个编辑层，切页时收起，避免浮层画在上一页的陈旧位置
+    self.delete_menu_open = false;
+    cx.notify();
+  }
+
+  /// tab bar 持焦时 ←/→：沿声明顺序循环。
+  pub fn move_tab(&mut self, step: isize, cx: &mut Context<Self>) {
+    let count = ConnectTab::ALL.len() as isize;
+    let next = (self.tab.index() as isize + step).rem_euclid(count) as usize;
+    self.select_tab(ConnectTab::ALL[next], cx);
+  }
+
+  /// 某一页是否有可见错误（tab 标题红点）：组合错误按 `error_field` 归属，
+  /// 全局错误不属于任何页。
+  pub fn tab_has_error(&self, tab: ConnectTab, cx: &App) -> bool {
+    match tab {
+      ConnectTab::Target => {
+        self.host.read(cx).error().is_some()
+          || self.port.read(cx).error().is_some()
+          || self.user.read(cx).error().is_some()
+      }
+      ConnectTab::Auth => self.error_field == Some(Field::Auth),
+      ConnectTab::Jump => {
+        self.jump.target.read(cx).error().is_some()
+          || self.jump.user.read(cx).error().is_some()
+          || self.jump.password.read(cx).error().is_some()
+      }
+      ConnectTab::Forward => self.forwards.iter().any(|draft| draft.error.is_some()),
+      ConnectTab::Advanced => self.term.read(cx).error().is_some(),
+    }
+  }
+
+  /// 当前页的预设档位值（`ConnectPreset` → 值 + 档位表）。
+  pub fn preset_value(&self, preset: ConnectPreset) -> u32 {
+    (preset_spec(preset).get)(self)
+  }
+
+  /// 预设档位的选中下标；旧档 / 手改文件的越界值回落到默认档。
+  pub fn preset_index(&self, preset: ConnectPreset) -> usize {
+    let spec = preset_spec(preset);
+    let fallback = preset_index(spec.values, spec.default, 0);
+    preset_index(spec.values, self.preset_value(preset), fallback)
+  }
+
+  /// 选中一个预设档位。
+  pub fn pick_preset(&mut self, preset: ConnectPreset, index: usize, cx: &mut Context<Self>) {
+    let spec = preset_spec(preset);
+    let Some(value) = spec.values.get(index).copied() else {
+      return;
+    };
+    (spec.set)(self, value);
+    cx.notify();
+  }
+
+  /// 预设组持焦时 ←/→：循环换档。
+  pub fn move_preset(&mut self, preset: ConnectPreset, step: isize, cx: &mut Context<Self>) {
+    let count = preset_spec(preset).values.len() as isize;
+    let next = (self.preset_index(preset) as isize + step).rem_euclid(count) as usize;
+    self.pick_preset(preset, next, cx);
+  }
+
+  /// 预设组的焦点句柄（焦点环与键裁决共用）。
+  pub fn preset_focus(&self, preset: ConnectPreset) -> FocusHandle {
+    (preset_spec(preset).focus)(self)
+  }
+
+  /// 编辑标题行「⋯」菜单的开合（ADR-073）。
+  pub fn toggle_delete_menu(&mut self, cx: &mut Context<Self>) {
+    self.delete_menu_open = !self.delete_menu_open;
+    if self.delete_menu_open {
+      self.delete_menu_cursor.set(None);
+    }
+    cx.notify();
+  }
+
+  pub fn close_delete_menu(&mut self, cx: &mut Context<Self>) {
+    if self.delete_menu_open {
+      self.delete_menu_open = false;
+      cx.notify();
+    }
+  }
+
+  pub fn delete_menu_open(&self) -> bool {
+    self.delete_menu_open
+  }
+
+  pub fn delete_menu_cursor(&self) -> &zhimaterm_ui::menu::MenuCursor {
+    &self.delete_menu_cursor
+  }
+
+  pub fn delete_menu_bounds(&self) -> &Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>> {
+    &self.delete_menu_bounds
+  }
+
+  /// 非文本控件的焦点（Enter 按控件语义分派用）。
+  pub fn focused_control(&self, window: &gpui::Window) -> Option<ConnectControl> {
+    if self.compression_focus.is_focused(window) {
+      return Some(ConnectControl::Compression);
+    }
+    if self.use_agent_focus.is_focused(window) {
+      return Some(ConnectControl::UseAgent);
+    }
+    if self.forward_agent_focus.is_focused(window) {
+      return Some(ConnectControl::ForwardAgent);
+    }
+    if self.jump_enabled_focus.is_focused(window) {
+      return Some(ConnectControl::JumpEnabled);
+    }
+    if self.jump_use_agent_focus.is_focused(window) {
+      return Some(ConnectControl::JumpUseAgent);
+    }
+    if self.menu_focus.is_focused(window) {
+      return Some(ConnectControl::DeleteMenu);
+    }
+    if self.pick_key_focus.is_focused(window) {
+      return Some(ConnectControl::PickKeyFile);
+    }
+    if self.add_forward_focus.is_focused(window) {
+      return Some(ConnectControl::AddForward);
+    }
+    None
+  }
+
+  /// 表单的焦点环（ADR-043/073）：tab bar 在环首，其后是当前页的可交互控件；
+  /// 其他页的控件不在树上，不进环。
   pub fn focus_ring(&self, cx: &App) -> Vec<FocusHandle> {
-    let mut ring = vec![
-      self.name.read(cx).focus_handle(),
-      self.host.read(cx).focus_handle(),
-      self.port.read(cx).focus_handle(),
-      self.user.read(cx).focus_handle(),
-      self.key_path.read(cx).focus_handle(),
-      self.key_passphrase.read(cx).focus_handle(),
-      self.password.read(cx).focus_handle(),
-      self.jump.target.read(cx).focus_handle(),
-      self.jump.user.read(cx).focus_handle(),
-      self.jump.key_path.read(cx).focus_handle(),
-      self.jump.key_passphrase.read(cx).focus_handle(),
-      self.jump.password.read(cx).focus_handle(),
-    ];
-    for draft in &self.forwards {
-      ring.push(draft.listen_port.read(cx).focus_handle());
-      ring.push(draft.target_host.read(cx).focus_handle());
-      ring.push(draft.target_port.read(cx).focus_handle());
+    let mut ring = vec![self.tab_focus.clone()];
+    match self.tab {
+      ConnectTab::Target => {
+        ring.push(self.name.read(cx).focus_handle());
+        ring.push(self.host.read(cx).focus_handle());
+        ring.push(self.port.read(cx).focus_handle());
+        ring.push(self.user.read(cx).focus_handle());
+        ring.push(self.note.read(cx).focus_handle());
+      }
+      ConnectTab::Auth => {
+        ring.push(self.use_agent_focus.clone());
+        ring.push(self.forward_agent_focus.clone());
+        ring.push(self.key_path.read(cx).focus_handle());
+        ring.push(self.pick_key_focus.clone());
+        ring.push(self.key_passphrase.read(cx).focus_handle());
+        ring.push(self.password.read(cx).focus_handle());
+      }
+      ConnectTab::Jump => {
+        ring.push(self.jump_enabled_focus.clone());
+        ring.push(self.jump.target.read(cx).focus_handle());
+        ring.push(self.jump.user.read(cx).focus_handle());
+        ring.push(self.jump_use_agent_focus.clone());
+        ring.push(self.jump.key_path.read(cx).focus_handle());
+        ring.push(self.jump.key_passphrase.read(cx).focus_handle());
+        ring.push(self.jump.password.read(cx).focus_handle());
+      }
+      ConnectTab::Forward => {
+        for draft in &self.forwards {
+          ring.push(draft.listen_port.read(cx).focus_handle());
+          ring.push(draft.target_host.read(cx).focus_handle());
+          ring.push(draft.target_port.read(cx).focus_handle());
+        }
+        ring.push(self.add_forward_focus.clone());
+      }
+      ConnectTab::Advanced => {
+        ring.push(self.keepalive_focus.clone());
+        ring.push(self.reconnect_focus.clone());
+        ring.push(self.timeout_focus.clone());
+        ring.push(self.term.read(cx).focus_handle());
+        ring.push(self.compression_focus.clone());
+      }
+    }
+    // 标题行菜单是编辑层的动作，放环尾：键盘可达，但不抢首落点。
+    if self.editing_id.is_some() {
+      ring.push(self.menu_focus.clone());
     }
     ring
   }
@@ -555,17 +909,28 @@ impl ConnectForm {
 
   /// 记下一条错误并放到离补法最近的地方：单字段的写进对应输入框（标签右侧
   /// 随之显示）；认证信息组合的与动作失败（含钥匙串读写）进底栏；
-  /// 转发规则的画进那条规则盒子。
+  /// 转发规则的画进那条规则盒子。**不自动切页**（ADR-073）：用户正在看哪一页
+  /// 就留在哪一页，出错页由 tab 标题红点提示；保存失败也不把人拽走。
   pub fn fail(&mut self, error: FormError, cx: &mut Context<Self>) {
     match error.field {
-      Some(Field::Auth) => self.error = Some(error.message),
+      Some(Field::Auth) => {
+        self.error = Some(error.message);
+        self.error_field = Some(Field::Auth);
+      }
       Some(Field::Forward(index)) => {
         if let Some(draft) = self.forwards.get_mut(index) {
           draft.error = Some(error.message);
         }
+        self.error_field = None;
       }
-      Some(field) => self.set_field_error(field, Some(error.message), cx),
-      None => self.error = Some(error.message),
+      Some(field) => {
+        self.set_field_error(field, Some(error.message), cx);
+        self.error_field = None;
+      }
+      None => {
+        self.error = Some(error.message);
+        self.error_field = None;
+      }
     }
     cx.notify();
   }
@@ -584,9 +949,15 @@ impl ConnectForm {
     // 进入编辑态从干净状态起手：上一条留在输入框/草稿/底栏的错误不能带过来
     self.clear_errors(cx);
     self.editing_id = Some(saved.id.clone());
+    self.tab = ConnectTab::Target;
+    self.delete_menu_open = false;
     self.use_agent = saved.credentials.use_agent;
     self.forward_agent = saved.forward_agent;
     self.remember_password = saved.remember_password;
+    self.keepalive_secs = saved.behavior.keepalive_secs;
+    self.reconnect_attempts = saved.behavior.reconnect_attempts;
+    self.connect_timeout_secs = saved.behavior.connect_timeout_secs;
+    self.compression = saved.behavior.compression;
 
     let set = |input: &Entity<TextInput>, text: &str, cx: &mut App| {
       input.clone().update(cx, |input, cx| input.set_text(text, cx));
@@ -595,6 +966,7 @@ impl ConnectForm {
       input.clone().update(cx, |input, cx| input.clear(cx));
     };
     set(&self.name, saved.name.as_deref().unwrap_or_default(), cx);
+    set(&self.note, saved.note.as_deref().unwrap_or_default(), cx);
     set(&self.host, &saved.host, cx);
     set(&self.port, &saved.port.to_string(), cx);
     set(&self.user, &saved.user, cx);
@@ -633,6 +1005,11 @@ impl ConnectForm {
     // 它；已存的密码以框内的星号示意（secret_stored），要明文看就点「显示」
     clear(&self.password, cx);
     clear(&self.key_passphrase, cx);
+    set(
+      &self.term,
+      &crate::connections::term_or_default(saved.behavior.term.as_deref()),
+      cx,
+    );
     self
       .password
       .update(cx, |input, cx| input.set_secret_stored(saved.remember_password, cx));
@@ -690,20 +1067,28 @@ impl ConnectForm {
     // 新建态从干净状态起手：上一条的错误不跟着过来，空表单也不预报必填错误
     self.clear_errors(cx);
     self.editing_id = None;
+    self.tab = ConnectTab::Target;
+    self.delete_menu_open = false;
     self.use_agent = true;
     self.forward_agent = false;
     self.remember_password = false;
     self.jump_enabled = false;
     self.jump_use_agent = true;
+    self.keepalive_secs = crate::connections::DEFAULT_KEEPALIVE_SECS;
+    self.reconnect_attempts = crate::connections::DEFAULT_RECONNECT_ATTEMPTS;
+    self.connect_timeout_secs = crate::connections::DEFAULT_CONNECT_TIMEOUT_SECS;
+    self.compression = false;
     self.forwards.clear();
     for input in [
       &self.name,
+      &self.note,
       &self.host,
       &self.port,
       &self.user,
       &self.password,
       &self.key_path,
       &self.key_passphrase,
+      &self.term,
       &self.jump.target,
       &self.jump.user,
       &self.jump.key_path,
@@ -712,6 +1097,9 @@ impl ConnectForm {
     ] {
       input.clone().update(cx, |input, cx| input.clear(cx));
     }
+    self
+      .term
+      .update(cx, |input, cx| input.set_text(zhimaterm_session::DEFAULT_TERM, cx));
     self.password.update(cx, |input, cx| input.set_secret_stored(false, cx));
     self.password.update(cx, |input, cx| input.set_masked(true, cx));
     // 清空的文字是基线：这些程序化写入不是编辑，不触发必填校验
@@ -723,8 +1111,26 @@ impl ConnectForm {
   /// 保存不再拦「没有认证信息」。
   fn saved_entry(&self, cx: &App) -> Result<SavedConnection, FormError> {
     let (host, port, user) = self.parse_main_target(cx)?;
-
     let key_path = self.key_path.read(cx).text().trim().to_owned();
+
+    // 跳板区（ADR-020）：开启时保存引用字段（口令不落盘）；关闭时不保存，
+    // 载入侧同样以 jump 是否存在为准。空口令不拦保存——列表直连会在跳板
+    // 认证时向用户询问（ADR-073），也避免编辑别的字段时被迫重输跳板密码。
+    let jump = if self.jump_enabled {
+      let key_path = self.jump.key_path.read(cx).text().trim().to_owned();
+      let (host, port, user) = self.parse_jump_target(cx)?;
+      Some(SavedJump {
+        host,
+        port,
+        user,
+        credentials: crate::connections::SavedCredentials {
+          use_agent: self.jump_use_agent,
+          key_path: (!key_path.is_empty()).then_some(key_path),
+        },
+      })
+    } else {
+      None
+    };
 
     let mut forwards = Vec::new();
     for (index, draft) in self.forwards.iter().enumerate() {
@@ -758,33 +1164,12 @@ impl ConnectForm {
 
     // 跳板区（ADR-020）：开启时保存引用字段（口令不落盘）；关闭时不保存，
     // 载入侧同样以 jump 是否存在为准
-    let jump = if self.jump_enabled {
-      let key_path = self.jump.key_path.read(cx).text().trim().to_owned();
-      if !self.jump_use_agent && key_path.is_empty() && self.jump.password.read(cx).text().trim().is_empty() {
-        return Err(FormError::at(
-          Field::JumpPassword,
-          "跳板机没有认证信息：请启用 ssh-agent、填写私钥文件或密码",
-        ));
-      }
-      let (host, port, user) = self.parse_jump_target(cx)?;
-      Some(SavedJump {
-        host,
-        port,
-        user,
-        credentials: crate::connections::SavedCredentials {
-          use_agent: self.jump_use_agent,
-          key_path: (!key_path.is_empty()).then_some(key_path),
-        },
-      })
-    } else {
-      None
-    };
-
     Ok(SavedConnection {
       // 编辑保存沿用旧条目的 id（原位替换）；新建保存新发一个。
       // 保存成功后表单转入「正在编辑这条」：再存不会重复追加
       id: self.editing_id.clone().unwrap_or_else(crate::connections::new_id),
       name: self.connection_name(cx),
+      note: self.note_text(cx),
       host,
       port,
       user,
@@ -796,6 +1181,7 @@ impl ConnectForm {
       forwards,
       remember_password: self.remember_password,
       jump,
+      behavior: self.saved_behavior(cx),
     })
   }
 
@@ -805,8 +1191,8 @@ impl ConnectForm {
   pub fn connect_target(&self, cx: &App) -> Result<SshTarget, FormError> {
     let (host, port, user) = self.parse_main_target(cx)?;
     let auth = form_auth(self, cx)?;
-    let forwards = form_forwards(self, cx)?;
     let jump = form_jump(self, cx)?;
+    let forwards = form_forwards(self, cx)?;
     Ok(SshTarget {
       host,
       port,
@@ -815,6 +1201,7 @@ impl ConnectForm {
       forward_agent: self.forward_agent,
       forwards,
       jump: jump.map(Box::new),
+      behavior: self.saved_behavior(cx).to_ssh(),
       credential_id: self
         .has_stored_password()
         .then(|| self.editing_id.clone().expect("has_stored_password 保证有 id")),
@@ -853,5 +1240,26 @@ impl ConnectForm {
   pub fn connection_name(&self, cx: &App) -> Option<String> {
     let text = self.name.read(cx).text().trim();
     (!text.is_empty()).then(|| text.to_owned())
+  }
+
+  /// 备注的归一化取值：trim 后为空即「没有备注」。
+  pub fn note_text(&self, cx: &App) -> Option<String> {
+    let text = self.note.read(cx).text().trim();
+    (!text.is_empty()).then(|| text.to_owned())
+  }
+
+  /// 表单里的行为设置 → 保存条目（ADR-073）：新建 / 保存走这里，列表直连
+  /// 走 `SavedBehavior::to_ssh`，两条路径共用同一份字段语义。
+  pub fn saved_behavior(&self, cx: &App) -> crate::connections::SavedBehavior {
+    let term = crate::connections::term_or_default(Some(self.term.read(cx).text()));
+    crate::connections::SavedBehavior {
+      keepalive_secs: self.keepalive_secs,
+      reconnect_attempts: self.reconnect_attempts,
+      connect_timeout_secs: self.connect_timeout_secs,
+      // 默认 TERM 不显式落盘：旧档读出来的 term: None 与新建保存保持同一形状；
+      // 空 / 纯空白经 term_or_default 折算成 None。
+      term: (term != zhimaterm_session::DEFAULT_TERM).then_some(term),
+      compression: self.compression,
+    }
   }
 }

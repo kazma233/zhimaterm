@@ -16,10 +16,10 @@ use std::rc::Rc;
 use gpui::prelude::*;
 use gpui::{AnyElement, App, Div, Entity, FocusHandle, Keystroke, Window};
 
+use crate::WindowAction;
+use crate::card::{self, Tone};
+use crate::panel;
 use crate::theme::UiTokens;
-use crate::ui::WindowAction;
-use crate::ui::card::{self, Tone};
-use crate::ui::panel;
 
 /// 浮层对裸键的处置动作：把裁决结果回给浮层实现，由它决定怎么用。
 pub type KeyDispatch = Rc<dyn Fn(KeyHandling, &mut Window, &mut App) + 'static>;
@@ -75,8 +75,9 @@ pub trait ModalView {
   fn tone(&self) -> Tone {
     Tone::Normal
   }
-  /// 标题（卡片 header 区；无标题的浮层返回 None）
-  fn title(&self) -> Option<String> {
+  /// 标题（卡片 header 区；无标题的浮层返回 None）。`SharedString` 避免
+  /// 每帧渲染时重新分配标题文本。
+  fn title(&self) -> Option<gpui::SharedString> {
     None
   }
   /// 内容区

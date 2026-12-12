@@ -7,7 +7,8 @@
 
 use gpui::{App, IntoElement, SharedString, Window, div, prelude::*, px};
 
-use crate::ui::{popover_shadow, ui_rems};
+use crate::text;
+use crate::{popover_shadow, ui_rems};
 
 /// 长说明 tooltip 的最大宽（设计单位，随界面字号缩放）：再宽一行字数过多，
 /// 读到行尾要回头；再窄几行就折成一大块。
@@ -32,7 +33,7 @@ impl gpui::Render for Tip {
       .border_color(gpui::rgb(tokens.border_default))
       .bg(gpui::rgb(tokens.bg_focus))
       .shadow(popover_shadow(&tokens))
-      .text_size(ui_rems(11.))
+      .text_size(ui_rems(text::META))
       .text_color(gpui::rgb(tokens.fg_secondary))
       // tooltip 盖在界面上方，也是一层表面：不拦鼠标的话，点击会落到被
       // 它遮住的行/按钮上（说明按钮附近尤其明显）。滚轮仍透给页面——
@@ -159,7 +160,7 @@ mod tests {
               .on_click(move |_, _, _| clicks.set(clicks.get() + 1)),
           )
           .child(
-            crate::ui::panel::info_hint(&tokens, "hover-source", "悬停源", "第一行说明\n第二行说明\n第三行说明")
+            crate::panel::info_hint(&tokens, "hover-source", "悬停源", "第一行说明\n第二行说明\n第三行说明")
               .absolute()
               .left(px(24.))
               .top(px(56.)),

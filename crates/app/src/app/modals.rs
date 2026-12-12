@@ -12,17 +12,17 @@ use crate::settings::{self, SettingsValues, merge_font_features};
 use crate::views::shell;
 use crate::views::terminal_view::TerminalView;
 use crate::views::theme_picker;
-use zhimaterm_base::font::{self, CellMetrics, FontConfig};
-use zhimaterm_base::ui::WindowAction;
-use zhimaterm_base::ui::dialog::{self, Dialog, DialogAnswer};
-use zhimaterm_base::ui::overlay::overlay_host;
-use zhimaterm_connections::connect::{self, ConnectForm, ConnectModal, ConnectView};
+use zhimaterm_connections::connect::{self, ConnectEditModal, ConnectForm, ConnectModal};
 use zhimaterm_connections::connections;
 use zhimaterm_connections::connections::{SavedSources, StoreWriteError};
 use zhimaterm_session::SessionTarget;
 use zhimaterm_session::agent_hook::{AgentHookStore, AgentHookTool};
 use zhimaterm_session::agent_hook_install::{self, InstallOutcome};
 use zhimaterm_terminal::DEFAULT_SCROLLING_HISTORY;
+use zhimaterm_ui::WindowAction;
+use zhimaterm_ui::dialog::{self, Dialog, DialogAnswer};
+use zhimaterm_ui::font::{self, CellMetrics, FontConfig};
+use zhimaterm_ui::overlay::overlay_host;
 
 use super::{ZhimaTermApp, update_app};
 
@@ -52,39 +52,20 @@ impl ZhimaTermApp {
     }
   }
 
-  // 栈顶的连接表单（栈顶是连接模态时才有）。经 as_any 下钻取具体类型
-  /// （ADR-044）：模态开着动作才有落点，换模态或关掉自然拿不到。
+  // 栈顶的连接编辑表单（栈顶是编辑模态时才有）。经 as_any 下钻取具体类型
+  /// （ADR-044）：编辑模态开着动作才有落点，换模态或关掉自然拿不到。
   ///
-  /// 这个查找兼作存活守卫：模态关闭后迟到的动作查不到表单即 no-op。
-  /// 不要改成闭包捕获表单实体——那会让迟到动作写进已关闭的模态。
-  /// 返回实体句柄（克隆）而不是引用：调用方随后还要 update 表单，
-  /// 引用会把 cx 的借用焊死。
+  /// 这个查找兼作存活守卫：编辑模态关闭后迟到的动作（失焦展开、钥匙串回
+  /// 填）查不到表单即 no-op。不要改成闭包捕获表单实体——那会让迟到动作
+  /// 写进已关闭的模态。返回实体句柄（克隆）而不是引用：调用方随后还要
+  /// update 表单，引用会把 cx 的借用焊死。
   fn connect_form(&self, cx: &App) -> Option<Entity<ConnectForm>> {
     overlay_host(cx)
       .read(cx)
       .top_view()?
       .as_any()
-      .downcast_ref::<ConnectModal>()
+      .downcast_ref::<ConnectEditModal>()
       .map(|modal| modal.form.clone())
-  }
-
-  /// 切换连接弹窗的视图（ADR-048）：列表 ↔ 编辑。切完焦点回作用域根——
-  /// 上一视图里的输入框已不在树上，不能让焦点留在看不见的框里。
-  fn set_connect_view(&mut self, view: ConnectView, window: &mut Window, cx: &mut Context<Self>) {
-    let host = overlay_host(cx);
-    host.update(cx, |host, cx| {
-      let Some(modal) = host
-        .top_view_mut()
-        .and_then(|view| view.as_any_mut().downcast_mut::<ConnectModal>())
-      else {
-        return;
-      };
-      modal.view = view;
-      if let Some(scope) = host.top_scope().cloned() {
-        window.focus(&scope, cx);
-      }
-      cx.notify();
-    });
   }
 
   /// 栈顶的设置表单（栈顶是设置模态时才有）。同 [`Self::connect_form`]：
@@ -211,9 +192,30 @@ impl ZhimaTermApp {
     cx.notify();
   }
 
-  /// 打开 SSH 连接弹窗：落在已保存连接的列表（ADR-048）。焦点归模态自己
-  /// （ADR-043）：列表视图没有输入框，进编辑视图时再聚焦。
+  /// 打开 SSH 连接弹窗：落在已保存连接的列表（ADR-048）。列表没有输入框，
+  /// 焦点归模态作用域根（ADR-043）；编辑是浮层栈上的独立模态，打开时再聚焦
+  /// 主机框。
   pub(super) fn open_connect_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    self.overlay_open(
+      Box::new(ConnectModal {
+        actions: connect_modal_actions(cx),
+        saved: self.saved.clone(),
+      }),
+      window,
+      cx,
+    );
+    cx.notify();
+  }
+
+  /// 打开编辑模态（行主体点击载入某条、或「新建连接」的空白态）：浮层栈上
+  /// 压在列表模态之上（ADR-048 修订，与 WSL 管理模态的编辑层同一套叠放）。
+  /// 表单实体归这次编辑会话所有——关闭即丢弃，重开是全新表单。
+  fn open_connect_edit(
+    &mut self,
+    saved: Option<connections::SavedConnection>,
+    window: &mut Window,
+    cx: &mut Context<Self>,
+  ) {
     // 输入框用终端同一套等宽字体：光标定位与点击命中都是按字宽算的，
     // 而且路径、主机名这类文本本来就适合等宽。实体与占位文案由表单自建。
     let form = cx.new(|cx| ConnectForm::new(font::terminal_font(&self.font.family), cx));
@@ -228,16 +230,22 @@ impl ZhimaTermApp {
       }
     })
     .detach();
+    // 载入（含转发草稿重建）都在表单里，见 ADR-026；新建则清成空白态
+    if let Some(saved) = saved {
+      form.update(cx, |form, cx| form.load_saved(&saved, cx));
+    } else {
+      form.update(cx, |form, cx| form.reset_new(cx));
+    }
     self.overlay_open(
-      Box::new(ConnectModal {
+      Box::new(ConnectEditModal {
         form,
-        actions: connect_modal_actions(cx),
-        saved: self.saved.clone(),
-        view: ConnectView::List,
+        actions: connect_edit_actions(cx),
       }),
       window,
       cx,
     );
+    window.focus(&host_focus, cx);
+    cx.notify();
   }
 
   /// 打开设置表单：先从盘上重读设置（ADR-055 修订），外部改动进预填、
@@ -328,7 +336,7 @@ impl ZhimaTermApp {
       form.update(cx, |form, cx| form.refresh_agent_hook_status(cx));
     }
     if outcomes.is_empty() {
-      zhimaterm_base::ui::toast::info(cx, "未检测到已安装的 Agent；可用各行的“安装”".to_owned());
+      zhimaterm_ui::toast::info(cx, "未检测到已安装的 Agent；可用各行的“安装”".to_owned());
       return;
     }
     self.report_install_outcomes(&outcomes, "安装", None, cx);
@@ -382,7 +390,7 @@ impl ZhimaTermApp {
     let succeeded = outcomes.len().saturating_sub(failed);
     if failed == 0 {
       if let Some(note) = note {
-        zhimaterm_base::ui::toast::error(cx, format!("已{verb} {succeeded} 个 Agent hooks，但{note}"));
+        zhimaterm_ui::toast::error(cx, format!("已{verb} {succeeded} 个 Agent hooks，但{note}"));
         return;
       }
       let suffix = if verb == "安装" && outcomes.iter().any(|outcome| outcome.tool() == AgentHookTool::Codex) {
@@ -390,7 +398,7 @@ impl ZhimaTermApp {
       } else {
         ""
       };
-      zhimaterm_base::ui::toast::info(cx, format!("已{verb} {succeeded} 个 Agent hooks{suffix}"));
+      zhimaterm_ui::toast::info(cx, format!("已{verb} {succeeded} 个 Agent hooks{suffix}"));
     } else if succeeded == 0 {
       let detail = outcomes
         .iter()
@@ -398,10 +406,10 @@ impl ZhimaTermApp {
         .map(InstallOutcome::message)
         .unwrap_or_default();
       let note = note.map(|note| format!("；{note}")).unwrap_or_default();
-      zhimaterm_base::ui::toast::error(cx, format!("{verb}失败：{detail}{note}"));
+      zhimaterm_ui::toast::error(cx, format!("{verb}失败：{detail}{note}"));
     } else {
       let note = note.map(|note| format!("；{note}")).unwrap_or_default();
-      zhimaterm_base::ui::toast::error(cx, format!("{succeeded} 个已{verb}，{failed} 个失败，详见设置页{note}"));
+      zhimaterm_ui::toast::error(cx, format!("{succeeded} 个已{verb}，{failed} 个失败，详见设置页{note}"));
     }
   }
 
@@ -447,6 +455,19 @@ impl ZhimaTermApp {
   /// 打开快捷键参考模态（只读，Esc 关闭）。
   pub(super) fn open_shortcuts_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
     self.overlay_open(Box::new(shell::ShortcutsModal), window, cx);
+  }
+
+  /// 关于窗口：版本与产品定位的最小信息，懒得多一个视图。
+  pub(super) fn open_about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    let dialog = Dialog::alert(
+      "关于 ZhimaTerm",
+      format!(
+        "ZhimaTerm {}\n面向开发者的 Rust 桌面终端：本地/SSH 会话、分屏与内置 SFTP。",
+        env!("CARGO_PKG_VERSION")
+      ),
+    );
+    let on_answer: dialog::OnAnswer = Rc::new(|_, _, _| {});
+    self.overlay_open(dialog::modal(dialog, on_answer), window, cx);
   }
 
   /// 主机字段粘贴串的展开（拆进「用户」「端口」）已由表单持有；失焦、回车提交
@@ -597,11 +618,11 @@ impl ZhimaTermApp {
 
   /// 把主题应用到全局状态与所有活动会话。点击下拉项切换走这一条路。
   fn apply_theme(&mut self, name: &str, cx: &mut Context<Self>) {
-    let Some(theme) = zhimaterm_base::theme::builtin(name) else {
+    let Some(theme) = zhimaterm_ui::theme::builtin(name) else {
       return;
     };
     let theme = Arc::new(theme.clone());
-    zhimaterm_base::theme::set_theme(theme.clone(), cx);
+    zhimaterm_ui::theme::set_theme(theme.clone(), cx);
     let scheme = Arc::new(theme.scheme);
     for view in self.views() {
       view.update(cx, |view, _| view.apply_theme(scheme.clone()));
@@ -637,6 +658,8 @@ impl ZhimaTermApp {
       .editing_id()
       .and_then(|id| self.saved.read(cx).items().iter().find(|item| item.id == id).cloned());
     let Some(plan) = form.update(cx, |form, cx| form.save(cx, previous.as_ref())) else {
+      // 校验失败不切页（ADR-073）：错误落在字段/底栏，tab 红点提示；
+      // 焦点仍在用户当前页，Enter/Esc 照常到达应用根。
       return false;
     };
     let outcome = self.saved.update(cx, |sources, _| {
@@ -659,17 +682,11 @@ impl ZhimaTermApp {
     }
   }
 
-  /// 编辑视图「保存」：落盘成功后回到列表（ADR-048）。
+  /// 编辑视图「保存」：落盘成功后关编辑模态回列表（ADR-048 修订——编辑是
+  /// 浮层栈上的独立条目，回列表 = 退一层）。
   fn save_connection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
     if self.persist_form(cx) {
-      self.set_connect_view(ConnectView::List, window, cx);
-    }
-  }
-
-  /// 编辑视图「保存并连接」：落盘成功再连，连上关弹窗。
-  fn save_and_connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-    if self.persist_form(cx) {
-      self.connect_from_form(window, cx);
+      self.overlay_close_top(window, cx);
     }
   }
 
@@ -696,8 +713,9 @@ impl ZhimaTermApp {
     self.connect_to_saved(index, saved, password, window, cx);
   }
 
-  /// 已保存的条目 → 会话，关弹窗。素材不够（跳板只有密码、密码框确认时留空）
-  /// 时退到编辑视图并在表单底部说明：那里才有口令的输入口。
+  /// 已保存的条目 → 会话，关弹窗。目标素材不够（如无认证信息且未输入密码）
+  /// 时退到编辑视图并在表单底部说明：那里才有认证字段；跳板密码现在由会话内
+  /// 询问，不再退编辑（ADR-073）。
   fn connect_to_saved(
     &mut self,
     index: usize,
@@ -712,6 +730,7 @@ impl ZhimaTermApp {
         self.overlay_close_top(window, cx);
       }
       Err(message) => {
+        // 素材缺口退到编辑模态补（口令的输入口在那里）：开模态后错误落表单底部
         self.edit_saved(index, window, cx);
         self.fail_form(message, cx);
       }
@@ -753,28 +772,55 @@ impl ZhimaTermApp {
     }
   }
 
-  /// 行上「编辑」：把这条连接载入表单并切到编辑视图，焦点落主机框。
+  /// 行主体点击：载入这条连接并叠开编辑模态，焦点落主机框（ADR-048 修订）。
   fn edit_saved(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
     let Some(saved) = self.saved_at(index, cx) else {
       return;
     };
-    let Some(form) = self.connect_form(cx) else {
-      return;
-    };
-    // 载入（含转发草稿重建与钥匙串回填）都在表单里，见 ADR-026
-    form.update(cx, |form, cx| form.load_saved(&saved, cx));
-    self.set_connect_view(ConnectView::Edit, window, cx);
-    window.focus(&form.read(cx).host_focus(cx), cx);
+    self.open_connect_edit(Some(saved), window, cx);
   }
 
-  /// 列表底栏「新建连接」：空白表单进编辑视图，焦点落主机框。
+  /// 列表底栏「新建连接」：空白表单叠开编辑模态，焦点落主机框。
   fn new_connect_entry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-    let Some(form) = self.connect_form(cx) else {
+    self.open_connect_edit(None, window, cx);
+  }
+
+  /// 编辑模态动作区「删除」：危险确认后忘掉这条编辑中的连接（ADR-048 修订，
+  /// 删除收进编辑模态）。按编辑 id 定位条目——列表刷新前后下标不可靠。
+  fn forget_editing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    let Some(id) = self
+      .connect_form(cx)
+      .and_then(|form| form.read(cx).editing_id().map(str::to_owned))
+    else {
       return;
     };
-    form.update(cx, |form, cx| form.reset_new(cx));
-    self.set_connect_view(ConnectView::Edit, window, cx);
-    window.focus(&form.read(cx).host_focus(cx), cx);
+    let Some(entry) = self.saved.read(cx).items().iter().find(|item| item.id == id).cloned() else {
+      return;
+    };
+    let Some(index) = self.saved.read(cx).items().iter().position(|item| item.id == id) else {
+      return;
+    };
+    let dialog = Dialog::confirm(
+      "忘掉 SSH 连接",
+      format!(
+        "忘掉 {} 将从列表移除这条连接；记住的密码也会从系统钥匙串删除。",
+        entry.display_name()
+      ),
+    )
+    .danger(true)
+    .confirm_label("忘掉");
+    let on_answer: dialog::OnAnswer = Rc::new(move |answer, window, cx| {
+      if answer == DialogAnswer::Confirmed {
+        // 确认对话框应答前已自行出栈（DialogModal::handling 先关层再回调），
+        // 这里先收掉栈顶的编辑模态，再删条目——列表模态在下面立刻见到刷新
+        update_app(window, cx, |app, window, cx| {
+          app.overlay_close_top(window, cx);
+          app.forget_saved(index, cx);
+        });
+      }
+    });
+    self.overlay_open(dialog::modal(dialog, on_answer), window, cx);
+    // 危险确认默认聚焦确认按钮所在的作用域（ADR-043），不额外挪焦点
   }
 
   /// 忘掉一条保存的连接。能存就得能删，否则写错的条目会一直留在列表里。
@@ -805,35 +851,13 @@ impl ZhimaTermApp {
     cx.notify();
   }
 
-  /// 表单错误交给表单显示（字段级贴标签旁、全局落底栏），不弹窗。
+  /// 表单错误交给表单显示（字段级贴标签旁、全局落底栏），不弹窗，也不切页
+  /// （ADR-073：留在用户当前页，出错页由 tab 红点提示）。
   fn fail_form(&mut self, error: connect::FormError, cx: &mut Context<Self>) {
     if let Some(form) = self.connect_form(cx) {
       form.update(cx, |form, cx| form.fail(error, cx));
     }
     cx.notify();
-  }
-
-  /// 校验表单并建立 SSH 会话，关弹窗。凭据只随会话配置交出去一次，应用不再
-  /// 留副本；表单里起的名字成为标签初始名。
-  fn connect_from_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-    // 粘贴完直接回车也不会漏掉展开
-    if let Err(message) = self.expand_host_form(cx) {
-      return self.fail_form(message, cx);
-    }
-    let Some(form) = self.connect_form(cx) else {
-      return;
-    };
-    // 连接确需密码（密码是唯一认证信息、框里空、这条记住了密码）才读钥匙串
-    // （ADR-018 修订）；读不到就让目标装配按「没有认证信息」报错
-    form.update(cx, |form, cx| form.fill_stored_password_if_needed(cx));
-    let name = form.read(cx).connection_name(cx);
-    match form.read(cx).connect_target(cx) {
-      Ok(target) => {
-        self.open_session_with(SessionTarget::Ssh(target), name, window, cx);
-        self.overlay_close_top(window, cx);
-      }
-      Err(message) => self.fail_form(message, cx),
-    }
   }
 
   // 重命名会话的输入对话框（ADR-047，通用 Dialog 的 prompt 形态）：预填当前
@@ -982,7 +1006,6 @@ fn settings_modal_actions(cx: &Context<ZhimaTermApp>) -> ModalActions {
 /// 连接模态的交互装配：渲染层触发的每个动作都回到这里定义的应用方法。
 /// 逐控件的开关与转发草稿编辑各走一个枚举分发回调（ADR-026），不再逐个装配。
 fn connect_modal_actions(cx: &Context<ZhimaTermApp>) -> connect::ModalActions {
-  let app = cx.entity();
   // 对列表某一条的动作：下标经 listener 的事件位传入
   let saved_action = |action: fn(&mut ZhimaTermApp, usize, &mut Window, &mut Context<ZhimaTermApp>)| {
     let listener = cx.listener(move |this, index: &usize, window, cx| {
@@ -994,18 +1017,19 @@ fn connect_modal_actions(cx: &Context<ZhimaTermApp>) -> connect::ModalActions {
   connect::ModalActions {
     connect_saved: saved_action(ZhimaTermApp::connect_saved),
     edit_saved: saved_action(ZhimaTermApp::edit_saved),
-    forget_saved: {
-      let app = app.clone();
-      Rc::new(move |index, cx| app.update(cx, |this, cx| this.forget_saved(index, cx)))
-    },
     new_entry: modal_action(cx, |this, window, cx| this.new_connect_entry(window, cx)),
-    pick_key_file: modal_action(cx, |this, window, cx| this.pick_key_file(window, cx)),
-    save: modal_action(cx, |this, window, cx| this.save_connection(window, cx)),
-    save_and_connect: modal_action(cx, |this, window, cx| this.save_and_connect(window, cx)),
-    back: modal_action(cx, |this, window, cx| {
-      this.set_connect_view(ConnectView::List, window, cx)
-    }),
     close: modal_action(cx, |this, window, cx| this.overlay_close_top(window, cx)),
+  }
+}
+
+/// 连接编辑模态的交互装配：保存/返回/私钥选择/删除都归这一层（ADR-048 修订
+/// ——编辑模态与列表模态各自持有自己的动作集）。
+fn connect_edit_actions(cx: &Context<ZhimaTermApp>) -> connect::EditActions {
+  connect::EditActions {
+    save: modal_action(cx, |this, window, cx| this.save_connection(window, cx)),
+    back: modal_action(cx, |this, window, cx| this.overlay_close_top(window, cx)),
+    pick_key_file: modal_action(cx, |this, window, cx| this.pick_key_file(window, cx)),
+    forget: modal_action(cx, |this, window, cx| this.forget_editing(window, cx)),
   }
 }
 
@@ -1015,8 +1039,8 @@ fn connect_modal_actions(cx: &Context<ZhimaTermApp>) -> connect::ModalActions {
 pub(super) fn theme_picker_actions(cx: &Context<ZhimaTermApp>) -> theme_picker::PickerActions {
   let app = cx.entity();
   // 字母序不变；当前主题只作为打开时的键盘高亮与居中目标。
-  let current = zhimaterm_base::theme::current(cx).name;
-  let current_index = zhimaterm_base::theme::builtin_names_sorted()
+  let current = zhimaterm_ui::theme::current(cx).name;
+  let current_index = zhimaterm_ui::theme::builtin_names_sorted()
     .iter()
     .position(|name| *name == current);
   theme_picker::PickerActions {
