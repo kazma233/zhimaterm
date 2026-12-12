@@ -835,6 +835,7 @@ fn dir_entry(dir: &Path, name: &Path, stat: &ssh2::FileStat) -> Option<RemoteEnt
     path,
     file_type: remote_file_type(stat.file_type()),
     size: stat.size,
+    perm: stat.perm,
   })
 }
 
@@ -850,6 +851,7 @@ fn stat_entry(path: &Path, stat: &ssh2::FileStat) -> RemoteEntry {
     path: path.to_owned(),
     file_type: remote_file_type(stat.file_type()),
     size: stat.size,
+    perm: stat.perm,
   }
 }
 
@@ -954,6 +956,8 @@ mod tests {
     let entry = dir_entry(dir, Path::new("payload.txt"), &file).expect("普通条目应保留");
     assert_eq!(entry.name, "payload.txt");
     assert_eq!(entry.path.to_string_lossy(), "/root/payload.txt");
+    // stat 的权限位随条目带到 UI，目录行尾才能显示权限
+    assert_eq!(entry.perm, Some(0o100644));
     // `\` 是服务端合法的文件名字符：名字不动，也不把它当分隔符解释
     let entry = dir_entry(dir, Path::new("a\\b.txt"), &file).expect("带反斜杠的名字应保留");
     assert_eq!(entry.name, "a\\b.txt");
@@ -966,7 +970,7 @@ mod tests {
       size,
       uid: None,
       gid: None,
-      perm: None,
+      perm: Some(0o100644),
       atime: None,
       mtime: None,
     }

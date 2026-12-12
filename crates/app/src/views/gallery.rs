@@ -84,6 +84,8 @@ impl ModalView for GalleryModal {
           .child(icon::bell(12., tokens.warn))
           .child(icon::plus(12., tokens.accent))
           .child(icon::link(12., tokens.fg_secondary))
+          .child(icon::folder(12., tokens.accent))
+          .child(icon::file(12., tokens.fg_secondary))
           .child(icon::minimize(12., tokens.fg_secondary))
           .child(icon::maximize(12., tokens.fg_secondary))
           .child(icon::restore(12., tokens.fg_secondary))

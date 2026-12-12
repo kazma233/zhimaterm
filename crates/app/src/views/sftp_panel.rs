@@ -891,11 +891,11 @@ impl Render for SftpPanelView {
         }
         panel.handle_list_key(event, window, cx);
       }))
-      .child(self.render_header(cx))
       .child(self.render_path_bar(cx))
       .child(self.render_list(cx))
       .children(self.render_tasks(cx))
-      .children(self.render_status(&palette));
+      .children(self.render_status(&palette))
+      .child(self.render_action_bar(cx));
 
     if let Some(overlay) = self.render_dialog(cx) {
       column = column.child(overlay);
@@ -939,9 +939,11 @@ impl SftpPanelView {
     }
   }
 
-  /// 顶栏：只放「往远端放东西」的入口（上传/新建，不依赖选中项）与历史。
-  /// 段名由侧栏顶部的 SFTP 段承担，不再重复标题与关闭按钮；窄面板下按钮换行。
-  fn render_header(&self, cx: &mut Context<Self>) -> gpui::Div {
+  /// 底栏：只放「往远端放东西」的入口（上传/新建，不依赖选中项）与历史。
+  /// 动作置底并加顶部分隔线：列表与路径栏占住上方，按钮不随内容滚动；
+  /// 顶部因此不再画横线。段名由侧栏顶部的 SFTP 段承担，不重复标题与关闭按钮；
+  /// 窄面板下按钮换行。
+  fn render_action_bar(&self, cx: &mut Context<Self>) -> gpui::Div {
     let palette = tokens(cx);
     div()
       .flex_none()
@@ -951,7 +953,7 @@ impl SftpPanelView {
       .flex_wrap()
       .items_center()
       .gap(px(6.))
-      .border_b_1()
+      .border_t_1()
       .border_color(gpui::rgb(palette.border_subtle))
       .child(action_button(
         &palette,
@@ -1108,13 +1110,15 @@ impl SftpPanelView {
   fn render_entry(&self, entry: &RemoteEntry, selected: bool, cx: &mut Context<Self>) -> impl IntoElement {
     let palette = tokens(cx);
     let icon: gpui::AnyElement = match entry.file_type {
-      RemoteFileType::Dir => icon::chevron_right(10., palette.accent).into_any_element(),
+      RemoteFileType::Dir => icon::folder(10., palette.accent).into_any_element(),
       RemoteFileType::Symlink => icon::link(10., palette.fg_secondary).into_any_element(),
-      RemoteFileType::File => icon::dot(3., palette.fg_muted).into_any_element(),
+      RemoteFileType::File => icon::file(10., palette.fg_secondary).into_any_element(),
       RemoteFileType::Other => icon::dot(3., palette.warn).into_any_element(),
     };
-    let size = match entry.file_type {
-      RemoteFileType::Dir => "目录".to_owned(),
+    // 行尾只放该类条目最有用的属性：目录看权限位（目录大小是元数据块大小），
+    // 其余看大小
+    let meta = match entry.file_type {
+      RemoteFileType::Dir => format_permissions(entry.perm),
       _ => entry.size.map(format_size).unwrap_or_default(),
     };
     let entry = entry.clone();
@@ -1128,6 +1132,9 @@ impl SftpPanelView {
       .role(Role::ListItem)
       .aria_label(name.clone())
       .aria_selected(selected)
+      // uniform_list 的行是布局根，根宽 auto 会收缩到内容宽；不撑满列表，
+      // 行尾的大小/权限就贴不到面板右缘，hover 背景也只剩半行
+      .w_full()
       .flex()
       .items_center()
       .gap_x(px(6.))
@@ -1176,7 +1183,7 @@ impl SftpPanelView {
           .flex_none()
           .text_size(ui_rems(text::CAPTION))
           .text_color(gpui::rgb(palette.fg_muted))
-          .child(size),
+          .child(meta),
       )
   }
 
@@ -1502,6 +1509,35 @@ fn format_size(bytes: u64) -> String {
   }
 }
 
+/// POSIX 权限位（`rwxr-xr-x`）。服务端的 `perm` 含文件类型位，只取低 12 位；
+/// 没给权限时返回空串——宁可不显示，也不猜。setuid/setgid/sticky 按 `ls` 的
+/// 习惯显示为 `s`/`S`/`t`/`T`。
+fn format_permissions(perm: Option<u32>) -> String {
+  let Some(perm) = perm else {
+    return String::new();
+  };
+  let mode = perm & 0o7777;
+  let mut text = String::with_capacity(9);
+  for (shift, special_bit, special_char) in [(6, 0o4000, 's'), (3, 0o2000, 's'), (0, 0o1000, 't')] {
+    let bits = (mode >> shift) & 0o7;
+    text.push(if bits & 0o4 != 0 { 'r' } else { '-' });
+    text.push(if bits & 0o2 != 0 { 'w' } else { '-' });
+    let executable = bits & 0o1 != 0;
+    text.push(if mode & special_bit != 0 {
+      if executable {
+        special_char
+      } else {
+        special_char.to_ascii_uppercase()
+      }
+    } else if executable {
+      'x'
+    } else {
+      '-'
+    });
+  }
+  text
+}
+
 /// 运行中任务行的进度文本。总量未知（树传输是累计字节、递归删除只数已删
 /// 条目，pump 侧给不出总量）时只显示已完成量。
 fn progress_text(unit: ProgressUnit, done: u64, total: Option<u64>) -> String {
@@ -1577,8 +1613,8 @@ fn overwrite_message(action: &PendingTransfer, local: &Path) -> String {
 #[cfg(test)]
 mod tests {
   use super::{
-    PendingTransfer, clean_name, format_size, next_selection, overwrite_message, progress_text, sibling_path,
-    sort_entries, upload_message,
+    PendingTransfer, clean_name, format_permissions, format_size, next_selection, overwrite_message, progress_text,
+    sibling_path, sort_entries, upload_message,
   };
   use std::path::{Path, PathBuf};
   use zhimaterm_recording::history::ProgressUnit;
@@ -1590,6 +1626,7 @@ mod tests {
       path: PathBuf::from(format!("/remote/{name}")),
       file_type,
       size: Some(1),
+      perm: None,
     }
   }
 
@@ -1622,6 +1659,19 @@ mod tests {
     assert_eq!(format_size(512), "512 B");
     assert_eq!(format_size(2048), "2.0 KiB");
     assert_eq!(format_size(5 * 1024 * 1024), "5.0 MiB");
+  }
+
+  /// 目录行尾显示权限位：`perm` 常带文件类型位（0o40000 = 目录），展示只取
+  /// 低 12 位；特殊位按 ls 习惯显示，服务端没给权限时留空而不是猜。
+  #[test]
+  fn directory_permissions_read_like_ls() {
+    assert_eq!(format_permissions(None), "");
+    assert_eq!(format_permissions(Some(0o40755)), "rwxr-xr-x");
+    assert_eq!(format_permissions(Some(0o100644)), "rw-r--r--");
+    assert_eq!(format_permissions(Some(0o4755)), "rwsr-xr-x");
+    assert_eq!(format_permissions(Some(0o2750)), "rwxr-s---");
+    assert_eq!(format_permissions(Some(0o1777)), "rwxrwxrwt");
+    assert_eq!(format_permissions(Some(0o7000)), "--S--S--T");
   }
 
   /// 四种任务形态的进度文本各对一路：单文件传输有总量（字节/字节），树传输
