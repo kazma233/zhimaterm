@@ -1,7 +1,8 @@
 //! WSL 管理（仅 Windows，ADR-021 的延伸）：底部 WSL 入口呼出的管理模态。
 //! 分发版列表（磁盘占用/运行状态/安装路径/WSL 版本展示）+ 行操作（连接、
-//! 设默认）+ 行主体点击打开分发版编辑模态（wsl.conf 分组编辑、管理操作、
-//! 终止与删除都在模态里——删除经危险确认，确认后连编辑模态一起收掉）
+//! 设默认）+ 行主体点击打开分发版编辑模态（wsl.conf 分组编辑、管理操作；
+//! 终止在动作区、删除在标题行「Distribution 操作」菜单——删除经危险确认，
+//! 确认后连编辑模态一起收掉）
 //! + 标题行「WSL 操作」菜单（更新 WSL、关停 WSL、强制关停与版本内核信息）
 //! + 实例操作（新增 WSL、刷新列表）在底部动作区左侧 + 创建子模态。
 //! 不提供导入与 WSL1↔2 转换——版本只作展示。
@@ -15,7 +16,9 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::prelude::*;
-use gpui::{AnyElement, App, AppContext, Bounds, Context, Entity, FocusHandle, Keystroke, Pixels, Window, div, px};
+use gpui::{
+  AnyElement, App, AppContext, Bounds, Context, Entity, FocusHandle, Keystroke, Pixels, Role, Window, div, px,
+};
 
 use zhimaterm_ui::dialog::{self, Dialog, DialogAnswer};
 use zhimaterm_ui::human_bytes;
@@ -79,6 +82,15 @@ fn menu_key_entries() -> Vec<menu::MenuEntry> {
     .collect()
 }
 
+/// 编辑模态标题行删除菜单的唯一文案：渲染、键裁决与测试同源。
+const DELETE_DISTRO_LABEL: &str = "删除 Distribution";
+
+/// 只给 [`menu::route_menu_keys`] 做条目形状的占位；真实动作在渲染路径重建。
+fn settings_delete_key_entries() -> Vec<menu::MenuEntry> {
+  let noop: menu::MenuPick = Rc::new(|_: &mut Window, _: &mut App| {});
+  vec![menu::MenuEntry::danger_item(DELETE_DISTRO_LABEL, noop)]
+}
+
 /// 页面要执行的语义命令：wsl.exe 子命令的薄包装。危险/耗时项由
 /// [`WslManagerPage::run`] 先叠确认对话框再执行。
 #[derive(Clone, Debug)]
@@ -99,7 +111,7 @@ enum Command {
     web_download: bool,
     /// `--fixed-vhd`：固定大小磁盘
     fixed_vhd: bool,
-    /// `--vhd-size`；None = 默认大小（如 `256GB`）
+    /// `--vhd-size`；None = 默认 1TB
     vhd_size: Option<String>,
   },
   /// 设为默认分发版（`wsl --set-default`）
@@ -124,7 +136,7 @@ enum Command {
 }
 
 impl Command {
-  /// 状态行里的动作名（「正在安装 Ubuntu…」）。
+  /// 命令标签：忙碌态标记与失败弹窗标题共用（「安装 Ubuntu」）。
   fn label(&self) -> String {
     match self {
       Command::Install { distro, .. } => format!("安装 {distro}"),
@@ -172,12 +184,111 @@ enum Online {
   Failed(String),
 }
 
+/// 提交安装时镜像选择的失败原因：给下拉的字段级提示，并决定是否清掉过期
+/// 下标（列表变了，旧下标不再指向用户点过的项）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MirrorError {
+  Missing,
+  Stale,
+  Loading,
+  Failed,
+}
+
+impl MirrorError {
+  fn message(self) -> &'static str {
+    match self {
+      MirrorError::Missing => "请选择要安装的 Distribution",
+      MirrorError::Stale => "镜像列表已过期，请重新选择",
+      MirrorError::Loading => "镜像列表正在加载，请稍候",
+      MirrorError::Failed => "镜像列表加载失败，请先点「重试」",
+    }
+  }
+
+  fn clears_selection(self) -> bool {
+    matches!(self, MirrorError::Stale)
+  }
+}
+
+/// 解析安装提交要用的分发版名：只有候选就绪且下标有效才放行，否则给
+/// 字段错误（纯函数，校验结论可单测）。
+fn resolve_install_mirror(online: &Online, selected: Option<usize>) -> Result<String, MirrorError> {
+  let names = match online {
+    Online::Ready(names) => names,
+    Online::NotLoaded | Online::Loading => return Err(MirrorError::Loading),
+    Online::Failed(_) => return Err(MirrorError::Failed),
+  };
+  let selected = selected.ok_or(MirrorError::Missing)?;
+  names.get(selected).cloned().ok_or(MirrorError::Stale)
+}
+
 /// 安装设置的可切换档位。
 #[derive(Clone, Copy)]
 enum InstallFlag {
   NoLaunch,
   WebDownload,
   FixedVhd,
+}
+
+/// 在线安装的作业阶段：`wsl --install` 本身是阻塞子进程、没有增量输出，
+/// 只能按「分发版安装 → 默认用户落地 → 装后终止 → 刷新列表」给出粗粒度
+/// 进度；阶段数与本次安装是否带自定义用户、是否装完终止有关。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InstallStage {
+  Installing,
+  CreatingUser,
+  Terminating,
+  Refreshing,
+}
+
+impl InstallStage {
+  /// 状态条上的当前阶段说明。
+  fn label(self) -> &'static str {
+    match self {
+      InstallStage::Installing => "下载并安装 Distribution（wsl --install，可能持续数分钟）",
+      InstallStage::CreatingUser => "创建并设为默认用户",
+      InstallStage::Terminating => "终止 Distribution（装完不自动启动）",
+      InstallStage::Refreshing => "刷新分发版列表",
+    }
+  }
+}
+
+/// 安装作业的状态条数据：仅在安装命令期间存在（其它命令仍只有按钮禁用
+/// 反馈）。`started` 用于状态条上的已用时计时。
+struct InstallProgress {
+  distro: String,
+  stage: InstallStage,
+  /// 本次安装是否创建自定义默认用户（决定是否出现「创建用户」阶段）
+  creates_user: bool,
+  /// 自定义用户落地后是否再终止分发版（「装完不自动启动」）
+  terminates_after: bool,
+  started: Instant,
+}
+
+impl InstallProgress {
+  /// 本次安装要走的阶段数：安装 + 刷新列表，加上可选的创建用户与终止。
+  fn steps(&self) -> usize {
+    2 + usize::from(self.creates_user) + usize::from(self.terminates_after)
+  }
+
+  /// 当前阶段是第几步（1 起）。
+  fn step(&self) -> usize {
+    match self.stage {
+      InstallStage::Installing => 1,
+      InstallStage::CreatingUser => 2,
+      InstallStage::Terminating => 3,
+      InstallStage::Refreshing => self.steps(),
+    }
+  }
+}
+
+/// 已用时文案：一分钟内给秒，超过给「分 + 秒」。
+fn elapsed_label(elapsed: Duration) -> String {
+  let seconds = elapsed.as_secs();
+  if seconds < 60 {
+    format!("{seconds} 秒")
+  } else {
+    format!("{} 分 {:02} 秒", seconds / 60, seconds % 60)
+  }
 }
 
 /// 分发版设置会话的装载态：NotRunning（未运行，等用户手动启动）/ Loading
@@ -334,8 +445,9 @@ type RunAction = Rc<dyn Fn(Command, &mut Window, &mut App)>;
 /// 选择框 bounds 槽位（select 组件契约同款）：渲染帧写入，浮层按它定位。
 type BoundsSlot = Rc<Cell<Bounds<Pixels>>>;
 
-/// WSL 管理页面。`busy` 是运行中的命令标签（期间禁用全部操作入口）；命令
-/// 结果（成功/失败）完成后以提示弹窗展示，不在页面留状态。
+/// WSL 管理页面。`busy` 是运行中的命令标签（期间禁用全部操作入口）；除
+/// 在线安装外，命令结果（成功/失败）完成后以提示弹窗展示；安装期间多一条
+/// 分阶段状态条（[`InstallProgress`]），结束后即撤。
 pub struct WslManagerPage {
   distros: Vec<zhimaterm_local::wsl::WslDistro>,
   busy: Option<String>,
@@ -352,9 +464,10 @@ pub struct WslManagerPage {
   install_scroll: gpui::ScrollHandle,
   /// 镜像下拉滚动条拖拽状态
   install_scrollbar: Scrollbar,
-  /// 新增模态内的校验错误（用户名非法这类）：页面头部状态行在模态遮罩后
-  /// 看不见，错误只在模态说明区显示
-  install_notice: Option<String>,
+  /// 镜像下拉的行内校验错误：未选/列表未就绪时贴在下拉下方并把标签标红
+  install_mirror_error: Option<String>,
+  /// 安装作业状态条：仅安装命令进行中存在（阶段、步骤与已用时）
+  install_progress: Option<InstallProgress>,
   /// [user] default 之外的安装自定义设置（常驻输入框）
   install_location: Entity<TextInput>,
   install_name: Entity<TextInput>,
@@ -368,6 +481,14 @@ pub struct WslManagerPage {
   install_fixed_vhd: bool,
   /// 分发版设置模态会话：Some 时模态显示设置内容（None = 正在读取）
   distro_settings: Option<SettingsState>,
+  /// 编辑模态标题行「Distribution 操作」菜单是否展开（删除动作在菜单里）
+  settings_delete_menu_open: bool,
+  /// 编辑模态删除菜单的键盘高亮游标（None = 无高亮）
+  settings_delete_menu_cursor: menu::MenuCursor,
+  /// 编辑模态删除菜单按钮的 bounds 槽位（展开的浮层按它定位）
+  settings_delete_menu_bounds: BoundsSlot,
+  /// 「Distribution 操作」触发器的焦点：Tab 可到达，Enter/Space 展开菜单
+  settings_delete_menu_focus: FocusHandle,
   /// WSL 本体版本（只读展示，打开页面时后台拉）
   wsl_version: Option<String>,
   /// 列表刷新中（按钮文字切「刷新中…」并禁用）
@@ -403,15 +524,20 @@ impl WslManagerPage {
       install_highlight: None,
       install_scroll: gpui::ScrollHandle::new(),
       install_scrollbar: Scrollbar::new(),
-      install_notice: None,
-      install_location: form_input("安装位置", "默认（用户目录）", cx),
+      install_mirror_error: None,
+      install_progress: None,
+      install_location: form_input("安装位置", "系统默认（%LOCALAPPDATA%\\wsl）", cx),
       install_name: form_input("Distribution 名称", "与 Distribution 同名", cx),
       install_user: form_input("默认用户名", "Distribution 默认（首次启动引导创建）", cx),
-      install_vhd_size: form_input("磁盘大小", "默认大小", cx),
+      install_vhd_size: form_input("磁盘大小", "默认 1TB（如 256GB）", cx),
       install_no_launch: true,
       install_web_download: false,
       install_fixed_vhd: false,
       distro_settings: None,
+      settings_delete_menu_open: false,
+      settings_delete_menu_cursor: Default::default(),
+      settings_delete_menu_bounds: Rc::new(Cell::new(Bounds::default())),
+      settings_delete_menu_focus: cx.focus_handle(),
 
       wsl_version: None,
       refreshing: false,
@@ -467,6 +593,29 @@ impl WslManagerPage {
     self.run(command, window, cx);
   }
 
+  /// 编辑模态标题行「Distribution 操作」菜单：开合同管理器菜单；展开时无
+  /// 高亮，↑↓ 才进入条目，避免一打开就 Enter 误删。
+  fn toggle_settings_delete_menu(&mut self, cx: &mut Context<Self>) {
+    self.settings_delete_menu_open = !self.settings_delete_menu_open;
+    self.settings_delete_menu_cursor.set(None);
+    cx.notify();
+  }
+
+  /// 收起编辑模态删除菜单（backdrop 点击、Esc、拾取删除共用入口）。
+  fn close_settings_delete_menu(&mut self, cx: &mut Context<Self>) {
+    if self.settings_delete_menu_open || self.settings_delete_menu_cursor.get().is_some() {
+      self.settings_delete_menu_open = false;
+      self.settings_delete_menu_cursor.set(None);
+      cx.notify();
+    }
+  }
+
+  /// 编辑会话结束时无条件丢弃菜单状态（不通知：调用方随后自己刷新）。
+  fn reset_settings_delete_menu(&mut self) {
+    self.settings_delete_menu_open = false;
+    self.settings_delete_menu_cursor.set(None);
+  }
+
   // -----------------------------------------------------------------------
   // 编排：命令执行与数据加载。阻塞的 wsl.exe / 注册表调用都进后台线程，
   // 完成回写实体；页面可能已被关掉，update 失败静默丢弃。
@@ -499,9 +648,36 @@ impl WslManagerPage {
     .detach();
   }
 
-  /// 执行命令：进忙碌态，完成后刷新列表并以提示弹窗展示结果。
+  /// 执行命令：进忙碌态，完成后刷新列表并以提示弹窗展示结果。在线安装
+  /// 走 [`Self::execute_install`]（需要分阶段推进状态条），其余命令共用
+  /// 这一条后台任务。
   fn execute(&mut self, command: Command, window: gpui::AnyWindowHandle, cx: &mut Context<Self>) {
     if self.is_busy() {
+      return;
+    }
+    if let Command::Install {
+      distro,
+      location,
+      name,
+      user,
+      no_launch,
+      web_download,
+      fixed_vhd,
+      vhd_size,
+    } = command
+    {
+      self.execute_install(
+        distro,
+        location,
+        name,
+        user,
+        no_launch,
+        web_download,
+        fixed_vhd,
+        vhd_size,
+        window,
+        cx,
+      );
       return;
     }
     let label = command.label();
@@ -521,47 +697,8 @@ impl WslManagerPage {
         .background_executor()
         .spawn(async move {
           let outcome = match &command {
-            Command::Install {
-              distro,
-              location,
-              name,
-              user,
-              no_launch,
-              web_download,
-              fixed_vhd,
-              vhd_size,
-            } => {
-              // 安装带 --name 时注册名与分发名不同：装后的用户落地与终止
-              // 都必须对注册名 -d，用原始分发名会 WSL_E_DISTRO_NOT_FOUND
-              let registered = name.as_deref().unwrap_or(distro);
-              let installed = zhimaterm_local::wsl::install(
-                distro,
-                location.as_deref(),
-                name.as_deref(),
-                *no_launch,
-                *web_download,
-                *fixed_vhd,
-                vhd_size.as_deref(),
-              )
-              .map(|_| ());
-              if installed.is_err() {
-                installed
-              } else {
-                // 自定义用户名在装完后落地（创建用户要短暂启动分发版）；
-                // 「装完不自动启动」承诺的是装完的稳态，随后终止恢复
-                let settled = match user.as_deref() {
-                  Some(user) => zhimaterm_local::wsl::install_set_default_user(registered, user),
-                  None => Ok(()),
-                };
-                match settled {
-                  Err(message) => Err(message),
-                  Ok(()) if *no_launch => zhimaterm_local::wsl::terminate(registered)
-                    .map(|_| ())
-                    .map_err(|message| format!("设置用户后终止 Distribution 失败：{message}")),
-                  Ok(()) => Ok(()),
-                }
-              }
-            }
+            // 在线安装已在上面分流到 execute_install
+            Command::Install { .. } => unreachable!("在线安装由 execute_install 分阶段执行"),
             Command::SetDefault(name) => zhimaterm_local::wsl::set_default(name).map(|_| ()),
             Command::Terminate(name) => zhimaterm_local::wsl::terminate(name).map(|_| ()),
             Command::Unregister(name) => zhimaterm_local::wsl::unregister(name).map(|_| ()),
@@ -582,7 +719,8 @@ impl WslManagerPage {
           page.load_version(cx);
         }
         if invalidates_editing {
-          // 分发版本身没了，编辑态一并收掉
+          // 分发版本身没了，编辑态与它的删除菜单一并收掉
+          page.reset_settings_delete_menu();
           page.distro_settings = None;
         }
         cx.notify();
@@ -597,6 +735,147 @@ impl WslManagerPage {
         };
         dialog::open(dialog, Rc::new(|_, _, _| {}), window, cx);
       });
+    })
+    .detach();
+  }
+
+  /// 在线安装分阶段执行：`wsl --install` 是阻塞调用，装完后的创建用户、
+  /// 装后终止各是独立子进程，逐段回写状态条（阶段 + 已用时），期间管理
+  /// 模态保持可见、操作入口禁用。失败仍以提示弹窗展示；UI 可见的成功
+  ///（列表多一行）不弹。
+  #[allow(clippy::too_many_arguments)]
+  fn execute_install(
+    &mut self,
+    distro: String,
+    location: Option<String>,
+    name: Option<String>,
+    user: Option<String>,
+    no_launch: bool,
+    web_download: bool,
+    fixed_vhd: bool,
+    vhd_size: Option<String>,
+    window: gpui::AnyWindowHandle,
+    cx: &mut Context<Self>,
+  ) {
+    let label = format!("安装 {distro}");
+    // 安装带 --name 时注册名与分发名不同：装后的用户落地与终止都必须对
+    // 注册名 -d，用原始分发名会 WSL_E_DISTRO_NOT_FOUND
+    let registered = name.clone().unwrap_or_else(|| distro.clone());
+    let creates_user = user.is_some();
+    let terminates_after = creates_user && no_launch;
+    self.busy = Some(label.clone());
+    self.install_progress = Some(InstallProgress {
+      distro: distro.clone(),
+      stage: InstallStage::Installing,
+      creates_user,
+      terminates_after,
+      started: Instant::now(),
+    });
+    self.tick_install_progress(cx);
+    cx.notify();
+    cx.spawn(async move |this, cx| {
+      let installed = cx
+        .background_executor()
+        .spawn(async move {
+          zhimaterm_local::wsl::install(
+            &distro,
+            location.as_deref(),
+            name.as_deref(),
+            no_launch,
+            web_download,
+            fixed_vhd,
+            vhd_size.as_deref(),
+          )
+          .map(|_| ())
+        })
+        .await;
+      let mut outcome = installed;
+      // 自定义用户名在装完后落地（创建用户要短暂启动分发版）；「装完不
+      // 自动启动」承诺的是装完的稳态，随后终止恢复
+      if outcome.is_ok()
+        && let Some(user) = user.as_deref()
+      {
+        let _ = this.update(cx, |page, cx| page.set_install_stage(InstallStage::CreatingUser, cx));
+        let user = user.to_owned();
+        let target = registered.clone();
+        let settled = cx
+          .background_executor()
+          .spawn(async move { zhimaterm_local::wsl::install_set_default_user(&target, &user) })
+          .await;
+        outcome = match settled {
+          Err(message) => Err(message),
+          Ok(()) if terminates_after => {
+            let _ = this.update(cx, |page, cx| page.set_install_stage(InstallStage::Terminating, cx));
+            let target = registered.clone();
+            cx.background_executor()
+              .spawn(async move {
+                zhimaterm_local::wsl::terminate(&target)
+                  .map(|_| ())
+                  .map_err(|message| format!("设置用户后终止 Distribution 失败：{message}"))
+              })
+              .await
+          }
+          Ok(()) => Ok(()),
+        };
+      }
+      let _ = this.update(cx, |page, cx| page.set_install_stage(InstallStage::Refreshing, cx));
+      let distros = cx
+        .background_executor()
+        .spawn(async move { zhimaterm_local::wsl::list_distros() })
+        .await;
+      let _ = this.update(cx, |page, cx| {
+        page.busy = None;
+        page.install_progress = None;
+        page.distros = distros;
+        cx.notify();
+      });
+      // 失败以提示弹窗展示；窗口可能已被关掉则放弃
+      let _ = cx.update_window(window, |_view, window, cx| {
+        if let Err(message) = outcome {
+          dialog::open(
+            Dialog::alert(&label, message).danger(true),
+            Rc::new(|_, _, _| {}),
+            window,
+            cx,
+          );
+        }
+      });
+    })
+    .detach();
+  }
+
+  /// 状态条换阶段（安装作业内唯一写入点）。
+  fn set_install_stage(&mut self, stage: InstallStage, cx: &mut Context<Self>) {
+    if let Some(progress) = &mut self.install_progress {
+      progress.stage = stage;
+      cx.notify();
+    }
+  }
+
+  /// 安装期间每秒重绘一次，让状态条上的「已用时」自己走；作业结束（安装
+  /// 进度被清掉）或页面已关则退出。以开始时刻识别本次作业：旧计时循环
+  /// 不会误续到下一次安装。
+  fn tick_install_progress(&mut self, cx: &mut Context<Self>) {
+    let stamp = self.install_progress.as_ref().map(|progress| progress.started);
+    cx.spawn(async move |this, cx| {
+      loop {
+        cx.background_executor().timer(Duration::from_secs(1)).await;
+        let keep = this
+          .update(cx, |page, cx| {
+            let alive = page
+              .install_progress
+              .as_ref()
+              .is_some_and(|progress| Some(progress.started) == stamp);
+            if alive {
+              cx.notify();
+            }
+            alive
+          })
+          .unwrap_or(false);
+        if !keep {
+          return;
+        }
+      }
     })
     .detach();
   }
@@ -652,6 +931,8 @@ impl WslManagerPage {
       return;
     }
     self.online = Online::Loading;
+    // 重新拉取即撤掉上一次的「列表未就绪」提示，加载结果再决定是否续上
+    self.install_mirror_error = None;
     cx.notify();
     cx.spawn(async move |this, cx| {
       let online = cx
@@ -695,9 +976,10 @@ impl WslManagerPage {
     cx.notify();
   }
 
-  /// 下拉里选中镜像：记住选择并收起。
+  /// 下拉里选中镜像：记住选择、撤掉行内错误并收起。
   fn pick_install_mirror(&mut self, index: usize, cx: &mut Context<Self>) {
     self.install_selected = Some(index);
+    self.install_mirror_error = None;
     self.close_install_dropdown(cx);
   }
 
@@ -720,6 +1002,7 @@ impl WslManagerPage {
   fn pick_install_highlight(&mut self, cx: &mut Context<Self>) {
     if let Some(index) = self.install_highlight {
       self.install_selected = Some(index);
+      self.install_mirror_error = None;
     }
     self.close_install_dropdown(cx);
   }
@@ -733,7 +1016,9 @@ impl WslManagerPage {
     self.install_selected = None;
     self.install_highlight = None;
     self.install_open = false;
-    self.install_notice = None;
+    self.install_mirror_error = None;
+    // 上一次提交留下的用户名错误在同一输入框实体上，重开时撤掉
+    self.install_user.update(cx, |input, cx| input.set_error(None, cx));
     if matches!(self.online, Online::NotLoaded) {
       self.load_online(cx);
     }
@@ -775,42 +1060,44 @@ impl WslManagerPage {
     .detach();
   }
 
-  /// 从页面安装：镜像下拉必须已选；文本项留空 = 系统默认。安装进忙碌态，
-  /// 进度与结果在页面头部状态行。
+  /// 从页面安装：镜像下拉必须已选（未选/未就绪时在下拉处标红提示，不再
+  /// 静默吞掉点击）；文本项留空 = 系统默认。安装进忙碌态，管理模态列表
+  /// 上方出现分阶段状态条。
   fn submit_page_install(&mut self, window: &mut Window, cx: &mut Context<Self>) {
     if self.is_busy() {
       return;
     }
-    let Some(selected) = self.install_selected else {
-      self.install_notice = Some("先在下拉里选择要安装的 Distribution".into());
-      cx.notify();
-      return;
-    };
-    let distro = match &self.online {
-      Online::Ready(names) => names.get(selected).cloned(),
-      _ => None,
-    };
-    let Some(distro) = distro else {
-      self.install_notice = Some("镜像列表已过期，请重新选择".into());
-      self.install_selected = None;
-      cx.notify();
-      return;
+    // 每轮提交从干净错误态重算
+    self.install_mirror_error = None;
+    self.install_user.update(cx, |input, cx| input.set_error(None, cx));
+    let distro = match resolve_install_mirror(&self.online, self.install_selected) {
+      Ok(distro) => distro,
+      Err(error) => {
+        if error.clears_selection() {
+          self.install_selected = None;
+        }
+        self.install_mirror_error = Some(error.message().into());
+        cx.notify();
+        return;
+      }
     };
     let optional = |input: &Entity<TextInput>| {
       let text = input.read(cx).text().trim().to_owned();
       (!text.is_empty()).then_some(text)
     };
-    // 用户名要进 root 的 shell 创建用户，白名单挡注入；非法直接打回
-    // （错误在模态说明区显示——页面状态行在遮罩后看不见）
+    // 用户名要进 root 的 shell 创建用户，白名单挡注入；非法直接打回，
+    // 错误贴在该输入框的标签行（模态说明区不再承担字段级错误）
     let user = optional(&self.install_user);
     if let Some(user) = &user
       && !zhimaterm_local::wsl::is_valid_user_name(user)
     {
-      self.install_notice = Some("自定义用户名不合法：字母或 _ 开头，只能含字母、数字、_ . -".into());
+      let message = "用户名不合法：字母或 _ 开头，只能含字母、数字、_ . -".to_owned();
+      self
+        .install_user
+        .update(cx, |input, cx| input.set_error(Some(message), cx));
       cx.notify();
       return;
     }
-    self.install_notice = None;
     let command = Command::Install {
       distro,
       location: optional(&self.install_location),
@@ -832,6 +1119,8 @@ impl WslManagerPage {
     if self.is_busy() {
       return;
     }
+    // 新会话从收起的菜单开始（外部可能直接关过模态，旧开合状态不继承）
+    self.reset_settings_delete_menu();
     let running = self.distros.iter().any(|entry| entry.name == distro && entry.running);
     self.distro_settings = Some(if running {
       SettingsState::Loading { distro: distro.clone() }
@@ -958,6 +1247,7 @@ impl WslManagerPage {
       automount_cgroups: optional(&session.automount_cgroups),
       user_default: optional(&session.user),
     };
+    self.reset_settings_delete_menu();
     self.distro_settings = None;
     zhimaterm_ui::overlay::overlay_close_top(window, cx);
     let window_handle = window.window_handle();
@@ -986,6 +1276,7 @@ impl WslManagerPage {
 
   /// 关闭分发版设置模态（不保存）。
   fn close_distro_settings(&mut self, cx: &mut Context<Self>) {
+    self.reset_settings_delete_menu();
     self.distro_settings = None;
     cx.notify();
   }
@@ -1141,14 +1432,14 @@ pub(crate) struct WslManagerModal {
 }
 
 impl WslManagerModal {
-  /// 内容：只有分发版列表（列表单独滚动）。WSL 本体操作与版本信息在标题行
-  /// 的「WSL 操作」菜单里；命令进行中不设文案提示，唯一反馈是相关按钮/
-  /// 菜单项禁用，结果仍以完成/失败弹窗反馈。full_content 模式下内边距自排。
+  /// 内容：安装状态条（仅安装期间出现，固定在列表上方）+ 分发版列表
+  ///（列表单独滚动）。WSL 本体操作与版本信息在标题行「WSL 操作」菜单里；
+  /// 其余命令进行中仍只有相关按钮/菜单项禁用，结果以完成/失败弹窗反馈。
+  /// full_content 模式下内边距自排。
   fn content(&self, cx: &App) -> AnyElement {
     let tokens = theme::tokens(cx);
     let page = self.page.read(cx);
     div()
-      .id("wsl-distros")
       .flex_1()
       .min_h(px(0.))
       .px(px(zhimaterm_ui::card::PADDING_X))
@@ -1156,8 +1447,18 @@ impl WslManagerModal {
       .flex()
       .flex_col()
       .gap(px(10.))
-      .overflow_y_scroll()
-      .child(page.render_distros(&tokens, &self.page))
+      .children(page.render_install_progress(&tokens))
+      .child(
+        div()
+          .id("wsl-distros")
+          .flex_1()
+          .min_h(px(0.))
+          .flex()
+          .flex_col()
+          .gap(px(10.))
+          .overflow_y_scroll()
+          .child(page.render_distros(&tokens, &self.page)),
+      )
       .into_any_element()
   }
 
@@ -1376,6 +1677,70 @@ impl ModalView for WslManagerModal {
 }
 
 impl WslManagerPage {
+  /// 安装状态条：当前阶段、第几步/共几步、已用时与分段进度。只服务安装
+  ///（其它命令仍按 ADR-056 修订其七不设状态行）；没有安装作业时返回 None。
+  fn render_install_progress(&self, tokens: &UiTokens) -> Option<AnyElement> {
+    let progress = self.install_progress.as_ref()?;
+    let step = progress.step();
+    let steps = progress.steps();
+    let elapsed = elapsed_label(progress.started.elapsed());
+    let title = format!("正在安装 {}", progress.distro);
+    let segments = (0..steps).map(|index| {
+      // 已完成阶段用成功色、当前阶段用强调色、未到阶段用槽底色
+      let color = if index + 1 < step {
+        tokens.success
+      } else if index + 1 == step {
+        tokens.accent
+      } else {
+        tokens.bg_badge
+      };
+      div().flex_1().h(px(3.)).rounded_full().bg(gpui::rgb(color))
+    });
+    Some(
+      div()
+        .id("wsl-install-progress")
+        .role(Role::Status)
+        .aria_label(format!("{title}：{}，已用时 {elapsed}", progress.stage.label()))
+        .flex_none()
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .px(px(10.))
+        .py(px(8.))
+        .rounded(px(6.))
+        .border_1()
+        .border_color(gpui::rgb(tokens.border_subtle))
+        .bg(gpui::rgb(tokens.bg_row))
+        .child(
+          div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(
+              div()
+                .text_size(ui_rems(text::META))
+                .text_color(gpui::rgb(tokens.fg_value))
+                .child(format!("{title}（第 {step}/{steps} 步）")),
+            )
+            .child(div().flex_1())
+            .child(
+              div()
+                .text_size(ui_rems(text::CAPTION))
+                .text_color(gpui::rgb(tokens.fg_muted))
+                .child(format!("已用时 {elapsed}")),
+            ),
+        )
+        .child(
+          div()
+            .text_size(ui_rems(text::CAPTION))
+            .text_color(gpui::rgb(tokens.fg_secondary))
+            .child(progress.stage.label()),
+        )
+        .child(div().flex().gap(px(3.)).children(segments))
+        .into_any_element(),
+    )
+  }
+
   /// 分发版列表区块。
   fn render_distros(&self, tokens: &UiTokens, page: &Entity<Self>) -> gpui::Div {
     let busy = self.is_busy();
@@ -1541,10 +1906,10 @@ impl WslManagerPage {
     buttons
   }
 
-  /// 镜像选择：select 触发行**始终占位**（未加载/失败时降透明度禁用，
-  /// 标签说明当前状态），展开的候选浮层经模态 `floaters` 挂浮层栈根层
-  /// （不受卡片裁剪，ADR-044）；失败态在下方给错误与重试。加载在模态
-  /// 打开时触发。
+  /// 镜像选择：带必填标签（校验失败时标签与原因一起标红）；select 触发
+  /// 行**始终占位**（未加载/失败时降透明度禁用，标签说明当前状态），展开
+  /// 的候选浮层经模态 `floaters` 挂浮层栈根层（不受卡片裁剪，ADR-044）；
+  /// 失败态在下方给错误与重试。加载在模态打开时触发。
   fn render_mirror_select(&self, tokens: &UiTokens, page: &Entity<Self>) -> gpui::Div {
     let (label, ready) = match (&self.online, self.install_selected) {
       (Online::Ready(names), _) => {
@@ -1558,6 +1923,26 @@ impl WslManagerPage {
       (Online::NotLoaded | Online::Loading, _) => ("正在加载镜像列表".to_owned(), false),
       (Online::Failed(_), _) => ("镜像列表加载失败".to_owned(), false),
     };
+    let mut head = div().flex().items_center().gap(px(6.)).child(
+      div()
+        .text_size(ui_rems(text::CAPTION))
+        .text_color(gpui::rgb(if self.install_mirror_error.is_some() {
+          tokens.danger_text
+        } else {
+          tokens.fg_muted
+        }))
+        .child("Distribution（必填）"),
+    );
+    if let Some(error) = &self.install_mirror_error {
+      head = head.child(
+        div()
+          .flex_1()
+          .min_w(px(0.))
+          .text_size(ui_rems(text::CAPTION))
+          .text_color(gpui::rgb(tokens.danger_text))
+          .child(error.clone()),
+      );
+    }
     let toggle = page.clone();
     let select = plain_select_row(
       tokens,
@@ -1569,7 +1954,7 @@ impl WslManagerPage {
         toggle.update(cx, |page, cx| page.toggle_install_dropdown(cx));
       },
     );
-    let mut body = div().flex().flex_col().gap(px(6.)).child(if ready {
+    let mut body = div().flex().flex_col().gap(px(6.)).child(head).child(if ready {
       select.into_any_element()
     } else {
       select.opacity(0.5).into_any_element()
@@ -1777,7 +2162,9 @@ impl zhimaterm_ui::overlay::ModalView for WslSettingsModal {
   }
 
   /// 卡片组装覆写：只为加宽（滚动与八成视高封顶是 Card 默认行为）。
-  /// 标题带分发版名（card 有 cx 才能读页面状态，title() 拿不到）。
+  /// 标题带分发版名（card 有 cx 才能读页面状态，title() 拿不到）；有目标
+  /// 分发版时标题行右侧挂「Distribution 操作」菜单（删除在菜单里，ADR-073
+  /// 同款）。
   fn card(&self, window: &Window, cx: &App) -> gpui::Div {
     let tokens = theme::tokens(cx);
     let page = self.page.read(cx);
@@ -1788,11 +2175,42 @@ impl zhimaterm_ui::overlay::ModalView for WslSettingsModal {
       Some(SettingsState::Ready(session)) => &session.distro,
       None => "",
     };
-    zhimaterm_ui::card::Card::new(&tokens)
-      .header(zhimaterm_ui::card::title(
+    let mut header = div()
+      .flex()
+      .items_center()
+      .gap(px(space::LG))
+      .min_w(px(0.))
+      .child(zhimaterm_ui::card::title(
         &tokens,
         &format!("Distribution 设置 — {distro}"),
       ))
+      .child(div().flex_1());
+    if page.distro_settings.is_some() {
+      let toggle = self.page.clone();
+      let focus = page.settings_delete_menu_focus.clone();
+      let bounds = page.settings_delete_menu_bounds.clone();
+      let open = page.settings_delete_menu_open;
+      header = header.child(
+        panel::clickable_named(
+          &tokens,
+          "wsl-settings-actions",
+          "Distribution 操作",
+          move |_, _, cx| {
+            toggle.update(cx, |page, cx| page.toggle_settings_delete_menu(cx));
+          },
+        )
+        .track_focus(&focus)
+        .aria_expanded(open)
+        .px(ui_rems(space::XS))
+        .py(ui_rems(space::XXS))
+        .rounded(px(zhimaterm_ui::radius::CONTROL))
+        .hover(|style| style.bg(gpui::rgb(tokens.bg_hover)))
+        .child(icon::ellipsis(text::TITLE, tokens.fg_secondary))
+        .child(zhimaterm_ui::canvas::bounds_recorder(bounds)),
+      );
+    }
+    zhimaterm_ui::card::Card::new(&tokens)
+      .header(header)
       .content(self.content(window, cx))
       .actions(self.actions(cx))
       .build()
@@ -1851,11 +2269,6 @@ impl zhimaterm_ui::overlay::ModalView for WslSettingsModal {
         },
       )
       .child(body)
-      .children(
-        // 删除在内容末尾的危险操作区（动作区只留提交与离开）：会话态缺失
-        //（瞬态）时没有可删的目标，不渲染
-        page.distro_settings.is_some().then(|| self.danger_zone(&tokens, busy)),
-      )
       .into_any_element()
   }
 
@@ -1897,8 +2310,8 @@ impl zhimaterm_ui::overlay::ModalView for WslSettingsModal {
       )
       .into_any_element()
     });
-    // 删除不在这里：它属于内容末尾的「危险操作」区（动作区只留提交与
-    // 离开，破坏性动作不与主按钮争位）
+    // 删除不在这里：它收在标题行「Distribution 操作」菜单里（动作区只留
+    // 提交与离开，破坏性动作不与主按钮争位）
     panel::dialog_actions(
       // 终止按运行态出现（None = 不渲染），与其余固定按钮展平拼接
       terminate_button.into_iter().chain([panel::primary_button(
@@ -1937,6 +2350,91 @@ impl zhimaterm_ui::overlay::ModalView for WslSettingsModal {
     .into_any_element()
   }
 
+  /// 标题行删除菜单浮层（ADR-073 同款交互）：菜单开着时画全窗遮罩（点外部
+  /// 只收菜单）与锚在「⋯」按钮下缘的菜单；命令进行中菜单项禁用。
+  fn floaters(&self, _window: &Window, cx: &App) -> Vec<AnyElement> {
+    let tokens = theme::tokens(cx);
+    let page = self.page.read(cx);
+    if !page.settings_delete_menu_open {
+      return Vec::new();
+    }
+    let bounds = page.settings_delete_menu_bounds.get();
+    let highlighted = page.settings_delete_menu_cursor.get() == Some(0);
+    let enabled = !page.is_busy();
+    let dismiss = self.page.clone();
+    let backdrop = menu::context_menu_backdrop(move |_, cx| {
+      dismiss.update(cx, |page, cx| page.close_settings_delete_menu(cx));
+    })
+    .into_any_element();
+    let delete = self.page.clone();
+    let row = panel::menu_item(
+      &tokens,
+      "wsl-settings-delete",
+      DELETE_DISTRO_LABEL,
+      true,
+      enabled,
+      highlighted,
+      Rc::new(move |window, cx| {
+        delete.update(cx, |page, cx| {
+          page.close_settings_delete_menu(cx);
+          page.delete_distro_from_edit(window, cx);
+        });
+      }),
+    );
+    let popover = anchored_popover(
+      &tokens,
+      "wsl-settings-delete-popover",
+      bounds,
+      PopoverSide::Below,
+      px(180.),
+      px(260.),
+      None,
+      vec![row],
+    );
+    vec![backdrop, popover]
+  }
+
+  /// 键裁决：菜单展开时 ↑↓ 循环高亮、Enter 拾取高亮项、Esc 先收菜单（不关
+  /// 编辑模态）；菜单关闭时回落默认（裸 Esc 关编辑模态）。
+  fn key_action(&self, key: &Keystroke, cx: &App) -> KeyHandling {
+    let page = self.page.read(cx);
+    if page.settings_delete_menu_open && bare_key(key) {
+      let cursor = page.settings_delete_menu_cursor.clone();
+      let entries = settings_delete_key_entries();
+      let page_entity = self.page.clone();
+      return match menu::route_menu_keys(key, &entries, &cursor) {
+        menu::MenuKeyOutcome::Moved => KeyHandling::Action(Rc::new(move |_, cx| {
+          page_entity.update(cx, |_, cx| cx.notify());
+        })),
+        menu::MenuKeyOutcome::Picked(_) => {
+          let page = self.page.clone();
+          KeyHandling::Action(Rc::new(move |window, cx| {
+            page.update(cx, |page, cx| {
+              // 与菜单项禁用态同口径：命令进行中不叠确认、不执行
+              if page.is_busy() {
+                return;
+              }
+              page.close_settings_delete_menu(cx);
+              page.delete_distro_from_edit(window, cx);
+            });
+          }))
+        }
+        menu::MenuKeyOutcome::Close => KeyHandling::Action(Rc::new(move |_, cx| {
+          page_entity.update(cx, |page, cx| page.close_settings_delete_menu(cx));
+        })),
+        // 菜单开着时 ↑↓/Enter 一律不进下层（单条菜单重复按上下也消费）
+        menu::MenuKeyOutcome::Consumed => KeyHandling::Action(Rc::new(|_, _| {})),
+        menu::MenuKeyOutcome::None => KeyHandling::None,
+      };
+    }
+    zhimaterm_ui::overlay::default_key_action(key)
+  }
+
+  fn focus_ring(&self, cx: &App) -> Vec<gpui::FocusHandle> {
+    let page = self.page.read(cx);
+    vec![page.settings_delete_menu_focus.clone()]
+  }
+
   fn as_any(&self) -> &dyn std::any::Any {
     self
   }
@@ -1947,45 +2445,6 @@ impl zhimaterm_ui::overlay::ModalView for WslSettingsModal {
 }
 
 impl WslSettingsModal {
-  /// 危险操作区（内容末尾）：删除放在这里而不是动作区——动作区只留
-  /// 「保存设置/启动并读取」与「关闭」，破坏性动作与提交、离开都隔开；
-  /// 常显说明替危险确认做前置预告。各装载态都可删（停着的分发版不必先
-  /// 读 conf），busy 期禁用。
-  fn danger_zone(&self, tokens: &UiTokens, busy: bool) -> gpui::Div {
-    let delete = self.page.clone();
-    div()
-      .flex()
-      .flex_col()
-      .gap(px(8.))
-      .p(px(10.))
-      .rounded(px(6.))
-      .border_1()
-      .border_color(gpui::rgb(tokens.border_subtle))
-      .child(
-        div()
-          .text_size(ui_rems(text::META))
-          .text_color(gpui::rgb(tokens.danger_text))
-          .child("危险操作"),
-      )
-      .child(
-        div()
-          .text_size(ui_rems(text::CAPTION))
-          .text_color(gpui::rgb(tokens.fg_muted))
-          .child("删除这个 Distribution 后，它的全部数据、设置与软件将永久丢失，且不可恢复；删除前还会再确认一次。"),
-      )
-      .child(div().flex().child(panel::danger_button(
-        tokens,
-        "wsl-settings-delete",
-        "删除",
-        None,
-        move |_, window, cx| {
-          if !busy {
-            delete.update(cx, |page, cx| page.delete_distro_from_edit(window, cx))
-          }
-        },
-      )))
-  }
-
   /// Ready 态：wsl.conf 分组设置 + 管理操作。
   fn render_ready(&self, tokens: &UiTokens, session: &ConfSession, busy: bool, cx: &App) -> gpui::Div {
     let conf = &session.conf;
@@ -2295,13 +2754,6 @@ impl zhimaterm_ui::overlay::ModalView for WslInstallModal {
     Some("新增 WSL".into())
   }
 
-  /// 说明区：校验错误（用户名非法/未选分发版）画在动作区上方。
-  fn footer(&self, cx: &App) -> Option<AnyElement> {
-    let page = self.page.read(cx);
-    let notice = page.install_notice.as_ref()?;
-    Some(panel::error_line(&theme::tokens(cx), notice).into_any_element())
-  }
-
   /// 表单内容（固定项数）：镜像下拉 + 安装设置，「安装」固定在动作区。
   fn content(&self, _window: &Window, cx: &App) -> AnyElement {
     let tokens = theme::tokens(cx);
@@ -2320,21 +2772,34 @@ impl zhimaterm_ui::overlay::ModalView for WslInstallModal {
     let browse_page = self.page.clone();
     let location = div()
       .flex()
-      .items_end()
-      .gap(px(6.))
-      .child(div().flex_1().min_w(px(0.)).child(input_field(
-        &tokens,
-        cx,
-        "安装位置（留空 = 系统默认）",
-        &page.install_location,
-      )))
-      .child(panel::secondary_button(
-        &tokens,
-        "wsl-install-browse",
-        "选择",
-        None,
-        move |_, _, cx| browse_page.update(cx, |page, cx| page.pick_install_location(cx)),
-      ));
+      .flex_col()
+      .gap(px(3.))
+      .child(
+        div()
+          .flex()
+          .items_end()
+          .gap(px(6.))
+          .child(
+            div()
+              .flex_1()
+              .min_w(px(0.))
+              .child(input_field(&tokens, cx, "安装位置", &page.install_location)),
+          )
+          .child(panel::secondary_button(
+            &tokens,
+            "wsl-install-browse",
+            "选择",
+            None,
+            move |_, _, cx| browse_page.update(cx, |page, cx| page.pick_install_location(cx)),
+          )),
+      )
+      // 位置是「根目录」而不是容器目录：提醒用户 WSL 不会再套一层子目录
+      .child(
+        div()
+          .text_size(ui_rems(text::CAPTION))
+          .text_color(gpui::rgb(tokens.fg_muted))
+          .child("相关文件直接存放在该目录下"),
+      );
     // 档位选项：勾选框 + 标题 + 下方解释为一组、各占满整行。复用
     // panel::checkbox（base UI 组件），不自造样式
     let option = |tokens: &UiTokens,
@@ -2356,21 +2821,9 @@ impl zhimaterm_ui::overlay::ModalView for WslInstallModal {
       .gap(px(8.))
       .child(page.render_mirror_select(&tokens, &page_entity))
       .child(location)
-      .child(optional_input(
-        &tokens,
-        "自定义名称（留空 = 与 Distribution 同名）",
-        &page.install_name,
-      ))
-      .child(optional_input(
-        &tokens,
-        "自定义用户名（留空 = Distribution 默认）",
-        &page.install_user,
-      ))
-      .child(optional_input(
-        &tokens,
-        "磁盘大小（如 256GB，留空 = 默认）",
-        &page.install_vhd_size,
-      ))
+      .child(optional_input(&tokens, "自定义名称", &page.install_name))
+      .child(optional_input(&tokens, "自定义用户名", &page.install_user))
+      .child(optional_input(&tokens, "磁盘大小", &page.install_vhd_size))
       .child(option(
         &tokens,
         "wsl-install-no-launch",
@@ -2406,7 +2859,7 @@ impl zhimaterm_ui::overlay::ModalView for WslInstallModal {
           .child(if busy {
             "有命令在运行，操作已暂停"
           } else {
-            "wsl --install -d；确认后开始下载安装，进度与结果在管理页头部状态行。自定义用户名在装完后创建并设为默认（会短暂启动一次该 Distribution），勾选「装完不自动启动」时随后终止。"
+            "wsl --install -d；确认后开始下载安装，进度与结果在管理页列表上方的安装状态条。自定义用户名在装完后创建并设为默认（会短暂启动一次该 Distribution），勾选「装完不自动启动」时随后终止。"
           }),
       )
       .into_any_element()
@@ -2416,12 +2869,11 @@ impl zhimaterm_ui::overlay::ModalView for WslInstallModal {
     let tokens = theme::tokens(cx);
     let page = self.page.read(cx);
     let busy = page.is_busy();
-    let has_mirror = matches!(page.online, Online::Ready(_)) && page.install_selected.is_some();
     let submit = self.page.clone();
     panel::dialog_actions(
       [
         panel::primary_button(&tokens, "wsl-install-run", "安装", None, move |_, window, cx| {
-          if !busy && has_mirror {
+          if !busy {
             submit.update(cx, |page, cx| page.submit_page_install(window, cx))
           }
         })
@@ -2527,7 +2979,14 @@ impl zhimaterm_ui::overlay::ModalView for WslInstallModal {
 }
 #[cfg(test)]
 mod tests {
-  use super::{Command, MENU_ROWS, menu_command, menu_key_entries};
+  use std::time::{Duration, Instant};
+
+  use zhimaterm_ui::menu::MenuEntry;
+
+  use super::{
+    Command, DELETE_DISTRO_LABEL, InstallProgress, InstallStage, MENU_ROWS, MirrorError, Online, elapsed_label,
+    menu_command, menu_key_entries, resolve_install_mirror, settings_delete_key_entries,
+  };
 
   /// 只有更新 WSL 会改变版本/内核信息；完成更新后必须重拉，菜单不能停在旧值。
   #[test]
@@ -2547,5 +3006,70 @@ mod tests {
     assert!(menu_command(3).is_none());
     assert!(!MENU_ROWS[0].danger && !MENU_ROWS[1].danger && MENU_ROWS[2].danger);
     assert_eq!(menu_key_entries().len(), MENU_ROWS.len());
+  }
+
+  /// 编辑模态删除收进标题行菜单后只剩一个危险项；文案与键裁决共用一个源。
+  #[test]
+  fn settings_delete_menu_has_one_dangerous_item() {
+    let entries = settings_delete_key_entries();
+    assert_eq!(entries.len(), 1);
+    let MenuEntry::Item(item) = &entries[0] else {
+      panic!("删除菜单不应有分隔线");
+    };
+    assert_eq!(item.label, DELETE_DISTRO_LABEL);
+    assert!(item.danger);
+  }
+
+  /// 点「安装」时把缺失/过期的镜像选择转成字段错误，而不是静默 no-op。
+  #[test]
+  fn install_submit_reports_mirror_errors_instead_of_doing_nothing() {
+    let online = Online::Ready(vec!["Ubuntu".into(), "Debian".into()]);
+    assert_eq!(resolve_install_mirror(&online, Some(0)).as_deref(), Ok("Ubuntu"));
+    assert_eq!(resolve_install_mirror(&online, None), Err(MirrorError::Missing));
+    assert_eq!(resolve_install_mirror(&online, Some(2)), Err(MirrorError::Stale));
+    assert_eq!(
+      resolve_install_mirror(&Online::Loading, Some(0)),
+      Err(MirrorError::Loading)
+    );
+    assert_eq!(
+      resolve_install_mirror(&Online::Failed("网络错误".into()), Some(0)),
+      Err(MirrorError::Failed)
+    );
+    // 只有过期下标要清掉：缺失/未就绪时保留现状
+    assert!(MirrorError::Stale.clears_selection());
+    assert!(!MirrorError::Missing.clears_selection());
+  }
+
+  /// 安装状条按本次选项算阶段数：无用户 2 步；带用户 3 步；带用户且装完
+  /// 终止 4 步。刷新列表始终是最后一步。
+  #[test]
+  fn install_progress_steps_follow_selected_options() {
+    let mut progress = InstallProgress {
+      distro: "Ubuntu".into(),
+      stage: InstallStage::Installing,
+      creates_user: false,
+      terminates_after: false,
+      started: Instant::now(),
+    };
+    assert_eq!((progress.steps(), progress.step()), (2, 1));
+    progress.stage = InstallStage::Refreshing;
+    assert_eq!(progress.step(), 2);
+
+    progress.creates_user = true;
+    progress.terminates_after = true;
+    progress.stage = InstallStage::CreatingUser;
+    assert_eq!((progress.steps(), progress.step()), (4, 2));
+    progress.stage = InstallStage::Terminating;
+    assert_eq!(progress.step(), 3);
+    progress.stage = InstallStage::Refreshing;
+    assert_eq!(progress.step(), 4);
+  }
+
+  #[test]
+  fn elapsed_label_switches_units_at_one_minute() {
+    assert_eq!(elapsed_label(Duration::from_secs(0)), "0 秒");
+    assert_eq!(elapsed_label(Duration::from_secs(59)), "59 秒");
+    assert_eq!(elapsed_label(Duration::from_secs(60)), "1 分 00 秒");
+    assert_eq!(elapsed_label(Duration::from_secs(61)), "1 分 01 秒");
   }
 }
