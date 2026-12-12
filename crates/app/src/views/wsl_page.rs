@@ -1506,7 +1506,8 @@ impl WslManagerModal {
 }
 
 impl WslManagerModal {
-  /// 标题行：名称居左，「WSL 操作」菜单入口居右（版本信息在菜单底部）。
+  /// 标题行：名称居左，本体操作收在右侧 `⋯` 菜单（无障碍名「WSL 操作」，
+  /// 版本信息在菜单底部）。
   fn header(&self, cx: &App) -> gpui::Div {
     let tokens = theme::tokens(cx);
     let page = self.page.read(cx);
@@ -1522,13 +1523,16 @@ impl WslManagerModal {
       .child(zhimaterm_ui::card::title(&tokens, "WSL 管理"))
       .child(div().flex_1())
       .child(
-        panel::secondary_button(&tokens, "wsl-menu", "WSL 操作", None, move |_, _, cx| {
+        panel::clickable_named(&tokens, "wsl-menu", "WSL 操作", move |_, _, cx| {
           toggle.update(cx, |page, cx| page.toggle_menu(cx))
         })
         .track_focus(&menu_focus)
-        .relative()
         .aria_expanded(menu_open)
-        .child(icon::chevron_down(10., tokens.fg_muted))
+        .px(ui_rems(space::XS))
+        .py(ui_rems(space::XXS))
+        .rounded(px(zhimaterm_ui::radius::CONTROL))
+        .hover(|style| style.bg(gpui::rgb(tokens.bg_hover)))
+        .child(icon::ellipsis(text::TITLE, tokens.fg_secondary))
         .child(zhimaterm_ui::canvas::bounds_recorder(bounds)),
       )
   }
