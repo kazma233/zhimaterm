@@ -67,8 +67,8 @@ wayland 后端帧循环（`frame`/`complete_frame`/`schedule_frame`）逐函数�
 zed#56294（交互 resize 1px 偏移）、zed#15311（Linux resize 慢）。已排除的
 本仓环节（勿重查）：ResizeGate 节流（单次零延迟）、命令通道积压（无按键
 Motion 在 worker 是 no-op）、debug reflow 慢（perf 用例实测 ~1ms/次）、
-帧通道积压（容量 1，最新帧语义）。升级依赖后复验；若上游无动作，可提
-upstream issue 附本节时序数据。
+帧通道积压（容量 1，最新帧语义）。本仓已从 gpui-pre 切到官方 gpui 0.3.0，
+需按当前依赖复验；若仍复现且上游无动作，可提 upstream issue 附本节时序数据。
 
 ### 拖拽幻影（DragGhost）在 Windows 不渲染（依赖层，本仓无可修之处）
 
@@ -77,8 +77,8 @@ upstream issue 附本节时序数据。
 （按住期间连拍 12 帧全程无幻影）。gpui 核心绘制循环本有平台无关的
 ghost 渲染路径（`window.rs` prepaint 阶段的 `active_drag` 分支），
 drag_over 高亮也依赖同一 `active_drag` 状态（它有渲染、ghost 没有）——
-定性为 gpui-pre（本仓锁 `=0.3.10`）Windows 打包的内部行为，本仓改不了；
-升级依赖后复验。「幻影显示起的名字」的渲染层代码
+定性为 gpui-pre 时代的 Windows 打包内部行为；本仓已切到官方 gpui `=0.3.0`，
+该问题需按当前依赖复验（未复验前保留此记录）。「幻影显示起的名字」的渲染层代码
 （`crates/app/src/app/render.rs` DragGhost 用 `session.label`）有单测覆盖语义，
 macOS 侧可直接人工验证。
 

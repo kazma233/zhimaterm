@@ -39,10 +39,10 @@
 - [ADR-013：keepalive 心跳与断线自动重连](decisions/013-keepalive-and-reconnect.md)：判活标准、退避参数与资格条件；重连计划（ReconnectPlanner）单点。2026-12-11 修订：心跳 / 重连上限 / 整次连接预算改为连接级配置（ADR-073）。
 - [ADR-014：终端分屏](decisions/014-split-panes.md)：标签内的二分嵌套、新格会话类型、比例与键位（布局持久化见 ADR-037）。
 - [ADR-015：终端内搜索](decisions/015-terminal-search.md)：worker 侧搜索、单行匹配边界、搜索条与高亮。
-- [ADR-016：本地格不设底栏](decisions/016-local-pane-without-status-bar.md)：启动与故障信息进网格中央；默认 Shell 格的探针底栏见 ADR-028。
+- [ADR-016：本地格不设底栏](decisions/016-local-pane-without-status-bar.md)：启动与故障信息进网格下方内联提示块；本地探针见 ADR-028（ADR-067 已迁至左侧栏运行段）。
 - [ADR-017：会话输出日志](decisions/017-session-output-log.md)：（已废止，见 ADR-066）只记输出、会话内运行时开关（底栏「记录」模态）、行转录与失败语义。
 - [ADR-018：记住密码](decisions/018-remember-password.md)：OS 安全凭据存储、按条目 id 的条目键与删除时机、连接期临时密码询问。
-- [ADR-019：SSH 会话向远端发送 LANG](decisions/019-send-client-locale-env.md)：下发策略、AcceptEnv 结果与底栏角标。
+- [ADR-019：SSH 会话向远端发送 LANG](decisions/019-send-client-locale-env.md)：下发策略、AcceptEnv 结果与运行段 LANG 状态。
 - [ADR-020：跳板机/ProxyJump（单级）](decisions/020-jump-host.md)：回环桥、两次主机确认与凭据边界。
 - [ADR-021：WSL 会话是本地 Shell 的一种](decisions/021-wsl-local-shell.md)：发行版枚举口径、入口交互与本地格语义。
 - [ADR-022：主题系统](decisions/022-theme-system.md)：配色方案与 UI token 的推导模型、内嵌主题表与切换交互。
@@ -51,7 +51,7 @@
 - [ADR-025：自研本地 PTY 替换 portable-pty](decisions/025-selfhost-pty.md)：`crates/local/src/pty` 的语义基线、与 portable-pty 0.9.0 的差异和验证记录。
 - [ADR-026：连接表单深化](decisions/026-connect-form-deepening.md)：自持建造与类型化出口（编辑态基线已按 ADR-048 移除）。
 - [ADR-027：侧栏浮层与选择器类 UI 的归属](decisions/027-popover-species-ownership.md)：锚定浮层、主题选择器与实体化边界。
-- [ADR-028：本地进程探针与右侧边栏](decisions/028-local-probe-sidebar.md)：本地默认 Shell 格的进程树与 LISTEN 端口采集、三平台口径与面板生命周期。
+- [ADR-028：本地进程探针与侧栏运行段](decisions/028-local-probe-sidebar.md)：本地默认 Shell 格的进程树与 LISTEN 端口采集、三平台口径与面板生命周期；ADR-067 起从右侧停靠列迁到左侧栏运行段。
 - [ADR-029：跨平台代码的模式档位与抽象时机](decisions/029-cross-platform-code-conventions.md)：cfg 分叉、平台抽象与验证要求。
 - [ADR-030：macOS 打包](decisions/030-macos-local-network-and-codesign.md)：本地网络权限声明与稳定签名身份。
 - [ADR-031：按键修饰键编码](decisions/031-kitty-keyboard-and-modifier-encoding.md)：xterm 修饰参数与 kitty 键盘协议。
@@ -73,7 +73,7 @@
 - [ADR-047：侧栏会话行手动重命名](decisions/047-sidebar-session-rename.md)：名字挂标签不挂格、右键菜单入口与 Esc 捕获、通用 Dialog prompt 首个消费方、随工作区落盘。
 - [ADR-048：连接弹窗列表优先、编辑与连接分离、连接名称](decisions/048-connect-modal-list-first-and-names.md)：行主体点击叠开编辑模态（行上只剩「连接」显式按钮）、仅密码条目叠密码框、校验错误随编辑即时消长（单字段贴输入框、组合结论与钥匙串失败进底栏）、连接名随条目落盘并成为标签初始名。2026-12-11 第二批修订：编辑模态改五个顶部 tab（见 ADR-073）、删除移入标题行「⋯」菜单、移除「保存并连接」。
 - [ADR-049：回滚恢复的尺寸信任与不变式守护](decisions/049-scrollback-restore-size-gate.md)：修订 ADR-046 的恢复口径，超时兜底尺寸此后只用于首次 PTY 建立、不再用于回滚重建，恢复格按落盘尺寸回放。
-- [ADR-050：终端核心后端抽象与 termwiz 后端](decisions/050-terminal-backend-abstraction.md)：语义收共享层（快照/选区/搜索/转录只有一份）、字节→网格收后端（TerminalCore trait）；设置项选新会话后端、重连沿用原格；契约 + resize 差分测试保证换后端行为一致，已知有意分歧入表。
+- [ADR-050：终端核心后端抽象与 termwiz 后端](decisions/050-terminal-backend-abstraction.md)：语义收共享层（快照/选区/搜索/转录只有一份）、字节→网格收后端（TerminalCore trait）；设置项选新会话后端、重连沿用原格；契约 + resize 差分测试保证换后端行为一致，已知有意分歧入表。终态 termwiz 已由 ADR-060 退役，现存 alacritty / ghostty 双后端。
 - [ADR-051：ghostty 后端——libghostty-vt 作为第三个终端核心](decisions/051-ghostty-vt-backend.md)：仓内薄绑定 ffi/ghostty-vt-sys（Zig 编译、绑定预生成提交）、批量视口物化 + grid_ref 慢路径、回看偏移映射进视口、同步输出定格、颜色查询应答转共享层；始终编译、macOS 先行验证。
 - [ADR-052：Resize 尾沿节流](decisions/052-resize-trailing-edge-throttle.md)：连续 resize 按 50ms 静默期节流（模型 reflow 与 PTY/SIGWINCH 同步节流、单次零延迟），投递失败回滚判重键；配套性能用例守住收敛上限。
 - [ADR-053：侧栏自动标题改用工作目录](decisions/053-sidebar-cwd-title.md)：OSC 标题 > 工作目录（home 前缀缩写 `~`）> 来源标签；废弃 ADR-042 显示编号机制，`created`/叶编号不动。

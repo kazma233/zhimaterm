@@ -2,7 +2,7 @@
 
 对应 `../context/requirements.md` §8（初始性能验收提案）与 §10（验收证据-性能测试）。测试代码在
 `crates/session/src/tests/perf_acceptance.rs`（重量级测试集中目录，与各模块内联的单测分开），全部
-`#[ignore]` 门控，普通 `cargo test` 不受影响。
+`#[ignore]` 门控，普通 `cargo test --workspace` 不受影响。
 
 结论速览（2026-10-15 SSH 日常能力——认证叠加/端口转发/agent 转发/keepalive——落地后复跑，无回归；同日 ADR-017 会话输出日志改动 worker 排空循环后再复跑 6/6，P95 26.8ms、吞吐 355.3 MiB/s、其余项同量级；验收环境见下）：
 
@@ -30,7 +30,7 @@
 | 机型 / 芯片 | Mac mini（Apple M4，10 核） |
 | 内存 | 16 GB |
 | 系统 | macOS 27.0.1（Darwin 27.0.0 arm64） |
-| 工具链 | rustc / cargo 1.99.1（与 rust-toolchain.toml 一致） |
+| 工具链 | rustc / cargo 1.99.1（本表测量时版本；当前工具链为 stable，见 rust-toolchain.toml） |
 | 构建档 | `--release`（见下文「为什么必须 release」） |
 | SSH 服务端 | 回环 2222 端口一次性 sshd，公钥认证，见 `ssh-e2e.md` 第 1 节 |
 

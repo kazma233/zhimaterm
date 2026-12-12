@@ -102,10 +102,10 @@ export SSH_AUTH_SOCK SSH_AGENT_PID
 弹窗默认是已保存连接的列表（ADR-048），先进「新建连接」才有表单；认证信息
 （agent / 私钥 / 密码）是叠加关系，不互斥（ADR-010）。
 
-- 侧栏底部「SSH」→「新建连接」：主机 `127.0.0.1` / 端口 `2222` / 当前用户名，
+- 左侧栏顶部动作行的 SSH 图标 →「新建连接」：主机 `127.0.0.1` / 端口 `2222` / 当前用户名，
   认证信息加私钥文件 `/tmp/zhimaterm-sshd/client_ed25519`，点「保存」回列表，
-  再点该行「连接」：应弹主机密钥确认，确认后进入远端 shell，侧栏该会话行的第二行显示来源标签
-  `user@127.0.0.1:2222`。
+  再点该行「连接」：应弹主机密钥确认，确认后进入远端 shell。侧栏行标题在无 OSC 标题/工作目录时
+  以来源 `user@127.0.0.1:2222` 兜底；关闭确认的来源行也显示它。
 - 同一表单填 `127.0.0.1` / `2223` / `tester` + 密码（`cat /tmp/zhimaterm-sshd/password`），
   保存后回列表点「连接」
   应直接连上（agent 开关默认开，找不到 agent 时只是失败信息里说明，不影响密码路）。
@@ -116,7 +116,7 @@ export SSH_AUTH_SOCK SSH_AGENT_PID
 - 跳板机（ADR-020）：表单开「经跳板机连接」，跳板填 `127.0.0.1:2222` +
   当前用户 + 私钥 `/tmp/zhimaterm-sshd/client_ed25519`，目标填 `127.0.0.1` /
   `2223` / `tester` + 密码（`cat /tmp/zhimaterm-sshd/password`）：应先弹跳板的主机密钥确认、再弹目标的，连上后
-  侧栏来源标签带「经 user@127.0.0.1:2222」。
+  关闭确认的来源行（或自动标题兜底）带「经 user@127.0.0.1:2222」。
 - `COLORTERM`（ADR-032）：连上后 `echo $COLORTERM`。容器 sshd 是 Debian 默认的
   `AcceptEnv LANG LC_*`，应为空（被拒是预期，连接不受影响）；若在容器 sshd_config
   里追加 `AcceptEnv COLORTERM` 并重启 sshd，再连应为 `truecolor`。

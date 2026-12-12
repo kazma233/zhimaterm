@@ -57,7 +57,7 @@ cargo run -p ghostty-vt-sys --features bindgen-tool --bin gen-bindings
    取 tag 版本，commit 树里没有）。
 2. 重新生成绑定（见上；1.0 起 C ABI 稳定，但新增选项/枚举值仍会出现，
    allowlist 与 `vt.rs` 的封装按编译错误与 vt.h 文档逐个对齐）。
-3. `cargo test contract` + 真实使用冒烟（表格对齐、TUI、同步输出）。
+3. `cargo test -p zhimaterm-terminal --lib contract` + 真实使用冒烟（表格对齐、TUI、同步输出）。
 
 ## 4. 离线构建
 

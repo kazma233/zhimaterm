@@ -9,7 +9,7 @@ ZhimaTerm 自身以 [MIT](LICENSE) 许可发布。本文件记录两类第三方
 
 ### 1.1 MSVCRT 命令行引用规则
 
-- 位置：`src/local/pty/win.rs` 的 `append_quoted`
+- 位置：`crates/local/src/pty/win.rs` 的 `append_quoted`
 - 来源：portable-pty 0.9.0 的 `pty/src/cmdbuilder.rs`，其代码又来自
   [rust-subprocess](https://github.com/hniksic/rust-subprocess)（`src/popen.rs`），
   再往前是 ArgvQuote（<http://tinyurl.com/zmgtnls>）
@@ -70,7 +70,7 @@ USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ### 1.2 语义参考（非逐字复制）
 
-`src/local/pty/` 整体是自研实现（ADR-025），语义对齐 portable-pty 0.9.0，未复制其源码。
+`crates/local/src/pty/` 整体是自研实现（ADR-025），语义对齐 portable-pty 0.9.0，未复制其源码。
 对齐口径记录在 `docs/decisions/025-selfhost-pty.md`，逐条差异也在该文中列明。
 
 ## 2. 编译进发布二进制的依赖
@@ -80,11 +80,11 @@ USE OR OTHER DEALINGS IN THE SOFTWARE.
 | 组件 | 版本 | 许可证 | 归属 | 来源 |
 |---|---|---|---|---|
 | OpenSSL | 3.6.3 | Apache-2.0 | The OpenSSL Project | 经 `openssl-src` 300.6.1，Windows 上 vendored 构建（ADR-006） |
-| libssh2 | 1.11.1 | BSD-2-Clause | libssh2 项目（COPYING 中的各版权人见下） | 经 `libssh2-sys` 0.3.3 随 crate 分发 |
+| libssh2 | 1.11.2（快照） | BSD-2-Clause | libssh2 项目（COPYING 中的各版权人见下） | 经 `libssh2-sys` 0.3.4 随 crate 分发 |
 | libghostty-vt | 1.0.0 | MIT | Mitchell Hashimoto 与 Ghostty 贡献者 | 经仓内 `ffi/ghostty-vt-sys` 按 GHOSTTY.lock 固定源码包 vendored 构建（ADR-051） |
 
 仓内 `ffi/ghostty-vt-sys` 的 build.rs 改编自 libghostty-vt-sys 0.2.2（MIT OR Apache-2.0）；
-`src/terminal/backend/ghostty/vt.rs` 的封装口径移植自 ghostty-vt 0.8.0（Apache-2.0）所用子集。
+`crates/terminal/src/backend/ghostty/vt.rs` 的封装口径移植自 ghostty-vt 0.8.0（Apache-2.0）所用子集。
 
 libssh2 的 BSD-2-Clause 原文版权行（`libssh2/COPYING`）：
 
@@ -121,18 +121,26 @@ OpenSSL 采用 Apache-2.0，与本项目的 MIT 许可兼容。
 |---|---|---|---|
 | alacritty_terminal | 0.26.0 | Apache-2.0 | VT 状态机与 ANSI/VT 序列解析 |
 | anyhow | 1 | MIT OR Apache-2.0 | 错误上下文 |
+| base64 | 0.22 | MIT OR Apache-2.0 | Agent 恢复记录与主机密钥指纹编码（ADR-069） |
 | chrono | 0.4 | MIT OR Apache-2.0 | 时间戳 |
-| keyring | 3 | MIT OR Apache-2.0 | OS 安全凭据存储 |
-| libc | 0.2 | MIT OR Apache-2.0 | Unix 系统调用绑定 |
-| libssh2-sys | =0.3.3 | MIT OR Apache-2.0 | libssh2 的 FFI 绑定 |
+| fs2 | 0.4 | MIT OR Apache-2.0 | Agent hook 状态文件锁（ADR-069） |
+| getrandom | 0.3 | MIT OR Apache-2.0 | Agent 恢复 token 的 CSPRNG |
 | gpui | =0.3.0 | Apache-2.0 | 桌面 UI 框架 |
 | gpui_platform | =0.3.0 | Apache-2.0 | UI 框架的平台后端 |
+| hex | 0.4 | MIT OR Apache-2.0 | MAC 与指纹的十六进制编码 |
+| image | 0.25 | MIT OR Apache-2.0 | kitty 图像 PNG 解码（ADR-065） |
+| keyring | 3 | MIT OR Apache-2.0 | OS 安全凭据存储 |
+| libc | 0.2 | MIT OR Apache-2.0 | Unix 系统调用绑定 |
+| libssh2-sys | =0.3.4 | MIT OR Apache-2.0 | libssh2 的 FFI 绑定 |
+| log | 0.4 | MIT OR Apache-2.0 | 进程诊断与会话日志（ADR-068） |
 | regex | 1 | MIT OR Apache-2.0 | 终端内搜索的正则模式 |
-| smol | 2 | Apache-2.0 OR MIT | UI 侧异步设施 |
+| rfd（仅 Windows） | 0.15 | MIT | WSL 安装位置的目录选择（ADR-056） |
 | serde | =1.0.229 | MIT OR Apache-2.0 | 配置与存档序列化 |
 | serde_json | =1.0.151 | MIT OR Apache-2.0 | JSON |
-| ssh2 | =0.9.6 | MIT OR Apache-2.0 | libssh2 的安全封装 |
-| termwiz | 0.23 | MIT OR Apache-2.0 | termwiz 后端的 VT 流式解析器 |
+| sha2 | 0.10 | MIT OR Apache-2.0 | Agent 记录 MAC 与主机密钥指纹 |
+| smallvec | 1.6 | MIT OR Apache-2.0 | 终端网格渲染 |
+| smol | 2 | Apache-2.0 OR MIT | UI 侧异步设施 |
+| ssh2 | =0.9.7 | MIT OR Apache-2.0 | libssh2 的安全封装 |
 | unicode-segmentation | 1 | MIT OR Apache-2.0 | 字素簇切分 |
 | unicode-width | 0.2 | MIT OR Apache-2.0 | 组合文本按 wcwidth 折算占格 |
 | uuid | 1 | Apache-2.0 OR MIT | 保存连接条目的唯一 id |
@@ -143,6 +151,16 @@ OpenSSL 采用 Apache-2.0，与本项目的 MIT 许可兼容。
 | windows-registry（仅 Windows） | =0.6.1 | MIT OR Apache-2.0 | WSL 发行版枚举 |
 | windows-sys（仅 Windows） | =0.61.2 | MIT OR Apache-2.0 | ConPTY、ToolHelp、IpHelper 等 |
 | winresource（仅 Windows，构建期） | 0.1 | MIT | PE 资源段嵌图标 |
+
+### 2.4 构建期依赖
+
+| crate | 版本约束 | 许可证 | 用途 |
+|---|---|---|---|
+| flate2 | 1 | MIT OR Apache-2.0 | 解包 pin 的 libghostty-vt 源码包 |
+| tar | 0.4 | MIT OR Apache-2.0 | 解包 pin 的 libghostty-vt 源码包 |
+| ureq | 3 | MIT OR Apache-2.0 | 下载 pin 的 libghostty-vt 源码包 |
+| bindgen（可选，`bindgen-tool`） | 0.72 | BSD-3-Clause | 头文件 FFI 绑定再生成 |
+| heck（可选，`bindgen-tool`） | 0.5 | MIT OR Apache-2.0 | 标识符大小写转换 |
 
 完整版本见 `Cargo.lock`。
 

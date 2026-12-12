@@ -3,7 +3,7 @@
 状态：临时事实记录（验证节奏），平台口径本身见 README——Windows、Linux、macOS
 均为目标平台、一等公民。
 
-## 现状（更新至 2026-10-29）
+## 现状（更新至 2026-12-01）
 
 - **Windows**：在 Windows 平台上验证，日常构建与 e2e 均在此完成。2026-10-22 首次全量
   `cargo test`（此前只有 `cargo check --all-targets`）：312 passed / 36

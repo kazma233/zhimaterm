@@ -98,14 +98,14 @@ APP_KEYPAD 编码（GPUI 不区分小键盘按键，缺能力；自 alacritty-le
 
 ## 明确不做 / 后置 / 不管
 
-- **后置（确知当前做不了）**：SFTP 覆盖上传的原子提交。vendored libssh2 1.11 不分发
+- **后置（确知当前做不了）**：SFTP 覆盖上传的原子提交。vendored libssh2 1.11.2 不分发
   posix-rename@openssh.com 扩展，`OVERWRITE|NATIVE` 仅 SFTP v5+ 生效；OpenSSH 等 v3
   服务端上覆盖上传总是回退直写（requirements §6 已按此口径改写，2026-10-21）。
   后续升级 libssh2 或换 SSH 栈时重评。
 - **不管（2026-10-21 决定）**：CI 三平台 matrix（requirements §2 的要求保留，不排期）。
-- **已落地（2026-10-30）**：固定 Rust 工具链（`rust-toolchain.toml`，编译期下限见
-  `Cargo.toml` 的 `rust-version`）——原「不管」条目已按可复现构建的要求补上，
-  CI matrix 部分仍按上面的口径不排期。
+- **已落地（2026-10-30，后续调整为 stable 通道）**：Rust 工具链约定
+  （`rust-toolchain.toml` 指定 stable，编译期下限见 `Cargo.toml` 的 `rust-version`）
+  ——原「不管」条目已按可复现构建的要求补上，CI matrix 部分仍按上面的口径不排期。
 - **明确不做（2026-11-17 讨论）**：滚动历史上限按字节/内存设限。维持行数口径
   （ADR-035）：后端语义无法统一——alacritty 上游只有行数 API，ghostty 原生
   `SCROLLBACK_MAX_BYTES` 被有意留空（行数才是口径；讨论时的第三后端 termwiz

@@ -21,15 +21,14 @@
 ## 依赖选择与构建约束
 
 manifest 保持纯声明，不写选型说明；新增或更换依赖时同步本节。依赖方向本身
-由 Cargo 依赖图强制（见上节“模块划分”与 ADR-007 修订八）。
+由 Cargo 依赖图强制（见上节“模块划分”与 ADR-007 修订十四）。
 
 ### 版本与工具链
 
-- 全仓 `rust-version = "1.98"`：沿用既有声明；官方 gpui 0.3.0 不承诺 MSRV、只跟 stable，1.98 未在本轮复验。
-- 开发工具链由 `rust-toolchain.toml` 固定为具体版本（`1.99.1`），不用 `stable`：
-  stable 会随上游漂移，本地、CI 与发布产物不再是同一行为基线。换版本时先在
-  本机验证 `cargo test` 全绿。工具链决定“用什么构建”，`rust-version` 决定
-  “最低能用什么构建”，两者职责不同。
+- 全仓 `rust-version = "1.98"` 是编译期下限；官方 gpui 0.3.0 不承诺 MSRV、只跟 stable，1.98 未在本轮复验。
+- 开发工具链由 `rust-toolchain.toml` 指定 `stable` 通道，默认随 `rustup update`
+  跟进；`rust-version` 仍是“最低能用什么构建”。换 stable 大版本时先在本机验证
+  `cargo test --workspace` 全绿。
 - 需要可复现的 crate 用精确 pin：`gpui =0.3.0`、`gpui_platform =0.3.0`、
   `serde =1.0.229`、`serde_json =1.0.151`、`ssh2 =0.9.7`、`libssh2-sys =0.3.4`、
   `windows-sys =0.61.2`、`windows-registry =0.6.1`。
@@ -42,30 +41,37 @@ manifest 保持纯声明，不写选型说明；新增或更换依赖时同步�
 ### 各 crate 的依赖归属与理由
 
 - `zhimaterm-base`
-  - `gpui`：theme 的进程级 Global 与 ui 组件；ui 单测经 dev-dependency 开
-    `test-support`（release 不带）。
   - `anyhow`：配置路径的错误链；`chrono`/`log`：diagnostics 的运行日志与
     panic 报告（ADR-068）；`smol`：`wake::WakingSender` 的通道；
-    `unicode-segmentation`：ui 的文本边界处理。
+    `serde`/`serde_json`：配置解析与序列化。
   - Unix `libc`：唤醒管道的自管道。
+- `zhimaterm-ui`
+  - `zhimaterm-base`：主题纯数据与输入语义类型。
+  - `gpui`：通用组件、浮层栈、文本输入与进程级主题状态；gpui 只允许出现
+    在本 crate 与 app（ADR-007 修订十四）。
+  - `log`：组件告警；`unicode-segmentation`：输入框文本边界；dev `gpui`
+    （`test-support`）开组件实体测试。
 - `zhimaterm-terminal`
+  - `zhimaterm-base`：输入语义的纯数据类型。
   - `alacritty_terminal`：VT 状态与序列解析（ADR-001），默认后端。
   - `ghostty-vt-sys`：vendored libghostty-vt 的仓内薄绑定（ADR-051），簇宽度
     口径的后端（ADR-060）。构建需要 Zig 0.17.x（PATH 或 `ZIG`），首次联网下载
     `GHOSTTY.lock` 固定的源码包（sha256 校验），离线构建用 `GHOSTTY_SOURCE_DIR`；
     绑定预生成提交，日常构建不需要 bindgen/libclang。
   - `regex`：搜索；`serde`/`serde_json`：转录格式；`smol`：回放与异步等待；
-    `log`：libghostty-vt 核心日志转发（ADR-068）。
+    `log`：libghostty-vt 核心日志转发（ADR-068）；`image`（仅 `png`）：kitty
+    图像 PNG 解码钩子（ADR-065）。
 - `zhimaterm-local`
-  - `gpui`：本地探针面板；`anyhow`：错误链；`smol`：探针的事件通道。
+  - `zhimaterm-base`：基础纯数据类型；`anyhow`：错误链；`smol`：探针的事件通道。
   - Unix `libc`：PTY 与 cwd 采集。
   - Windows `windows-registry`：WSL 分发版枚举（ADR-021）；`windows-sys` 的
     Console/ToolHelp/PEB 等 feature：ConPTY 调用、进程探针，同时服务
     `pty_probe` 探针二进制（`src/bin/`）。
-  - dev `gpui`（`test-support`）。
 - `zhimaterm-recording`
-  - `gpui`：操作记录模态视图（ADR-044）；`chrono`：任务的结束时刻。
+  - `chrono`：任务的结束时刻；本 crate 只有数据模型，零 UI 框架依赖
+    （ADR-007 修订十四）。
 - `zhimaterm-session`
+  - `zhimaterm-base`/`zhimaterm-terminal`/`zhimaterm-local`：配置路径、终端模型与本地传输。
   - `ssh2`（`vendored-openssl`、`openssl-on-win32`）与 `libssh2-sys`：SSH
     传输（ADR-004）；与探针同一版本。0.3.4 带的 libssh2 1.11.2 快照默认禁用
     遗留算法（ssh-rsa/SHA1 签名、SHA1 kex、hmac-sha1/md5 MAC、3DES/RC4/
@@ -73,7 +79,9 @@ manifest 保持纯声明，不写选型说明；新增或更换依赖时同步�
     agent 通路加固与 ML-KEM 混合 kex（vendored OpenSSL 3.6 满足其 ≥3.5 前置）；
     ed25519 与 RSA（sha2）不受影响，只影响约 OpenSSH <7.3 的老设备连接。
   - `smol`：通道与等待；`anyhow`：错误链；`chrono`/`serde_json`：回滚格式；
-    `log`：会话生命周期与 worker panic 的进程日志（ADR-068）。
+    `log`：会话生命周期与 worker panic 的进程日志（ADR-068）；`base64`/`hex`/
+    `sha2`/`getrandom`：Agent 会话记录的 token 与 MAC（ADR-069）；`fs2`：hook
+    状态文件锁。
   - Unix `libc`：`poll.rs` 的多路等待；`socket2`：监听 socket 在 bind 前设
     `SO_REUSEADDR`（ADR-038，运行中删规则后同端口重建不被 TIME_WAIT 挡住；
     Windows 不设，避免端口劫持）。
@@ -84,17 +92,23 @@ manifest 保持纯声明，不写选型说明；新增或更换依赖时同步�
   - `keyring`（`apple-native`、`windows-native`、`sync-secret-service`）：
     OS 安全凭据存储；`uuid` v4：保存连接的条目 id（ADR-018 修订，凭据按 id
     挂钥匙串，条目身份不参与）。
+  - `zhimaterm-base`：配置路径；`zhimaterm-session`：连接目标与会话类型；
+    `zhimaterm-ui`：表单控件与按键桥。
   - `serde`/`serde_json`：`connections.json`；`anyhow`：错误链；`gpui`：表单
     与模态渲染。
   - dev `gpui`（`test-support`）：连接表单的实体级单测。
 - app（`zhimaterm-app`）
+  - 内部 crate：`zhimaterm-base`/`terminal`/`local`/`recording`/`session`/
+    `connections`/`ui`（外壳与视图）。
   - `gpui` + `gpui_platform`（`font-kit`、`runtime_shaders`、`wayland`、`x11`）：
     桌面 UI 与窗口平台；`serde`/`serde_json`：设置与工作区；`anyhow`：
     错误链；`log`：启动/退出与视图错误的进程日志（ADR-068）；
     `chrono`/`regex`/`unicode-segmentation`/`unicode-width`：视图层
-    的时间、搜索与文本边界。
+    的时间、搜索与文本边界；`image`/`smallvec`：kitty 图像纹理与网格渲染
+    （ADR-065）。
   - macOS `objc2` 三件套：窗口几何恢复时用 AppKit 类方法实测标准标题栏高度
     （外框→内容区换算）。
+  - Windows `rfd`：WSL 安装位置的原生目录选择对话框（ADR-056）。
   - build-dependency `winresource`：Windows 资源段（图标）。
   - dev `gpui`（`test-support`）：设置表单的实体级单测。
 - `ffi/ghostty-vt-sys`
@@ -109,13 +123,13 @@ manifest 保持纯声明，不写选型说明；新增或更换依赖时同步�
 ## 测试与验证
 
 - **收尾检查（改了代码就跑）**：`cargo fmt` → `cargo clippy --workspace --all-targets` →
-  `cargo test`，三项全绿才算改完。clippy 对本仓代码要求 0 warning；`--all-targets` 不能省，
+  `cargo test --workspace`，三项全绿才算改完。clippy 对本仓代码要求 0 warning；`--all-targets` 不能省，
   否则 `#[cfg(test)]` 里的代码不参与编译与 lint。改了 `#[cfg]` 分支的代码，还需在对应
   平台上过一遍 `cargo check --all-targets`。
-- 测试分层：小型单元测试随模块内联（`#[cfg(test)] mod tests`，不需要外部环境，`cargo test` 直接跑）；
+- 测试分层：小型单元测试随模块内联（`#[cfg(test)] mod tests`，不需要外部环境，根目录用 `cargo test --workspace` 直接跑）；
   **依赖真实 PTY/sshd 的重量级用例集中在 [`crates/session/src/tests/`](../../crates/session/src/tests/)**，全部 `#[ignore]` 门控：
   - 会话端到端：`cargo test -p zhimaterm-session --lib "tests::session_e2e::ssh" -- --ignored --test-threads=1`（先按 [runbooks/ssh-e2e](../runbooks/ssh-e2e.md) 起 sshd）。
-  - WSL 会话端到端：`set ZHIMATERM_WSL_DISTRO=<分发版名> && cargo test wsl_session -- --ignored`（验证进入指定分发版、落在 Linux home、退出即收，ADR-021）。
+  - WSL 会话端到端：`ZHIMATERM_WSL_DISTRO=<分发版名> cargo test -p zhimaterm-session --lib wsl_session -- --ignored`（Windows cmd 用 `set ZHIMATERM_WSL_DISTRO=...` 前缀；验证进入指定分发版、落在 Linux home、退出即收，ADR-021）。
   - 性能验收：见 [runbooks/perf-acceptance](../runbooks/perf-acceptance.md)（必须 `--release`）。
 - 录制流回归：`crates/terminal/src/replay.rs` 按真实读取节奏回放字节流，检查我们自己那层的不变量（快照的段宽自洽、连续快照一致、回看不越界、选区可复制）。默认跑文件内的确定性语料；外部录制（例如 `alacritty_terminal` 自带的 `tests/ref/*/alacritty.recording`）用：
 
@@ -127,7 +141,7 @@ manifest 保持纯声明，不写选型说明；新增或更换依赖时同步�
 
 ## 模块划分
 
-见 ADR-007（2026-11-12 修订十一）：强制的分层边界落在 workspace crate，app crate 只装
+见 ADR-007（2026-12-10 修订十四）：强制的分层边界落在 workspace crate，app crate 只装
 外壳与视图；根 Cargo.toml 是纯 workspace（无根级 src/）。依赖只允许自上而下，跨 crate 的反向引用由 Cargo 依赖图直接拒绝。
 
 ### crate 总览
@@ -171,6 +185,7 @@ theme/                     配色方案、内置主题表与 UI token 推导的�
 theme.rs                   进程级主题状态（gpui Global）：init/current/tokens/set_theme，
                            主题纯数据的 UI 侧门面；set_theme 是唯一写入方
 font.rs                    字体领域：等宽候选实测、回退链、格尺寸测量（CellMetrics）与默认字号
+icon.rs                    16×16 单色 SVG 图标集（ADR-072）：GUI 不再用文字字形或 emoji 当图标
 keys.rs                    gpui 事件 → 终端输入的桥：key_input/mouse_button/滚轮换算，
                            应用快捷键表（actions、SHORTCUTS、keymap 绑定与设置页参考表同源）
 lib.rs                     设计尺度：text 字号档（caption/meta/body/title）、space 间距档、
@@ -204,6 +219,7 @@ replay.rs                  录制流回归
 
 ```
 shells.rs                  系统 Shell 候选列表（/etc/shells 或 PATH 探测，ADR-036）
+editors.rs                 文本编辑器档位与发现链（ADR-055）：系统默认 / VS Code / Zed / 自定义
 pty/                       自研本地 PTY（ADR-025）：ConPTY/openpty、MSVCRT 引用与退出唤醒
 cwd.rs                     本地 shell 工作目录采集（Linux /proc、macOS lsof，ADR-039）
 cwd_integration.rs         PowerShell cwd 集成脚本（ADR-070）：prompt 包装、OSC 7、幂等写入
@@ -282,14 +298,19 @@ lib.rs                     crate 根：模块声明与对外 re-export
 settings/                  外观与终端设置：读写、校验、原子落盘；form.rs 是设置表单与设置模态
                            （左栏分类导航 + 右栏当前分类，ADR-071）
 workspace.rs               工作区持久化：窗口几何与本地布局树（ADR-037/039）
-views/                     跨业务的共享渲染件（消费领域数据画界面，不定义业务规则）
-views/theme_picker.rs      主题选择器（ADR-027）：侧栏入口行与向上弹出的锚定浮层
+views/                     有业务归属的渲染件（消费领域数据画界面，不定义业务规则）
+views/icons.rs             内嵌单色 SVG 图标（侧栏入口、顶栏全局入口共用）
+views/theme_picker.rs      主题选择器（ADR-027/057）：窗口顶栏右区入口与向下弹出的锚定浮层
+views/title_bar.rs         窗口顶栏的平台部分（ADR-057）：macOS/Linux/Windows 自绘标题栏
 views/grid.rs              渲染细节：实测格尺寸、命中测试、run 渲染、侧边栏与浮层
 views/terminal_view.rs     单会话视图：会话句柄、画面帧、输入与鼠标手势、IME、搜索条（ADR-015）
 views/panes.rs             标签内分屏（ADR-014）：二分嵌套布局树、比例与分割条、格区域渲染
 views/sftp_panel.rs        SFTP 段内容：目录浏览、操作与确认弹窗、进行中任务区与历史入口（ADR-005/067）
 views/run_panel.rs         左栏运行段：SSH 指标竖向排列、迷你曲线、转发摘要（ADR-067）
+views/probe_panel.rs       本地进程探针面板（ADR-028/067）：运行段的进程树与 LISTEN 端口
 views/session_notice.rs    网格下方阻塞提示块：连接/密码/信任/结束/自动重连/Agent 恢复（ADR-067/069）
+views/history.rs           操作记录模态（ADR-044/066）：只读渲染 zhimaterm-recording 的模型
+views/gallery.rs           调试构建的界面组件 gallery（ADR-072）：按钮/图标/状态集中展示
 views/wsl_page.rs          WSL 管理页与模态（ADR-056，仅 Windows）：分发版列表、行操作、
                            新增/分发版设置子模态、wsl.exe 编排；页面实体自持状态，
                            外壳只注入「开会话」回调
