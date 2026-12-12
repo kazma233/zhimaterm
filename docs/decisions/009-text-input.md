@@ -19,7 +19,8 @@
 - 索引空间是内容的 UTF-8 字节偏移，只在 IME 协议边界换算 UTF-16；
   IME 组合文本（marked text）直接写在内容里并记录标记区间，提交与取消
   走同一条替换路径。
-- 编辑键位由 `ui::input::bindings()` 声明、随应用键位在 `main` 一起注册：
+- 编辑键位由 `ui::input::bindings()` 声明、随应用键位在 `main` 一起注册
+  （绑定上下文见文末 2026-12-12 修订）：
   输入框持有焦点时按键被输入框消费；焦点在其他位置时，没有处理器接收的动作
   回落给按键路径（终端 ↑ 仍是历史命令、⌘V 仍是终端粘贴）。
 - 掩码不改变索引空间：显示文本按**同 UTF-8 字节长度**一对一替换
@@ -79,3 +80,17 @@
 - `input::field` 只渲染可见标签与错误行，不再写实体；可见标签与无障碍名称
   的文案由同一个表单域常量给出。
 - 单测：`accessible_label` / `accessible_description` 暴露。
+
+## 修订（2026-12-12）：编辑键位限定在 TextInput 上下文
+
+`bindings()` 原先全部注册成无上下文（全局）绑定。终端视图为了接 macOS
+编辑菜单的「拷贝/粘贴」挂了 `InputCopy` / `InputPaste` 处理器，于是
+Windows/Linux 的 Ctrl+C 先命中文本输入的 `Copy` 绑定、在终端视图被消费，
+`^C` 根本到不了 PTY——dev server、shell 前台程序都停不下来；Ctrl+A/V/X/Z
+等同样被截走。
+
+现在编辑键位统一带 `TextInput` 上下文（输入框渲染节点自身的
+`key_context`）：只在输入框持有焦点时生效，终端持焦时 Ctrl+字母回到按键
+路径编码成控制字符。macOS 菜单仍经 action 直接派发到终端视图，不依赖
+键位上下文。回归用例把 `app_key_bindings()` 与 `input::bindings()` 合并成
+一份 keymap，断言终端上下文不命中编辑动作、TextInput 上下文仍命中。

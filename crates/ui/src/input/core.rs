@@ -65,10 +65,15 @@ fn platform_binding<A: gpui::Action + Clone>(
   macos: Option<&'static str>,
   other: Option<&'static str>,
 ) -> Option<KeyBinding> {
-  let macos = macos.map(|keystroke| KeyBinding::new(keystroke, action.clone(), None));
-  let other = other.map(|keystroke| KeyBinding::new(keystroke, action, None));
+  let macos = macos.map(|keystroke| KeyBinding::new(keystroke, action.clone(), Some(TEXT_INPUT_CONTEXT)));
+  let other = other.map(|keystroke| KeyBinding::new(keystroke, action, Some(TEXT_INPUT_CONTEXT)));
   if cfg!(target_os = "macos") { macos } else { other }
 }
+
+/// 文本输入的键上下文：编辑快捷键只在这里生效。注册成全局绑定会把
+/// Ctrl+C/A/V 从终端截走——它们在终端里是控制字符（^C 中断、^A 行首、
+/// ^V 字面插入），不是拷贝/全选/粘贴。
+const TEXT_INPUT_CONTEXT: &str = "TextInput";
 
 /// 全部键位;与控件同名命名空间,由 crate 根调用注册。
 /// 平台差异收在 [`platform_binding`] 的成对参数里,不逐行贴 cfg 属性——
@@ -79,23 +84,23 @@ fn platform_binding<A: gpui::Action + Clone>(
 pub fn bindings() -> Vec<KeyBinding> {
   // 两侧拼写一致的键位
   let common = [
-    KeyBinding::new("backspace", Backspace, None),
-    KeyBinding::new("delete", Delete, None),
+    KeyBinding::new("backspace", Backspace, Some(TEXT_INPUT_CONTEXT)),
+    KeyBinding::new("delete", Delete, Some(TEXT_INPUT_CONTEXT)),
     // 字符级移动/扩选
-    KeyBinding::new("left", Left, None),
-    KeyBinding::new("right", Right, None),
-    KeyBinding::new("up", Up, None),
-    KeyBinding::new("down", Down, None),
-    KeyBinding::new("shift-left", SelectLeft, None),
-    KeyBinding::new("shift-right", SelectRight, None),
-    KeyBinding::new("shift-up", SelectUp, None),
-    KeyBinding::new("shift-down", SelectDown, None),
+    KeyBinding::new("left", Left, Some(TEXT_INPUT_CONTEXT)),
+    KeyBinding::new("right", Right, Some(TEXT_INPUT_CONTEXT)),
+    KeyBinding::new("up", Up, Some(TEXT_INPUT_CONTEXT)),
+    KeyBinding::new("down", Down, Some(TEXT_INPUT_CONTEXT)),
+    KeyBinding::new("shift-left", SelectLeft, Some(TEXT_INPUT_CONTEXT)),
+    KeyBinding::new("shift-right", SelectRight, Some(TEXT_INPUT_CONTEXT)),
+    KeyBinding::new("shift-up", SelectUp, Some(TEXT_INPUT_CONTEXT)),
+    KeyBinding::new("shift-down", SelectDown, Some(TEXT_INPUT_CONTEXT)),
     // 行级 Home/End(多行框按光标所在逻辑行)
-    KeyBinding::new("home", Home, None),
-    KeyBinding::new("end", End, None),
-    KeyBinding::new("shift-home", SelectHome, None),
-    KeyBinding::new("shift-end", SelectEnd, None),
-    KeyBinding::new("enter", Newline, None),
+    KeyBinding::new("home", Home, Some(TEXT_INPUT_CONTEXT)),
+    KeyBinding::new("end", End, Some(TEXT_INPUT_CONTEXT)),
+    KeyBinding::new("shift-home", SelectHome, Some(TEXT_INPUT_CONTEXT)),
+    KeyBinding::new("shift-end", SelectEnd, Some(TEXT_INPUT_CONTEXT)),
+    KeyBinding::new("enter", Newline, Some(TEXT_INPUT_CONTEXT)),
   ];
   // (macOS 拼写, 其余平台拼写)的配对键位
   let paired = [
@@ -1064,7 +1069,7 @@ pub(crate) trait TextWidget: EntityInputHandler + Focusable + Render {
       })
       // 多行内容超出框高时裁剪,滚出视口的部分由滚动偏移控制
       .overflow_hidden()
-      .key_context("TextInput")
+      .key_context(TEXT_INPUT_CONTEXT)
       // 角色/名称挂在实体自己的元素 id 上：输入框是视图根，id 与实体一一对应
       .id(ElementId::View(cx.entity_id()))
       .role(Role::TextInput)

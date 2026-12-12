@@ -476,6 +476,54 @@ mod tests {
     assert!(matched_actions("ctrl-v", &[TERMINAL_CONTEXT]).is_empty());
   }
 
+  /// 编辑快捷键只属于输入框：两份 keymap 一起注册时，终端持焦的 Ctrl+C /
+  /// Ctrl+A / Ctrl+V 仍是控制字符，不能被文本输入的 Copy/SelectAll/Paste
+  /// 截走。只测 `app_key_bindings` 看不到 `input::bindings` 的注册，必须合并。
+  #[test]
+  fn editing_shortcuts_do_not_capture_terminal_control_keys() {
+    let mut bindings = app_key_bindings();
+    bindings.extend(crate::input::bindings());
+    let keymap = Keymap::new(bindings);
+
+    let actions = |keystrokes: &'static str, contexts: &[&str]| {
+      let stack = contexts
+        .iter()
+        .map(|context| KeyContext::parse(context).expect("测试上下文可解析"))
+        .collect::<Vec<_>>();
+      let input = [Keystroke::parse(keystrokes).expect("测试按键可解析")];
+      keymap
+        .bindings_for_input(&input, &stack)
+        .0
+        .iter()
+        .map(|binding| binding.action().name())
+        .collect::<Vec<_>>()
+    };
+
+    for key in ["ctrl-c", "ctrl-a", "ctrl-v"] {
+      assert!(actions(key, &[TERMINAL_CONTEXT]).is_empty(), "{key} 应留给终端");
+    }
+
+    #[cfg(target_os = "macos")]
+    let editing = [
+      ("cmd-c", "text_input::Copy"),
+      ("cmd-a", "text_input::SelectAll"),
+      ("cmd-v", "text_input::Paste"),
+    ];
+    #[cfg(not(target_os = "macos"))]
+    let editing = [
+      ("ctrl-c", "text_input::Copy"),
+      ("ctrl-a", "text_input::SelectAll"),
+      ("ctrl-v", "text_input::Paste"),
+    ];
+    for (key, action) in editing {
+      assert_eq!(
+        actions(key, &["TextInput"]),
+        vec![action],
+        "{key} 在输入框里仍是编辑动作"
+      );
+    }
+  }
+
   /// 搜索快捷键（ADR-015）：只在终端网格上下文命中；不占用终端控制字符。
   #[test]
   fn search_shortcut_binds_only_inside_the_terminal_context() {
