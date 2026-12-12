@@ -686,8 +686,6 @@ impl Render for ZhimaTermApp {
       )
       // 侧栏右键菜单的遮罩与浮层：在侧栏与终端区之上、浮层栈之下
       .children(sidebar_menu)
-      // 回执 toast 在内容之上、浮层栈之下：模态打开时不盖住确认对话框。
-      .children(zhimaterm_ui::toast::host(cx))
       // 浮层栈按栈序挂在根部末尾（ADR-044）：栈序即 z 序，遮罩、焦点壳
       // 与卡片组装统一在栈层；键裁决/遮罩点击经同一通道派发回栈服务
       .children({
@@ -711,6 +709,10 @@ impl Render for ZhimaTermApp {
         &theme_picker_actions(cx),
         cx,
       ))
+      // 回执 toast 在浮层与主题下拉之上：模态打开时回执仍然可见（ADR-067
+      // 修订）。之上只剩 CSD 边缘缩放命中带——8px 贴边，不与右下内缩 16px
+      // 的 toast 重叠，窗口边缘始终可拖拽缩放。
+      .children(zhimaterm_ui::toast::host(cx))
       // CSD 边缘缩放命中带（ADR-057 修订）：挂根装配末尾保持在最顶层，
       // 浮层在场时窗口边缘仍可缩放；非 CSD 平台（macOS/Windows/协商回
       // Server 装饰）内部短路为空壳
