@@ -876,6 +876,102 @@ const SCROLLBACK_IDLE: std::time::Duration = std::time::Duration::from_secs(2);
 /// 工作目录采样间隔：macOS 上要起 lsof，只在有新输出后问，且最多这么频繁。
 const CWD_SAMPLE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
 
+/// 工作目录来源（ADR-039 §B、ADR-070）：宿主侧 PEB 采样与 shell 自报 OSC 7
+/// 互斥，来源本身持有一切定时状态。OSC 7 一旦到达即永久接管，PEB 的
+/// pending 与采样时刻随变体一起丢弃——不会出现「采样已停用、唤醒却还排着」
+/// 的不可达定时器（那会让 worker 以 0 延时永久空转）。
+enum CwdSource {
+  /// 没有宿主进程可采样（未拿到 shell pid）
+  Unavailable,
+  /// 宿主 shell 尚未上报 OSC 7：有新输出后按间隔读一次进程 cwd
+  Peb {
+    pid: u32,
+    last_sample: Instant,
+    pending: bool,
+  },
+  /// shell 已上报 OSC 7：以它为准，不再采样
+  Osc7,
+}
+
+/// 工作目录上报：当前值与来源状态。变化去重后经控制事件交给 UI（ADR-039）。
+struct CwdTracking {
+  source: CwdSource,
+  current: Option<PathBuf>,
+}
+
+impl CwdTracking {
+  fn new(shell_pid: Option<u32>) -> Self {
+    let source = match shell_pid {
+      Some(pid) => CwdSource::Peb {
+        pid,
+        // 启动时立刻允许采样一次：恢复出来的目录也要尽快反映到工作区
+        last_sample: Instant::now()
+          .checked_sub(CWD_SAMPLE_INTERVAL)
+          .unwrap_or_else(Instant::now),
+        // 启动输出（提示符）会触发第一次采样；即使没有输出也先采一次
+        pending: true,
+      },
+      None => CwdSource::Unavailable,
+    };
+    Self { source, current: None }
+  }
+
+  /// 输出到达：只有 PEB 来源需要标记待采样；OSC 7 接管后不再有任何采样
+  fn note_output(&mut self) {
+    if let CwdSource::Peb { pending, .. } = &mut self.source {
+      *pending = true;
+    }
+  }
+
+  /// 下一次采样时刻；只有 PEB 来源会排定时器
+  fn next_wakeup(&self) -> Option<Duration> {
+    match &self.source {
+      CwdSource::Peb {
+        last_sample,
+        pending: true,
+        ..
+      } => Some(CWD_SAMPLE_INTERVAL.saturating_sub(last_sample.elapsed())),
+      _ => None,
+    }
+  }
+
+  /// shell integration 上报的真实目录（ADR-070）：OSC 7 到达后以它为准，
+  /// 停止 PEB 采样，避免 PowerShell 的启动目录把真实 cd 目录覆盖回去。
+  fn report_osc7(&mut self, cwd: PathBuf, control: &Sender<ControlEvent>) {
+    self.source = CwdSource::Osc7;
+    self.publish(cwd, control);
+  }
+
+  /// 每轮调用：到点且有新输出时读一次 PEB；OSC 7 接管后是空操作
+  fn tick(&mut self, now: Instant, control: &Sender<ControlEvent>) {
+    let CwdSource::Peb {
+      pid,
+      last_sample,
+      pending,
+    } = &mut self.source
+    else {
+      return;
+    };
+    if !*pending || now.duration_since(*last_sample) < CWD_SAMPLE_INTERVAL {
+      return;
+    }
+    *last_sample = now;
+    *pending = false;
+    if let Some(cwd) = zhimaterm_local::cwd::of_process(*pid) {
+      self.publish(cwd, control);
+    }
+  }
+
+  /// 目录变化才上报：相同目录不重复（工作区落盘跟随这次事件）
+  fn publish(&mut self, cwd: PathBuf, control: &Sender<ControlEvent>) {
+    if self.current.as_deref() == Some(cwd.as_path()) {
+      return;
+    }
+    self.current = Some(cwd.clone());
+    emit_control(control, ControlEvent::CwdChanged(cwd));
+  }
+}
+
 /// 本地格的持久化状态（ADR-039）：空闲时把回滚写回文件，下次启动由新会话
 /// 读回；工作目录顺带采样上报给 UI，随工作区落盘。两者共用一个状态但彼此
 /// 独立——`path` 为 None 只停写盘，cwd 采样照常。
@@ -887,14 +983,7 @@ struct ScrollbackState {
   generation: u64,
   saved_generation: u64,
   last_output: Instant,
-  last_cwd_sample: Instant,
-  cwd: Option<std::path::PathBuf>,
-  shell_pid: Option<u32>,
-  /// 有新输出待采样：空闲的 shell 不反复起 lsof
-  cwd_pending: bool,
-  /// 已收到 shell integration 的 OSC 7（ADR-070）：此后 PEB 采样会让
-  /// PowerShell 的启动目录把真实 cd 目录覆盖回去，必须停用。
-  osc7_seen: bool,
+  cwd: CwdTracking,
 }
 
 impl ScrollbackState {
@@ -905,28 +994,13 @@ impl ScrollbackState {
       generation: 0,
       saved_generation: 0,
       last_output: Instant::now(),
-      // 启动时立刻允许采样一次：恢复出来的目录也要尽快反映到工作区
-      last_cwd_sample: Instant::now()
-        .checked_sub(CWD_SAMPLE_INTERVAL)
-        .unwrap_or_else(Instant::now),
-      cwd: None,
-      shell_pid,
-      // 启动输出（提示符）会触发第一次采样；即使没有输出也先采一次
-      cwd_pending: true,
-      osc7_seen: false,
+      cwd: CwdTracking::new(shell_pid),
     }
   }
 
-  /// shell integration 上报的真实目录（ADR-070）：OSC 7 到达后以它为准，
-  /// 停止 PEB 采样，避免 PowerShell 的启动目录把 cd 结果覆盖回去。
-  fn report_cwd(&mut self, cwd: PathBuf, control: &Sender<ControlEvent>) {
-    self.osc7_seen = true;
-    self.cwd_pending = false;
-    if self.cwd.as_deref() == Some(cwd.as_path()) {
-      return;
-    }
-    self.cwd = Some(cwd.clone());
-    emit_control(control, ControlEvent::CwdChanged(cwd));
+  /// shell integration 上报的真实目录（ADR-070）：转交 cwd 状态机
+  fn report_osc7(&mut self, cwd: PathBuf, control: &Sender<ControlEvent>) {
+    self.cwd.report_osc7(cwd, control);
   }
 
   /// 运行中开关记录（设置「关闭后恢复会话内容」）：关掉时停写并删掉本格
@@ -946,16 +1020,14 @@ impl ScrollbackState {
   fn next_wakeup(&self) -> Option<std::time::Duration> {
     let scrollback = (self.path.is_some() && self.generation != self.saved_generation)
       .then(|| SCROLLBACK_IDLE.saturating_sub(self.last_output.elapsed()));
-    let cwd = (self.cwd_pending && self.shell_pid.is_some())
-      .then(|| CWD_SAMPLE_INTERVAL.saturating_sub(self.last_cwd_sample.elapsed()));
-    [scrollback, cwd].into_iter().flatten().min()
+    [scrollback, self.cwd.next_wakeup()].into_iter().flatten().min()
   }
 
   /// 有新输出：回滚需要重写，工作目录也可能变了
   fn note_output(&mut self) {
     self.generation += 1;
     self.last_output = Instant::now();
-    self.cwd_pending = true;
+    self.cwd.note_output();
   }
 
   /// 每轮调用：空闲写回 + 定期采样工作目录。`persist_allowed` 为假时
@@ -975,20 +1047,7 @@ impl ScrollbackState {
         self.last_output = Instant::now();
       }
     }
-    if !self.osc7_seen
-      && self.cwd_pending
-      && let Some(pid) = self.shell_pid
-      && now.duration_since(self.last_cwd_sample) >= CWD_SAMPLE_INTERVAL
-    {
-      self.last_cwd_sample = now;
-      self.cwd_pending = false;
-      if let Some(cwd) = zhimaterm_local::cwd::of_process(pid)
-        && self.cwd.as_deref() != Some(cwd.as_path())
-      {
-        self.cwd = Some(cwd.clone());
-        emit_control(control, ControlEvent::CwdChanged(cwd));
-      }
-    }
+    self.cwd.tick(now, control);
   }
 }
 
@@ -1009,7 +1068,7 @@ fn absorb(
       let (bytes, cwds) = cwd_reports.filter(bytes);
       if let Some(state) = scrollback.as_mut() {
         for cwd in cwds {
-          state.report_cwd(cwd, control);
+          state.report_osc7(cwd, control);
         }
       }
       if bytes.is_empty() {
@@ -1559,6 +1618,7 @@ mod tests {
   use super::join_with_deadline;
   use super::text_area_size_reply;
   use super::wait_startup_size;
+  use super::{CWD_SAMPLE_INTERVAL, CwdSource};
   use super::{RESIZE_QUIET, ResizeGate, RestoreHold, SCROLLBACK_IDLE, ScrollbackState, advance_restore_hold};
   use super::{RequestAction, SessionState, apply_local_mouse, new_terminal, plan_requests, restore_poured};
   use crate::{ControlEvent, PointerShape, SessionCommand, StartupSize};
@@ -2028,20 +2088,59 @@ mod tests {
     assert!(!state.selecting);
   }
 
-  /// OSC 7 上报后 cwd 以它为准并去重；PEB 采样不再覆盖（ADR-070）。
+  /// OSC 7 上报后 cwd 以它为准并去重；PEB 采样停止，且不再排任何采样定时器
+  /// （ADR-070）。回归点：曾经 OSC 7 接管后新输出仍把 pending 打开，而采样
+  /// 分支已停用，`next_wakeup` 永久返回 0，worker 空转一整核。
   #[test]
-  fn osc7_cwd_is_authoritative_and_deduplicated() {
+  fn osc7_cwd_is_authoritative_and_stops_peb_wakeups() {
     let dir = std::env::temp_dir();
     let (tx, rx) = bounded(4);
-    let mut state = ScrollbackState::new(None, None, 100);
-    state.report_cwd(dir.clone(), &tx);
-    assert!(state.osc7_seen, "收到 OSC 7 后停止 PEB 采样");
+    let mut state = ScrollbackState::new(None, Some(std::process::id()), 100);
+    assert!(state.next_wakeup().is_some(), "PEB 来源启动时先安排一次采样");
+
+    state.report_osc7(dir.clone(), &tx);
+    assert!(
+      matches!(state.cwd.source, CwdSource::Osc7),
+      "收到 OSC 7 后停止 PEB 采样"
+    );
     assert!(matches!(
       rx.try_recv(),
       Ok(ControlEvent::CwdChanged(path)) if path == dir
     ));
-    state.report_cwd(dir, &tx);
+
+    // 接管后的输出不得重新打开采样定时器（回归：这里曾让 worker 永久 0 延时自旋）
+    state.note_output();
+    assert!(state.next_wakeup().is_none(), "OSC 7 接管后不再排 PEB 采样定时器");
+
+    state.report_osc7(dir, &tx);
     assert!(rx.try_recv().is_err(), "相同目录不重复上报");
+  }
+
+  /// PEB 来源的唤醒契约：启动先采一次；新输出后重排一次且间隔未到不返回
+  /// 0 延时；到点采样后清 pending，空闲 shell 不再醒来。
+  #[test]
+  fn peb_cwd_sampling_has_exactly_one_wakeup_per_output() {
+    let (tx, _rx) = bounded(8);
+    let mut state = ScrollbackState::new(None, Some(std::process::id()), 100);
+    let terminal = TerminalModel::new(20, 4);
+
+    assert!(state.next_wakeup().is_some(), "启动即排第一次采样");
+    state.tick(&terminal, &tx, true);
+    assert!(state.next_wakeup().is_none(), "采样后没有新输出就不再醒来");
+
+    state.note_output();
+    let wait = state.next_wakeup().expect("新输出应重新排采样");
+    assert!(wait > Duration::ZERO, "采样间隔未到前不能返回 0");
+
+    // 把上次采样时刻推回一个完整间隔，模拟到期（不 sleep 2 秒）
+    if let CwdSource::Peb { last_sample, .. } = &mut state.cwd.source {
+      *last_sample = Instant::now()
+        .checked_sub(CWD_SAMPLE_INTERVAL + Duration::from_millis(1))
+        .unwrap();
+    }
+    assert_eq!(state.next_wakeup(), Some(Duration::ZERO), "到点后叫醒 tick 采样");
+    state.tick(&terminal, &tx, true);
+    assert!(state.next_wakeup().is_none(), "采完即停，不排 0 延时唤醒");
   }
 
   /// 本次测试进程专属的临时目录（已建好），调用方用完自行删除。
