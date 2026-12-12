@@ -346,7 +346,8 @@ impl ZhimaTermApp {
     cx.notify();
   }
 
-  /// ⌘⇧S：在会话与 SFTP 之间切换（再按一次收起）。
+  /// ⌘⇧S：在会话与 SFTP 之间切换（再按一次收起）。SFTP 段始终显示当前
+  /// 聚焦格自己的面板实例；切走再切回不重建。
   pub(super) fn toggle_sftp_segment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
     let segment = if self.sidebar_segment == SidebarSegment::Sftp {
       SidebarSegment::Sessions
@@ -755,6 +756,7 @@ mod tests {
       forwards: Vec::new(),
       jump: None,
       credential_id: None,
+      behavior: Default::default(),
     });
     assert_eq!(scrollback_file_for(&ssh, 7), None, "SSH 永不持久化回滚");
   }

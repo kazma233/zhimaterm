@@ -123,7 +123,7 @@ pub(super) fn open(
   cwd_integration: bool,
 ) -> Result<Transport> {
   let mut command = shell_command(shell, cwd_integration);
-  command.env("TERM", "xterm-256color");
+  command.env("TERM", crate::DEFAULT_TERM);
   // 真彩声明（ADR-032）：核心支持 SGR 38;2，不声明则按 COLORTERM 探测的程序会降到 256 色
   command.env("COLORTERM", "truecolor");
   // OSC 7577（ADR-069）：token 只进宿主 PTY 的首个进程，程序据此自报恢复

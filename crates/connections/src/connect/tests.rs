@@ -8,8 +8,8 @@ use super::auth::SavePlan;
 use super::forward::ForwardEdit;
 use super::parse::{Destination, MergeOutcome, merge_field, parse_target, split_destination};
 use super::{
-  ConnectEditModal, ConnectForm, ConnectModal, ConnectToggle, EditActions, Field, FormError, ModalActions,
-  target_of_saved,
+  ConnectEditModal, ConnectForm, ConnectModal, ConnectPreset, ConnectTab, ConnectToggle, EditActions, Field, FormError,
+  ModalActions, target_of_saved,
 };
 
 /// 错误模型（ADR-048 修订）：单字段错误挂在输入框上（标签右侧渲染），
@@ -155,6 +155,7 @@ fn loaded_entry_keeps_errors_written_after_load(cx: &mut gpui::TestAppContext) {
   let saved = SavedConnection {
     id: crate::connections::new_id(),
     name: None,
+    note: None,
     host: "a.example.com".into(),
     port: 2222,
     user: "root".into(),
@@ -174,6 +175,7 @@ fn loaded_entry_keeps_errors_written_after_load(cx: &mut gpui::TestAppContext) {
         key_path: None,
       },
     }),
+    behavior: crate::connections::SavedBehavior::default(),
   };
 
   // 列表直连退编辑：先载入、后由外壳写错误；下一个观察周期结论仍在
@@ -301,6 +303,7 @@ fn target_of_saved_requires_enough_credentials() {
   let mut saved = SavedConnection {
     id: crate::connections::new_id(),
     name: Some("生产机".into()),
+    note: None,
     host: "a.example.com".into(),
     port: 2222,
     user: "root".into(),
@@ -315,6 +318,7 @@ fn target_of_saved_requires_enough_credentials() {
     }],
     remember_password: false,
     jump: None,
+    behavior: crate::connections::SavedBehavior::default(),
   };
   assert_eq!(
     target_of_saved(&saved, None).unwrap_err().field,
@@ -346,7 +350,7 @@ fn target_of_saved_requires_enough_credentials() {
   assert!(target.auth.key_path.ends_with(".ssh/id_ed25519"));
   assert!(!target.auth.key_path.starts_with("~"));
 
-  // 跳板只有密码认证：直连路径没有输入口
+  // 跳板只有密码认证：列表直连不再本地拦截（ADR-073），空口令留到会话内询问
   saved.jump = Some(SavedJump {
     host: "bastion.example.com".into(),
     port: 22,
@@ -356,8 +360,10 @@ fn target_of_saved_requires_enough_credentials() {
       key_path: None,
     },
   });
-  let error = target_of_saved(&saved, None).unwrap_err();
-  assert_eq!(error.field, Some(Field::JumpPassword), "{}", error.message);
+  let target = target_of_saved(&saved, None).unwrap();
+  let jump = target.jump.expect("跳板配置随目标带出");
+  assert!(jump.auth.is_empty(), "跳板密码不落盘，等连接期询问");
+  assert_eq!(jump.host, "bastion.example.com");
   saved.jump.as_mut().unwrap().credentials.use_agent = true;
   let target = target_of_saved(&saved, None).unwrap();
   assert_eq!(target.jump.unwrap().host, "bastion.example.com");
@@ -427,6 +433,7 @@ fn jump_target_splits_host_and_port(cx: &mut gpui::TestAppContext) {
     let saved = SavedConnection {
       id: crate::connections::new_id(),
       name: None,
+      note: None,
       host: "inner.example.com".into(),
       port: 22,
       user: "deploy".into(),
@@ -446,6 +453,7 @@ fn jump_target_splits_host_and_port(cx: &mut gpui::TestAppContext) {
           key_path: None,
         },
       }),
+      behavior: crate::connections::SavedBehavior::default(),
     };
     form.update(cx, |form, cx| {
       form.load_saved(&saved, cx);
@@ -565,6 +573,7 @@ fn saved_entry_round_trips_through_load_saved(cx: &mut gpui::TestAppContext) {
     let saved = SavedConnection {
       id: crate::connections::new_id(),
       name: Some("生产机".into()),
+      note: None,
       host: "a.example.com".into(),
       port: 2222,
       user: "root".into(),
@@ -596,6 +605,7 @@ fn saved_entry_round_trips_through_load_saved(cx: &mut gpui::TestAppContext) {
           key_path: None,
         },
       }),
+      behavior: crate::connections::SavedBehavior::default(),
     };
     form.update(cx, |form, cx| form.load_saved(&saved, cx));
     assert_eq!(form.read(cx).saved_entry(cx).unwrap(), saved);
@@ -625,6 +635,7 @@ fn remembered_entry_saves_without_retyped_password_and_reveal_only_unmasks(cx: &
     let remembered = SavedConnection {
       id: crate::connections::new_id(),
       name: None,
+      note: None,
       host: "a.example.com".into(),
       port: 22,
       user: "root".into(),
@@ -636,6 +647,7 @@ fn remembered_entry_saves_without_retyped_password_and_reveal_only_unmasks(cx: &
       forwards: Vec::new(),
       remember_password: true,
       jump: None,
+      behavior: crate::connections::SavedBehavior::default(),
     };
     form.update(cx, |form, cx| {
       form.load_saved(&remembered, cx);
@@ -688,6 +700,7 @@ fn blank_name_normalizes_to_none(cx: &mut gpui::TestAppContext) {
       let unnamed = SavedConnection {
         id: crate::connections::new_id(),
         name: None,
+        note: None,
         host: "b.example.com".into(),
         port: 22,
         user: "root".into(),
@@ -699,6 +712,7 @@ fn blank_name_normalizes_to_none(cx: &mut gpui::TestAppContext) {
         forwards: Vec::new(),
         remember_password: false,
         jump: None,
+        behavior: crate::connections::SavedBehavior::default(),
       };
       form.load_saved(&unnamed, cx);
       assert_eq!(form.connection_name(cx), None);
@@ -709,25 +723,26 @@ fn blank_name_normalizes_to_none(cx: &mut gpui::TestAppContext) {
   });
 }
 
-/// 分区不再有折叠态：新建与载入后，焦点环都一次带上认证、跳板与每条转发
-/// 规则的输入框——Tab 能走到全部字段，没有藏在「点开才有」的分区。
+/// 分页焦点环（ADR-073）：打开/载入恒落目标页，环里只有 tab bar + 当前页
+/// 控件；切到认证/跳板/转发/高级才带上各自字段——Tab 不再一次穿过全部页。
 #[gpui::test]
-fn every_section_is_reachable_without_folding(cx: &mut gpui::TestAppContext) {
+fn tabs_narrow_the_focus_ring_to_the_current_page(cx: &mut gpui::TestAppContext) {
   use crate::connections::{SavedConnection, SavedCredentials, SavedForward, SavedJump};
 
   cx.update(|cx| {
     let font = zhimaterm_ui::font::terminal_font("monospace");
 
-    // 新建态：目标 4 + 认证 3 + 跳板 5（尚无转发规则）
+    // 新建态：tab bar + 目标页 5 个框（名称/主机/端口/用户/备注）
     let form = cx.new(|cx| ConnectForm::new(font.clone(), cx));
-    assert_eq!(form.read(cx).focus_ring(cx).len(), 12);
+    assert_eq!(form.read(cx).tab(), ConnectTab::Target);
+    assert_eq!(form.read(cx).focus_ring(cx).len(), 6);
 
-    // 载入有货的连接：跳板的 5 个框与转发规则的 3 个框都在环里，
-    // 业务开关随条目回填
+    // 载入有货的连接：仍在目标页；切到跳板/转发才带出对应输入框
     let loaded = cx.new(|cx| ConnectForm::new(font.clone(), cx));
     let full = SavedConnection {
       id: crate::connections::new_id(),
       name: None,
+      note: Some("生产".into()),
       host: "a.example.com".into(),
       port: 22,
       user: "root".into(),
@@ -751,32 +766,35 @@ fn every_section_is_reachable_without_folding(cx: &mut gpui::TestAppContext) {
           key_path: None,
         },
       }),
+      behavior: crate::connections::SavedBehavior::default(),
     };
     loaded.update(cx, |form, cx| {
       form.load_saved(&full, cx);
       assert!(form.forward_agent, "agent 转发随条目载入");
-      assert_eq!(form.focus_ring(cx).len(), 15, "全部字段 + 一条转发规则");
+      assert_eq!(form.tab(), ConnectTab::Target);
+      assert_eq!(form.focus_ring(cx).len(), 7, "编辑态额外带标题菜单");
+
+      form.select_tab(ConnectTab::Auth, cx);
+      // tab + agent/转发开关 + 私钥/选择/口令/密码 + 标题菜单
+      assert_eq!(form.focus_ring(cx).len(), 8);
+
+      form.select_tab(ConnectTab::Jump, cx);
+      // tab + 跳板开关 + 目标/用户 + 跳板 agent + 三个口令/私钥框 + 标题菜单
+      assert_eq!(form.focus_ring(cx).len(), 9);
+
+      form.select_tab(ConnectTab::Forward, cx);
+      // tab + 一条规则三框 + 添加按钮 + 标题菜单
+      assert_eq!(form.focus_ring(cx).len(), 6);
+
+      form.select_tab(ConnectTab::Advanced, cx);
+      // tab + 三个档位组 + TERM + 压缩 + 标题菜单
+      assert_eq!(form.focus_ring(cx).len(), 7);
     });
 
-    // 纯默认连接同样全显：环长度与新建态一致
-    let bare = SavedConnection {
-      id: crate::connections::new_id(),
-      name: None,
-      host: "b.example.com".into(),
-      port: 22,
-      user: "root".into(),
-      credentials: SavedCredentials {
-        use_agent: true,
-        key_path: None,
-      },
-      forward_agent: false,
-      forwards: Vec::new(),
-      remember_password: false,
-      jump: None,
-    };
+    // 回到新建态 / 重新载入都落目标页
     loaded.update(cx, |form, cx| {
-      form.load_saved(&bare, cx);
-      assert_eq!(form.focus_ring(cx).len(), 12);
+      form.reset_new(cx);
+      assert_eq!(form.tab(), ConnectTab::Target);
     });
   });
 }
@@ -842,7 +860,6 @@ fn keys_route_by_modal(cx: &mut gpui::TestAppContext) {
   };
   let edit_actions = EditActions {
     save: noop.clone(),
-    save_and_connect: noop.clone(),
     back: noop.clone(),
     pick_key_file: noop.clone(),
     forget: noop,
@@ -912,6 +929,7 @@ fn remembered_entry(host: &str, remember: bool) -> crate::connections::SavedConn
   crate::connections::SavedConnection {
     id: crate::connections::new_id(),
     name: None,
+    note: None,
     host: host.to_owned(),
     port: 22,
     user: "deploy".to_owned(),
@@ -923,6 +941,7 @@ fn remembered_entry(host: &str, remember: bool) -> crate::connections::SavedConn
     forwards: Vec::new(),
     remember_password: remember,
     jump: None,
+    behavior: crate::connections::SavedBehavior::default(),
   }
 }
 
@@ -1062,5 +1081,218 @@ fn save_plan_fails_validation_before_any_keychain_decision(cx: &mut gpui::TestAp
   form.update(cx, |form, cx| {
     assert!(form.save(cx, None).is_none(), "空主机装配不出条目");
     assert_eq!(form.host.read(cx).error(), Some("请填写主机"));
+  });
+}
+
+/// 校验失败只把错误落到对应页/字段并打红点，不切页（ADR-073）：
+/// 用户正在看哪一页就留在哪一页。
+#[gpui::test]
+fn fail_marks_the_owning_tab_without_switching(cx: &mut gpui::TestAppContext) {
+  let font = zhimaterm_ui::font::terminal_font("monospace");
+  let form = cx.new(|cx| ConnectForm::new(font, cx));
+  form.update(cx, |form, cx| {
+    assert_eq!(form.tab(), ConnectTab::Target);
+    form.fail(FormError::at(Field::JumpPassword, "跳板密码"), cx);
+    assert_eq!(form.tab(), ConnectTab::Target, "跳板错误不切页");
+    assert!(form.tab_has_error(ConnectTab::Jump, cx), "跳板 tab 红点");
+
+    form.fail(FormError::global("保存失败"), cx);
+    assert_eq!(form.tab(), ConnectTab::Target, "全局错误不切页");
+    assert!(!form.tab_has_error(ConnectTab::Advanced, cx));
+
+    form.fail(FormError::at(Field::Term, "请填写 TERM"), cx);
+    assert_eq!(form.tab(), ConnectTab::Target, "TERM 错误不切页");
+    assert!(form.tab_has_error(ConnectTab::Advanced, cx), "高级 tab 红点");
+
+    form.fail(FormError::at(Field::Auth, "认证"), cx);
+    assert!(form.tab_has_error(ConnectTab::Auth, cx), "认证 tab 红点");
+    assert_eq!(form.error.as_deref(), Some("认证"));
+  });
+}
+
+/// 行为设置的固定档位（ADR-073）：默认 30 / 5 / 45，选择与左右步进都在
+/// 档位表内循环，落进保存条目。
+#[gpui::test]
+fn presets_pick_and_step_within_bounds(cx: &mut gpui::TestAppContext) {
+  let font = zhimaterm_ui::font::terminal_font("monospace");
+  let form = cx.new(|cx| ConnectForm::new(font, cx));
+  form.update(cx, |form, cx| {
+    assert_eq!(form.preset_value(ConnectPreset::Keepalive), 30);
+    assert_eq!(form.preset_value(ConnectPreset::Reconnect), 5);
+    assert_eq!(form.preset_value(ConnectPreset::Timeout), 45);
+
+    form.pick_preset(ConnectPreset::Keepalive, 0, cx);
+    assert_eq!(form.keepalive_secs, 0, "0 = 关");
+    form.move_preset(ConnectPreset::Keepalive, -1, cx);
+    assert_eq!(form.keepalive_secs, 120, "从首档向左循环到末档");
+
+    form.pick_preset(ConnectPreset::Reconnect, 4, cx);
+    assert_eq!(form.reconnect_attempts, 10);
+    form.pick_preset(ConnectPreset::Timeout, 1, cx);
+    assert_eq!(form.connect_timeout_secs, 30);
+
+    // 保存计划要求目标完整（空主机装配不出条目）
+    form.host.update(cx, |input, cx| input.set_text("a.example.com", cx));
+    form.user.update(cx, |input, cx| input.set_text("root", cx));
+    let saved = form.saved_entry(cx).expect("补齐目标后可保存计划");
+    assert_eq!(saved.behavior.keepalive_secs, 120);
+    assert_eq!(saved.behavior.reconnect_attempts, 10);
+    assert_eq!(saved.behavior.connect_timeout_secs, 30);
+  });
+}
+
+/// 行为设置与备注随条目载入 / 保存往返（ADR-073）；默认 TERM 不显式写盘。
+#[gpui::test]
+fn behavior_and_note_round_trip_through_load_saved(cx: &mut gpui::TestAppContext) {
+  use crate::connections::{SavedBehavior, SavedConnection, SavedCredentials};
+
+  let font = zhimaterm_ui::font::terminal_font("monospace");
+  let form = cx.new(|cx| ConnectForm::new(font, cx));
+  let mut saved = SavedConnection {
+    id: crate::connections::new_id(),
+    name: None,
+    note: Some("生产".into()),
+    host: "a.example.com".into(),
+    port: 22,
+    user: "root".into(),
+    credentials: SavedCredentials {
+      use_agent: true,
+      key_path: None,
+    },
+    forward_agent: false,
+    forwards: Vec::new(),
+    remember_password: false,
+    jump: None,
+    behavior: SavedBehavior {
+      keepalive_secs: 0,
+      reconnect_attempts: 0,
+      connect_timeout_secs: 120,
+      term: Some("screen-256color".into()),
+      compression: true,
+    },
+  };
+  form.update(cx, |form, cx| {
+    form.load_saved(&saved, cx);
+    assert_eq!(form.note_text(cx).as_deref(), Some("生产"));
+    assert_eq!(form.keepalive_secs, 0);
+    assert_eq!(form.reconnect_attempts, 0);
+    assert_eq!(form.connect_timeout_secs, 120);
+    assert!(form.compression);
+    assert_eq!(form.term.read(cx).text(), "screen-256color");
+
+    let entry = form.saved_entry(cx).expect("载入后可保存");
+    assert_eq!(entry.note.as_deref(), Some("生产"));
+    assert_eq!(entry.behavior, saved.behavior);
+  });
+
+  // 备注留空归一化；默认 TERM 归为 None，旧档与新建同形
+  saved.note = None;
+  saved.behavior = SavedBehavior::default();
+  form.update(cx, |form, cx| {
+    form.load_saved(&saved, cx);
+    assert_eq!(form.note_text(cx), None);
+    let entry = form.saved_entry(cx).expect("默认设置可保存");
+    assert_eq!(entry.note, None);
+    assert_eq!(entry.behavior.term, None);
+  });
+}
+
+/// 标题行删除菜单（ADR-073）：开合状态在表单里，入栈/出栈不依赖渲染层。
+#[gpui::test]
+fn delete_menu_opens_and_closes(cx: &mut gpui::TestAppContext) {
+  let font = zhimaterm_ui::font::terminal_font("monospace");
+  let form = cx.new(|cx| ConnectForm::new(font, cx));
+  form.update(cx, |form, cx| {
+    assert!(!form.delete_menu_open());
+    form.toggle_delete_menu(cx);
+    assert!(form.delete_menu_open());
+    form.close_delete_menu(cx);
+    assert!(!form.delete_menu_open());
+  });
+}
+
+/// 表单出口与列表直连折算同一份 `SavedBehavior`（ADR-073）：同一条目
+/// 两条路径产出的 `SshBehavior` 必须相等，避免字段语义两处漂移。
+#[gpui::test]
+fn form_and_list_paths_share_the_behavior_mapping(cx: &mut gpui::TestAppContext) {
+  use crate::connections::{SavedBehavior, SavedConnection, SavedCredentials};
+
+  let saved = SavedConnection {
+    id: crate::connections::new_id(),
+    name: None,
+    note: None,
+    host: "a.example.com".into(),
+    port: 22,
+    user: "root".into(),
+    credentials: SavedCredentials {
+      use_agent: true,
+      key_path: None,
+    },
+    forward_agent: false,
+    forwards: Vec::new(),
+    remember_password: false,
+    jump: None,
+    behavior: SavedBehavior {
+      keepalive_secs: 0,
+      reconnect_attempts: 10,
+      connect_timeout_secs: 15,
+      term: Some("screen-256color".into()),
+      compression: true,
+    },
+  };
+  let font = zhimaterm_ui::font::terminal_font("monospace");
+  let form = cx.new(|cx| ConnectForm::new(font, cx));
+  form.update(cx, |form, cx| {
+    form.load_saved(&saved, cx);
+    let from_form = form.connect_target(cx).expect("agent 条目可直接连接");
+    let from_list = target_of_saved(&saved, None).expect("agent 条目可直连");
+    assert_eq!(from_form.behavior, from_list.behavior);
+  });
+}
+
+/// TERM 可留空（ADR-073）：空 / 纯空白保存为默认值，不产生字段错误、
+/// 不切页；自定义值原样保留。
+#[gpui::test]
+fn blank_term_saves_as_default_without_errors(cx: &mut gpui::TestAppContext) {
+  let font = zhimaterm_ui::font::terminal_font("monospace");
+  let form = cx.new(|cx| ConnectForm::new(font, cx));
+  form.update(cx, |form, cx| {
+    form.host.update(cx, |input, cx| input.set_text("a.example.com", cx));
+    form.user.update(cx, |input, cx| input.set_text("root", cx));
+    form.term.update(cx, |input, cx| input.clear(cx));
+
+    let entry = form.saved_entry(cx).expect("空 TERM 可保存");
+    assert_eq!(entry.behavior.term, None, "默认 TERM 不显式落盘");
+    assert_eq!(form.saved_behavior(cx).to_ssh().term, zhimaterm_session::DEFAULT_TERM);
+    assert_eq!(form.tab(), ConnectTab::Target, "保存成功不切页");
+    assert!(!form.tab_has_error(ConnectTab::Advanced, cx), "空 TERM 不是错误");
+    assert_eq!(form.term.read(cx).error(), None);
+
+    form.term.update(cx, |input, cx| input.set_text("   ", cx));
+    assert_eq!(form.saved_behavior(cx).to_ssh().term, zhimaterm_session::DEFAULT_TERM);
+
+    form.term.update(cx, |input, cx| input.set_text("screen-256color", cx));
+    assert_eq!(
+      form
+        .saved_entry(cx)
+        .expect("自定义 TERM 可保存")
+        .behavior
+        .term
+        .as_deref(),
+      Some("screen-256color")
+    );
+  });
+}
+
+/// 备注 trim 后为空即 None（ADR-073）；有内容时原样保存。
+#[gpui::test]
+fn note_text_is_trimmed_and_empty_means_none(cx: &mut gpui::TestAppContext) {
+  let font = zhimaterm_ui::font::terminal_font("monospace");
+  let form = cx.new(|cx| ConnectForm::new(font, cx));
+  form.update(cx, |form, cx| {
+    form.note.update(cx, |input, cx| input.set_text("  生产  ", cx));
+    assert_eq!(form.note_text(cx).as_deref(), Some("生产"));
+    form.note.update(cx, |input, cx| input.set_text("   ", cx));
+    assert_eq!(form.note_text(cx), None);
   });
 }

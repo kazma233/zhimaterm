@@ -36,7 +36,7 @@
 - [ADR-010：SSH 认证信息叠加与 agent 参与](decisions/010-auth-credentials-stack.md)：素材集合与尝试顺序、旧配置迁移、agent 非阻塞重试的硬约束。
 - [ADR-011：SSH 端口转发（本地与远程）](decisions/011-port-forwarding.md)：规则语义、pump 桥接模型与状态上报。
 - [ADR-012：agent 转发的 FFI 桥接边界](decisions/012-agent-forwarding-ffi.md)：libssh2 回调与最小 FFI、请求时机、Windows 现状。
-- [ADR-013：keepalive 心跳与断线自动重连](decisions/013-keepalive-and-reconnect.md)：判活标准、退避参数与资格条件；重连计划（ReconnectPlanner）单点。
+- [ADR-013：keepalive 心跳与断线自动重连](decisions/013-keepalive-and-reconnect.md)：判活标准、退避参数与资格条件；重连计划（ReconnectPlanner）单点。2026-12-11 修订：心跳 / 重连上限 / 整次连接预算改为连接级配置（ADR-073）。
 - [ADR-014：终端分屏](decisions/014-split-panes.md)：标签内的二分嵌套、新格会话类型、比例与键位（布局持久化见 ADR-037）。
 - [ADR-015：终端内搜索](decisions/015-terminal-search.md)：worker 侧搜索、单行匹配边界、搜索条与高亮。
 - [ADR-016：本地格不设底栏](decisions/016-local-pane-without-status-bar.md)：启动与故障信息进网格中央；默认 Shell 格的探针底栏见 ADR-028。
@@ -71,7 +71,7 @@
 - [ADR-045：全局记录门面（recorder）](decisions/045-global-recorder-facade.md)：（已废止，见 ADR-066）输出日志与操作记录的统一埋点入口，注册表按格注册/注销，句柄不再层层穿透。
 - [ADR-046：会话在尺寸就绪后才开工](decisions/046-startup-size-gate.md)：worker 等 UI 首个 Resize（250ms 兜底）再开 PTY、建模型、灌回滚；恢复内容不被首次 resize 吸回视口。
 - [ADR-047：侧栏会话行手动重命名](decisions/047-sidebar-session-rename.md)：名字挂标签不挂格、右键菜单入口与 Esc 捕获、通用 Dialog prompt 首个消费方、随工作区落盘。
-- [ADR-048：连接弹窗列表优先、编辑与连接分离、连接名称](decisions/048-connect-modal-list-first-and-names.md)：行主体点击叠开编辑模态（行上只剩「连接」显式按钮）、删除在编辑模态内容末尾「危险操作」区（危险确认）、主按钮不再随改动跳文案、仅密码条目叠密码框、校验错误随编辑即时消长（单字段贴输入框、组合结论与钥匙串失败进底栏）、连接名随条目落盘并成为标签初始名。
+- [ADR-048：连接弹窗列表优先、编辑与连接分离、连接名称](decisions/048-connect-modal-list-first-and-names.md)：行主体点击叠开编辑模态（行上只剩「连接」显式按钮）、仅密码条目叠密码框、校验错误随编辑即时消长（单字段贴输入框、组合结论与钥匙串失败进底栏）、连接名随条目落盘并成为标签初始名。2026-12-11 第二批修订：编辑模态改五个顶部 tab（见 ADR-073）、删除移入标题行「⋯」菜单、移除「保存并连接」。
 - [ADR-049：回滚恢复的尺寸信任与不变式守护](decisions/049-scrollback-restore-size-gate.md)：修订 ADR-046 的恢复口径，超时兜底尺寸此后只用于首次 PTY 建立、不再用于回滚重建，恢复格按落盘尺寸回放。
 - [ADR-050：终端核心后端抽象与 termwiz 后端](decisions/050-terminal-backend-abstraction.md)：语义收共享层（快照/选区/搜索/转录只有一份）、字节→网格收后端（TerminalCore trait）；设置项选新会话后端、重连沿用原格；契约 + resize 差分测试保证换后端行为一致，已知有意分歧入表。
 - [ADR-051：ghostty 后端——libghostty-vt 作为第三个终端核心](decisions/051-ghostty-vt-backend.md)：仓内薄绑定 ffi/ghostty-vt-sys（Zig 编译、绑定预生成提交）、批量视口物化 + grid_ref 慢路径、回看偏移映射进视口、同步输出定格、颜色查询应答转共享层；始终编译、macOS 先行验证。
@@ -96,6 +96,7 @@
 - [ADR-070：PowerShell 工作目录同步（OSC 7）](decisions/070-powershell-cwd-integration.md)：可选会话级 prompt 包装上报 cwd，不修改 `$PROFILE`；OSC 7 仅在本地会话且设置开启时接收，收到后以它代替 PEB 采样。
 - [ADR-071：设置模态的分类导航与左右分栏](decisions/071-settings-section-navigation.md)：左栏五类（字体 / 终端 / 新会话 / 会话记录 / Agent hooks）、右栏只画当前分类；单表单单「应用」（有改动才高亮，应用后不关模态）；切分类收下拉、焦点环只含本页、各页滚动位置独立；左栏按标签页语义持焦、↑/↓ 换分类；校验失败切到出错页；「恢复本页默认」在页尾、只重置当前分类；Agent hooks 页按状态先行（彩色状态标签、按状态出现的动作、未检测到提示）；修订 ADR-043 §3。2026-12-06 修订：静态说明收进标签/标题后的说明按钮，悬停展示；左栏导航持焦不画焦点边框。
 - [ADR-072：界面语义基座与设计规范](decisions/072-ui-semantics-and-design-system.md)：`clickable` 成为键盘语义基座（焦点环、Enter/Space、鼠标不抢焦点）、SVG 图标替代文字字形/emoji、`LINK_CURSOR` 只给外部链接、macOS 完整应用菜单、间距/圆角/动效尺度、`bg_pressed` 与 `SharedString` 标题；设置页复选框/下拉/后端单选进入 Tab 环并按焦点分派 Enter，SFTP 列表虚拟化且下载/重命名有 D/R 键盘入口；调试构建提供组件 gallery；Agent hooks 行内动作也可键盘到达。
+- [ADR-073：SSH 连接编辑模态分页与每条连接的行为设置](decisions/073-ssh-connection-behavior-settings.md)：编辑模态改为「目标 / 认证 / 跳板 / 转发 / 高级」五个顶部 tab，一页一类、各页独立滚动、校验失败只打 tab 红点不切页；删除收进标题行「⋯」菜单；删除「保存并连接」，跳板密码改会话内询问、私钥口令列为 agent 限制；新增每条连接的保活 / 重连 / 整次连接超时 / TERM / 压缩与备注，默认 30s / 5 次 / 45s、旧档兼容、只影响下次连接。2026-12-11 修订 ADR-013/020/048；2026-12-12 修订：自动打开 SFTP 开关退役，SFTP 段按聚焦终端复用。
 
 ## 背景与调研（`context/`）
 

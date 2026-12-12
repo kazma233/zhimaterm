@@ -158,6 +158,7 @@ mod tests {
       forwards: Vec::new(),
       jump: None,
       credential_id: None,
+      behavior: Default::default(),
     }))
   }
 

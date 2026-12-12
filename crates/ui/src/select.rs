@@ -17,7 +17,7 @@ use gpui::{
 
 use crate::scrollbar::Scrollbar;
 use crate::theme::UiTokens;
-use crate::{CONTROL_HEIGHT, focus_ring, icon, popover_shadow, radius, ui_rems};
+use crate::{CONTROL_HEIGHT, focus_ring, icon, popover_shadow, radius, space, text, ui_rems};
 
 /// 选择框 bounds 槽位：渲染帧写入，展开的浮层按它定位。
 type BoundsSlot = Rc<Cell<Bounds<Pixels>>>;
@@ -84,11 +84,11 @@ fn select_row_with(
     .flex()
     .items_center()
     .h(ui_rems(CONTROL_HEIGHT))
-    .gap_x(px(6.))
+    .gap_x(ui_rems(space::SM))
     // 内边距与输入框同基（ui_rems，随界面字号缩放）：两者是同排等高契约，
     // 留白比例也要一致
-    .px(ui_rems(6.))
-    .py(ui_rems(3.))
+    .px(ui_rems(space::SM))
+    .py(ui_rems(space::XXS))
     .rounded(px(radius::CONTROL_LG))
     .border_1()
     .border_color(gpui::rgb(tokens.border_control))
@@ -105,7 +105,7 @@ fn select_row_with(
       div()
         .flex_1()
         .min_w(px(0.))
-        .text_size(ui_rems(13.))
+        .text_size(ui_rems(text::BODY))
         .text_color(gpui::rgb(tokens.fg))
         .child(label.to_owned()),
     ))
@@ -441,10 +441,10 @@ fn option_row(
     .id(("select-option", index))
     .flex()
     .items_center()
-    .gap_x(px(6.))
-    .px(px(6.))
-    .py(px(4.))
-    .rounded(px(4.))
+    .gap_x(ui_rems(space::SM))
+    .px(ui_rems(space::SM))
+    .py(ui_rems(space::XS))
+    .rounded(px(radius::CONTROL))
     .bg(gpui::rgb(if selected { tokens.bg_accent } else { tokens.bg_row }))
     // 键盘高亮与鼠标 hover 同一档底色（bg_hover，列表悬停语义，侧栏/
     // theme_picker 同款）：行自带 bg_row 底，bg_row_hover 与它只差 0.005
@@ -459,8 +459,8 @@ fn option_row(
     .child(
       div()
         .flex_none()
-        .w(ui_rems(6.))
-        .h(ui_rems(6.))
+        .w(ui_rems(space::SM))
+        .h(ui_rems(space::SM))
         .rounded_full()
         .border_1()
         .border_color(gpui::rgb(if selected { tokens.accent } else { tokens.fg_faint }))
@@ -469,9 +469,11 @@ fn option_row(
     .child(
       // 不换行：行以完整单行宽度撑开浮层（浮层宽度是下限不是上限）
       style_text(
-        div()
-          .text_size(ui_rems(13.))
-          .text_color(gpui::rgb(if selected { tokens.fg } else { tokens.fg_secondary })),
+        div().text_size(ui_rems(text::BODY)).text_color(gpui::rgb(if selected {
+          tokens.fg
+        } else {
+          tokens.fg_secondary
+        })),
         name,
       )
       .whitespace_nowrap()

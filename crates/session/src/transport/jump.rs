@@ -19,10 +19,8 @@ use ssh2::{Channel, Session as SshSession};
 
 use super::ConnectAsks;
 use super::poll::{Events, PollFd, RawSock, as_raw_sock, poll_sockets, shutdown_socket};
-use super::ssh::{
-  KEEPALIVE_INTERVAL, KEEPALIVE_MAX_SILENCE, OPEN_BUDGET, authenticate, block_events, connect_tcp, is_eagain,
-  jump_target, retry, trust_host,
-};
+use super::ssh::{ConnectBudget, authenticate, block_events, connect_tcp, is_eagain, jump_target, retry, trust_host};
+use crate::SshBehavior;
 use crate::SshJump;
 use zhimaterm_base::wake::{WakeupHandle, WakeupRead, wakeup_pair};
 
@@ -63,32 +61,39 @@ pub(super) fn open_tunnel(
   target_host: &str,
   target_port: u16,
   asks: &mut dyn ConnectAsks,
+  budget: &mut ConnectBudget,
+  behavior: &SshBehavior,
 ) -> Result<(TcpStream, JumpGuard)> {
   // 跳板的信任与认证复用既有路径：合成一个仅供握手用的目标描述
-  let jump_target = jump_target(jump);
-  let tcp = connect_tcp(&jump.host, jump.port)?;
+  let jump_target = jump_target(jump, behavior);
+  let tcp = connect_tcp(&jump.host, jump.port, budget.deadline())?;
   tcp.set_nonblocking(true).context("设置跳板 SSH socket 为非阻塞失败")?;
   let socket = as_raw_sock(&tcp);
 
   let mut session = SshSession::new().context("创建跳板 SSH 会话失败")?;
   session.set_tcp_stream(tcp);
   session.set_blocking(false);
+  session.set_compress(behavior.compression);
 
-  let deadline = Instant::now() + OPEN_BUDGET;
-  retry(&mut session, socket, deadline, "跳板 SSH 握手", |session| {
+  retry(&mut session, socket, budget.deadline(), "跳板 SSH 握手", |session| {
     session.handshake()
   })?;
-  trust_host(&session, &jump_target, &mut |request| asks.trust(request))?;
+  budget.pause();
+  let trust = trust_host(&session, &jump_target, &mut |request| asks.trust(request));
+  budget.resume();
+  trust?;
 
-  let deadline = Instant::now() + OPEN_BUDGET;
-  authenticate(&mut session, socket, deadline, &jump_target, asks).context("跳板机认证失败")?;
+  authenticate(&mut session, socket, budget, &jump_target, asks).context("跳板机认证失败")?;
 
-  let deadline = Instant::now() + OPEN_BUDGET;
   // 通道在主线程打开：失败能带上下文上报（如跳板拒绝转发），而不是
   // 桥线程里静默 return、目标会话只看到一句「连接断开」
-  let channel = retry(&mut session, socket, deadline, "跳板通道打开", |session| {
-    session.channel_direct_tcpip(target_host, target_port, None)
-  })
+  let channel = retry(
+    &mut session,
+    socket,
+    budget.deadline(),
+    "跳板通道打开",
+    |session| session.channel_direct_tcpip(target_host, target_port, None),
+  )
   .with_context(|| format!("跳板机拒绝转发到 {target_host}:{target_port}"))?;
 
   // 预连接对：发起方是目标的"socket"，接受方归桥接线程。
@@ -98,6 +103,7 @@ pub(super) fn open_tunnel(
     TcpStream::connect_timeout(&listener.local_addr()?, LOOPBACK_CONNECT_TIMEOUT).context("跳板桥的本地连接失败")?;
 
   let (wakeup, wakeup_read) = wakeup_pair().context("创建跳板桥唤醒管道失败")?;
+  let keepalive = behavior.keepalive;
   let bridge = thread::Builder::new()
     .name("zhimaterm-jump-bridge".into())
     .spawn(move || {
@@ -106,7 +112,7 @@ pub(super) fn open_tunnel(
         return;
       };
       let _ = peer.set_nonblocking(true);
-      bridge_loop(session, socket, peer, channel, wakeup_read);
+      bridge_loop(session, socket, peer, channel, wakeup_read, keepalive);
     })
     .expect("创建跳板桥线程失败");
 
@@ -128,13 +134,19 @@ fn bridge_loop(
   peer: TcpStream,
   mut channel: Channel,
   mut wakeup_read: WakeupRead,
+  keepalive: Option<Duration>,
 ) {
   let peer_sock = as_raw_sock(&peer);
   let mut peer = peer;
 
-  session.set_keepalive(true, KEEPALIVE_INTERVAL.as_secs() as u32);
+  // keepalive 关时不发心跳、不按静默判死（ADR-073）：桥接线程只等
+  // socket / 本地流 / 唤醒读端。
+  let silence = keepalive.map(|interval| interval * 3);
+  if let Some(interval) = keepalive {
+    session.set_keepalive(true, interval.as_secs() as u32);
+  }
   let mut last_inbound = Instant::now();
-  let mut next_keepalive = Instant::now() + KEEPALIVE_INTERVAL;
+  let mut next_keepalive = keepalive.map(|interval| Instant::now() + interval);
   // 目标会话先收尾后不再读本地流，只把跳板侧在路上的回包搬完
   let mut local_eof = false;
   // 待写缓冲：通道→本地 与 本地→通道 各一份（None = 无积压）
@@ -220,19 +232,23 @@ fn bridge_loop(
       }
     }
 
-    // 4) keepalive（ADR-013）：到点发一拍；连续 3 个间隔无入向数据判死。
-    //    EAGAIN（socket 暂时写不动）顺延 1 秒重试，不判死。
-    if Instant::now() >= next_keepalive {
-      if last_inbound.elapsed() >= KEEPALIVE_MAX_SILENCE {
+    // 4) keepalive（ADR-013/073）：到点发一拍；连续 3 个间隔无入向数据判死。
+    //    EAGAIN（socket 暂时写不动）顺延 1 秒重试，不判死。关闭时不发心跳。
+    if let Some(next) = next_keepalive
+      && Instant::now() >= next
+    {
+      if silence.is_some_and(|silence| last_inbound.elapsed() >= silence) {
         let _ = session.disconnect(None, "跳板连接无响应", None);
         shutdown_socket(socket);
         let _ = peer.shutdown(Shutdown::Both);
         return;
       }
       match session.keepalive_send() {
-        Ok(_) => next_keepalive = Instant::now() + KEEPALIVE_INTERVAL,
+        Ok(_) => {
+          next_keepalive = keepalive.map(|interval| Instant::now() + interval);
+        }
         Err(error) if is_eagain(&error) => {
-          next_keepalive = Instant::now() + Duration::from_secs(1);
+          next_keepalive = Some(Instant::now() + Duration::from_secs(1));
         }
         Err(_) => {
           let _ = peer.shutdown(Shutdown::Both);
@@ -243,10 +259,8 @@ fn bridge_loop(
 
     // 5) 等待：跳板 socket（回包与心跳响应；有积压时加写方向）、本地流
     //    （目标会话的出向；本地已 EOF 就不再等它）、唤醒读端。上限收窄
-    //    到下次心跳，判死不被无限等待卡住。
-    let timeout = next_keepalive
-      .checked_duration_since(Instant::now())
-      .unwrap_or(Duration::from_millis(50));
+    //    到下次心跳；心跳关闭时交给 poll 的无限等待（唤醒读端在集合里）。
+    let timeout = next_keepalive.and_then(|next| next.checked_duration_since(Instant::now()));
     let mut events = Events::READ;
     if pending_out.is_some() || pending_in.is_some() {
       events |= block_events(&session);
@@ -256,7 +270,7 @@ fn bridge_loop(
       fds.push(PollFd::new(peer_sock, Events::READ));
     }
     fds.push(PollFd::new(wakeup_read.raw_sock(), Events::READ));
-    if poll_sockets(&mut fds, Some(timeout)).is_err() {
+    if poll_sockets(&mut fds, timeout).is_err() {
       return;
     }
   }

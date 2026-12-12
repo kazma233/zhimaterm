@@ -67,3 +67,19 @@
   三边界、到点精度与倒计时折算）。
 - `TerminalView` 删除 `ever_connected`/`reconnect_attempts`/`reconnect_plan`
   字段与三个策略常量；终态事件的排计划调用改为消费 `ScheduleOutcome`。
+
+## 修订（2026-12-11）：keepalive、重连上限与整次连接预算改为连接级配置
+
+- **keepalive**：间隔从常量改为 `SshTarget.behavior.keepalive`（`Option<Duration>`，
+  `None` = 关）。开时仍按「3 个间隔无入向数据判死」；关时 pump 不发心跳、
+  不再按 keepalive 判死，等待预算回到「只等 socket 或唤醒」。跳板桥沿用
+  目标连接的同一份值。
+- **重连上限**：`ReconnectPlanner::MAX_ATTEMPTS` 改为构造参数
+  `max_attempts`；`0` 直接不排自动重连（手动 `R` 不受影响）。倒计时展示
+  用同一份值。
+- **整次连接预算**：`OPEN_BUDGET` 从「每步各 45 秒」改为连接级
+  `connect_timeout` 的单一截止时间，覆盖 TCP、握手、认证、开通道、PTY 与
+  shell；跳板与目标共用。等待主机密钥确认、密码 / 跳板密码输入的时长
+  从预算中扣除（暂停 / 恢复），用户思考时间不计时。监控通道仍有自己的
+  5 秒独立预算，不占连接预算。
+- 默认值不变：30 秒心跳、5 次重连、45 秒连接预算。旧档缺字段按默认值读。

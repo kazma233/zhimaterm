@@ -658,6 +658,8 @@ impl ZhimaTermApp {
       .editing_id()
       .and_then(|id| self.saved.read(cx).items().iter().find(|item| item.id == id).cloned());
     let Some(plan) = form.update(cx, |form, cx| form.save(cx, previous.as_ref())) else {
+      // 校验失败不切页（ADR-073）：错误落在字段/底栏，tab 红点提示；
+      // 焦点仍在用户当前页，Enter/Esc 照常到达应用根。
       return false;
     };
     let outcome = self.saved.update(cx, |sources, _| {
@@ -688,13 +690,6 @@ impl ZhimaTermApp {
     }
   }
 
-  /// 编辑视图「保存并连接」：落盘成功再连，连上关弹窗。
-  fn save_and_connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-    if self.persist_form(cx) {
-      self.connect_from_form(window, cx);
-    }
-  }
-
   /// 列表里第 index 条已保存的连接（读不出列表或越界为 None）。
   fn saved_at(&self, index: usize, cx: &App) -> Option<connections::SavedConnection> {
     self.saved.read(cx).items().get(index).cloned()
@@ -718,8 +713,9 @@ impl ZhimaTermApp {
     self.connect_to_saved(index, saved, password, window, cx);
   }
 
-  /// 已保存的条目 → 会话，关弹窗。素材不够（跳板只有密码、密码框确认时留空）
-  /// 时退到编辑视图并在表单底部说明：那里才有口令的输入口。
+  /// 已保存的条目 → 会话，关弹窗。目标素材不够（如无认证信息且未输入密码）
+  /// 时退到编辑视图并在表单底部说明：那里才有认证字段；跳板密码现在由会话内
+  /// 询问，不再退编辑（ADR-073）。
   fn connect_to_saved(
     &mut self,
     index: usize,
@@ -855,38 +851,13 @@ impl ZhimaTermApp {
     cx.notify();
   }
 
-  /// 表单错误交给表单显示（字段级贴标签旁、全局落底栏），不弹窗。
+  /// 表单错误交给表单显示（字段级贴标签旁、全局落底栏），不弹窗，也不切页
+  /// （ADR-073：留在用户当前页，出错页由 tab 红点提示）。
   fn fail_form(&mut self, error: connect::FormError, cx: &mut Context<Self>) {
     if let Some(form) = self.connect_form(cx) {
       form.update(cx, |form, cx| form.fail(error, cx));
     }
     cx.notify();
-  }
-
-  /// 校验表单并建立 SSH 会话，关弹窗。凭据只随会话配置交出去一次，应用不再
-  /// 留副本；表单里起的名字成为标签初始名。
-  fn connect_from_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-    // 粘贴完直接回车也不会漏掉展开
-    if let Err(message) = self.expand_host_form(cx) {
-      return self.fail_form(message, cx);
-    }
-    let Some(form) = self.connect_form(cx) else {
-      return;
-    };
-    // 连接确需密码（密码是唯一认证信息、框里空、这条记住了密码）才读钥匙串
-    // （ADR-018 修订）；读不到就让目标装配按「没有认证信息」报错
-    form.update(cx, |form, cx| form.fill_stored_password_if_needed(cx));
-    let name = form.read(cx).connection_name(cx);
-    match form.read(cx).connect_target(cx) {
-      Ok(target) => {
-        self.open_session_with(SessionTarget::Ssh(target), name, window, cx);
-        // 编辑模态与列表模态一起收：连上即收掉整个连接 UI（与 WSL 开会话
-        // 收掉管理模态同一口径）
-        self.overlay_close_top(window, cx);
-        self.overlay_close_top(window, cx);
-      }
-      Err(message) => self.fail_form(message, cx),
-    }
   }
 
   // 重命名会话的输入对话框（ADR-047，通用 Dialog 的 prompt 形态）：预填当前
@@ -1056,7 +1027,6 @@ fn connect_modal_actions(cx: &Context<ZhimaTermApp>) -> connect::ModalActions {
 fn connect_edit_actions(cx: &Context<ZhimaTermApp>) -> connect::EditActions {
   connect::EditActions {
     save: modal_action(cx, |this, window, cx| this.save_connection(window, cx)),
-    save_and_connect: modal_action(cx, |this, window, cx| this.save_and_connect(window, cx)),
     back: modal_action(cx, |this, window, cx| this.overlay_close_top(window, cx)),
     pick_key_file: modal_action(cx, |this, window, cx| this.pick_key_file(window, cx)),
     forget: modal_action(cx, |this, window, cx| this.forget_editing(window, cx)),

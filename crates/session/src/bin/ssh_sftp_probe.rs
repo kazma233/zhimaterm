@@ -74,7 +74,7 @@ fn main() -> Result<()> {
     session.channel_session()
   })?;
   retry_ssh(&wait_session, socket, "request remote PTY", || {
-    channel.request_pty("xterm-256color", None, Some((80, 24, 0, 0)))
+    channel.request_pty(zhimaterm_session::DEFAULT_TERM, None, Some((80, 24, 0, 0)))
   })?;
   retry_ssh(&wait_session, socket, "start remote shell", || channel.shell())?;
 

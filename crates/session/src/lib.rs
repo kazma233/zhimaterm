@@ -125,6 +125,40 @@ impl LocalShell {
   }
 }
 
+/// 默认远端 TERM：保存侧留空与旧存档都折算到这一份，避免多处字面量漂移。
+pub const DEFAULT_TERM: &str = "xterm-256color";
+
+/// SSH 连接的行为设置（ADR-073）：连接期读取，运行中的会话不热更。
+///
+/// 与 `SavedBehavior`（`zhimaterm-connections`）一一对应；折算在 connections 域
+/// 完成，会话层只消费。默认值与旧存档一致：30s 心跳、5 次重连、45s 预算、
+/// `xterm-256color`、不压缩。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SshBehavior {
+  /// keepalive 间隔；None = 关（不发心跳、不按 keepalive 判死）
+  pub keepalive: Option<Duration>,
+  /// 断线自动重连次数；0 = 关
+  pub reconnect_attempts: u32,
+  /// 整次连接预算；等待用户确认/输入密码的时间不计
+  pub connect_timeout: Duration,
+  /// 远端 PTY 的 TERM
+  pub term: String,
+  /// SSH 压缩
+  pub compression: bool,
+}
+
+impl Default for SshBehavior {
+  fn default() -> Self {
+    Self {
+      keepalive: Some(Duration::from_secs(30)),
+      reconnect_attempts: 5,
+      connect_timeout: Duration::from_secs(45),
+      term: DEFAULT_TERM.to_owned(),
+      compression: false,
+    }
+  }
+}
+
 /// SSH 目标：连接四要素、认证信息与转发配置。凭据只在内存里活到会话结束。
 #[derive(Clone, Debug)]
 pub struct SshTarget {
@@ -138,6 +172,8 @@ pub struct SshTarget {
   pub forwards: Vec<ForwardRule>,
   /// 跳板机（ADR-020）：目标的 SSH 字节流经它转发；单级，默认不走跳板
   pub jump: Option<Box<SshJump>>,
+  /// 每条连接的行为设置（ADR-073）；跳板沿用同一份
+  pub behavior: SshBehavior,
   /// 这条连接的钥匙串凭据键（ADR-018 修订）：保存条目的随机 id。
   /// 认证走到密码路且手头没素材时，UI 按它取已存凭据自动应答；None =
   /// 没有可取的凭据（未保存的新目标、跳板）。只承载键，明文不进会话域。
@@ -863,7 +899,21 @@ mod session_tests {
 
   use smol::channel::bounded;
 
-  use super::{ControlEvent, ExitReason, LocalShell, SessionEvent, SessionEvents, SessionTarget};
+  use super::{
+    ControlEvent, DEFAULT_TERM, ExitReason, LocalShell, SessionEvent, SessionEvents, SessionTarget, SshBehavior,
+  };
+
+  /// 行为设置默认值（ADR-073）：30s 心跳、5 次重连、45s 整次预算、
+  /// 默认 TERM、不压缩；保存侧缺字段折算到同一份。
+  #[test]
+  fn ssh_behavior_defaults_match_the_accepted_values() {
+    let behavior = SshBehavior::default();
+    assert_eq!(behavior.keepalive, Some(Duration::from_secs(30)));
+    assert_eq!(behavior.reconnect_attempts, 5);
+    assert_eq!(behavior.connect_timeout, Duration::from_secs(45));
+    assert_eq!(behavior.term, DEFAULT_TERM);
+    assert!(!behavior.compression);
+  }
 
   /// 来源标签（ADR-021）：默认本地 shell 是 本地Shell——与远端输出不可信要区分的
   /// 既有原则同源，一眼看出每格连的是哪。

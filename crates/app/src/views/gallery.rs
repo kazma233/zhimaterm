@@ -105,6 +105,82 @@ impl ModalView for GalleryModal {
         1,
         |_, _, _| {},
       ))
+      .child(section("标签页"))
+      .child(
+        div()
+          .flex()
+          .items_center()
+          .gap(px(4.))
+          .child(panel::tab(
+            &tokens,
+            "gallery-tab-selected",
+            "目标",
+            true,
+            false,
+            |_, _, _| {},
+          ))
+          .child(panel::tab(
+            &tokens,
+            "gallery-tab-idle",
+            "认证",
+            false,
+            false,
+            |_, _, _| {},
+          ))
+          .child(panel::tab(
+            &tokens,
+            "gallery-tab-error",
+            "高级",
+            false,
+            true,
+            |_, _, _| {},
+          )),
+      )
+      .child(section("菜单项"))
+      .child({
+        let noop: panel::RowAction = std::rc::Rc::new(|_, _| {});
+        div()
+          .w(px(260.))
+          .flex()
+          .flex_col()
+          .gap(px(2.))
+          .child(panel::menu_item(
+            &tokens,
+            "gallery-menu-normal",
+            "普通菜单项",
+            false,
+            true,
+            false,
+            noop.clone(),
+          ))
+          .child(panel::menu_item(
+            &tokens,
+            "gallery-menu-danger",
+            "删除连接",
+            true,
+            true,
+            false,
+            noop.clone(),
+          ))
+          .child(panel::menu_item(
+            &tokens,
+            "gallery-menu-highlighted",
+            "键盘高亮",
+            false,
+            true,
+            true,
+            noop.clone(),
+          ))
+          .child(panel::menu_item(
+            &tokens,
+            "gallery-menu-disabled",
+            "禁用菜单项",
+            false,
+            false,
+            false,
+            noop,
+          ))
+      })
       .child(section("行卡片按钮"))
       .child({
         let noop: panel::RowAction = std::rc::Rc::new(|_, _| {});
@@ -175,19 +251,7 @@ impl ModalView for GalleryModal {
             None,
             false,
             |_, _, _| {},
-          ))
-          .child({
-            let noop: panel::RowAction = std::rc::Rc::new(|_, _| {});
-            panel::menu_item(
-              &tokens,
-              "gallery-menu-item",
-              "菜单项（禁用）",
-              false,
-              false,
-              false,
-              noop,
-            )
-          }),
+          )),
       )
       .into_any_element()
   }

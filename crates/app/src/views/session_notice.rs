@@ -226,6 +226,7 @@ pub fn write_error(tokens: &UiTokens, status: &str, close: WindowAction) -> gpui
 pub fn password(
   tokens: &UiTokens,
   input: &Entity<TextInput>,
+  account: Option<&zhimaterm_session::PasswordAccount>,
   on_answer: impl Fn(Option<String>, &mut App) + Clone + 'static,
 ) -> gpui::Div {
   let confirm = on_answer.clone();
@@ -234,11 +235,16 @@ pub fn password(
   let confirm = move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
     confirm(Some(input_for_confirm.read(cx).text().to_owned()), cx);
   };
+  let who = account
+    .map(|account| format!("{}@{}:{} ", account.user, account.host, account.port))
+    .unwrap_or_default();
   block(tokens, Tone::Warn)
     .child(title(tokens, "连接需要密码"))
     .child(body(
       tokens,
-      "前面的认证方式没有成功。这里输入的密码只用于本次连接、不会保存；想下次免输，到连接表单里输入一次。",
+      &format!(
+        "{who}前面的认证方式没有成功。这里输入的密码只用于本次连接、不会保存；目标密码想下次免输，到连接表单里输入一次；跳板密码每次连接都要重新输入。"
+      ),
     ))
     .child(input.clone())
     .child(

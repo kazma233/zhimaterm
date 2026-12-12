@@ -152,7 +152,7 @@ impl Transport {
 /// UI 按它取这个身份名下的已存凭据自动应答；跳板认证走到密码路时带的
 /// 是跳板身份——跳板口令不落钥匙串，取不到凭据就直接询问，不会把目标
 /// 的密码发给跳板机。
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PasswordAccount {
   pub host: String,
   pub port: u16,

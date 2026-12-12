@@ -564,6 +564,7 @@ mod tests {
       forwards: Vec::new(),
       jump: None,
       credential_id: None,
+      behavior: Default::default(),
     });
     assert!(
       super::super::sessions::agent_record_file_for(&ssh, 7).is_none(),

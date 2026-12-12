@@ -222,7 +222,8 @@ pub struct TerminalView {
   connecting_started: Instant,
   /// 当前会话的代数：重连会换代，旧会话迟到的终态事件不得污染新会话状态
   generation: u64,
-  /// SSH 会话的 SFTP 面板：收到 SftpReady 时创建，句柄与任务事件流都在面板实体里
+  /// SSH 会话的 SFTP 面板：收到 SftpReady 时创建，句柄与任务事件流都在面板实体里；
+  /// 切走再切回 SFTP 段复用同一实例，不重建、不重连连路（ADR-073 修订）。
   sftp_panel: Option<gpui::Entity<crate::views::sftp_panel::SftpPanelView>>,
   /// 本地进程探针面板（ADR-028）：收到 ProbeReady 时创建；探针句柄在面板实体里
   probe_panel: Option<gpui::Entity<crate::views::probe_panel::ProbePanelView>>,
@@ -2355,7 +2356,7 @@ impl TerminalView {
         }
       });
       return Some(
-        crate::views::session_notice::password(tokens, &input, move |password, cx| {
+        crate::views::session_notice::password(tokens, &input, data.password_account.as_ref(), move |password, cx| {
           view.update(cx, |view, cx| view.answer_password(password, cx));
         })
         .on_key_down(enter)

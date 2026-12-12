@@ -94,9 +94,10 @@ pub fn row_button(
       on_click(window, cx)
     }
   })
-  .px(px(7.))
-  .py(px(2.))
-  .rounded(px(4.))
+  .when(!enabled, |button| button.aria_description("当前不可用"))
+  .px(ui_rems(space::SM))
+  .py(ui_rems(space::XXS))
+  .rounded(px(radius::CONTROL))
   .text_size(ui_rems(text::CAPTION))
   .border_1()
   .border_color(gpui::rgb(if enabled {
@@ -355,9 +356,9 @@ pub fn danger_button_enabled(
 ///（与鼠标悬停同底色，右键菜单同款）。与 [`row_button`] 同一口径：禁用是
 /// 控件自身的状态，调用方不必在回调里守卫。
 ///
-/// 尺寸对齐 `select::option_row`（同为挂在收起式触发器下的浮层条目）：
-/// 字号与触发器一致（13），内边距 6/4——条目与触发器同排时不出现「字变小」
-/// 的落差。角色标为菜单项，读屏按菜单语义播报。
+/// 尺寸与 `ui::menu::context_menu` 的条目同口径（字号、内边距、圆角都走
+/// 同一组语义档位），浮层菜单不再出现两套行样式。禁用态同时降透明度并用
+/// 无障碍描述说明，读屏不只拿到一个没有状态的按钮。
 pub fn menu_item(
   tokens: &UiTokens,
   id: impl Into<ElementId>,
@@ -374,12 +375,13 @@ pub fn menu_item(
   })
   .w_full()
   .flex_none()
-  .px(px(6.))
-  .py(px(4.))
-  .rounded(px(4.))
+  .px(px(space::MD))
+  .py(px(space::XS))
+  .rounded(px(radius::CONTROL))
   .role(Role::MenuItem)
   .aria_label(label.to_owned())
-  .text_size(ui_rems(13.))
+  .when(!enabled, |item| item.aria_description("当前不可用"))
+  .text_size(ui_rems(text::META))
   .text_color(gpui::rgb(match (enabled, danger) {
     (false, _) => tokens.fg_muted,
     (true, true) => tokens.danger_text,
@@ -389,6 +391,8 @@ pub fn menu_item(
   .child(label.to_owned());
   if enabled {
     item = item.hover(|style| style.bg(gpui::rgb(tokens.bg_row_hover)));
+  } else {
+    item = item.opacity(0.55);
   }
   item
 }
@@ -449,6 +453,46 @@ pub fn segmented(
           .hover(|style| style.bg(gpui::rgb(tokens.bg_hover)))
       })
       .child((*label).to_owned())
+    }))
+}
+
+/// 顶部标签页的一枚（ADR-073）：文字 + 选中底部指示条 + 可选错误点。
+/// 容器（TabList、焦点与 ←/→）由调用方装配；本函数只管单枚的语义与外观。
+pub fn tab(
+  tokens: &UiTokens,
+  id: impl Into<ElementId>,
+  label: &str,
+  selected: bool,
+  has_error: bool,
+  on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
+) -> gpui::Stateful<gpui::Div> {
+  clickable(tokens, id, on_click)
+    .role(Role::Tab)
+    .aria_label(label.to_owned())
+    .aria_selected(selected)
+    .when(has_error, |tab| tab.aria_description("此页有错误"))
+    .relative()
+    .flex_none()
+    .flex()
+    .items_center()
+    .gap(ui_rems(space::SM))
+    .px(ui_rems(space::MD))
+    .py(ui_rems(space::SM))
+    .rounded(px(radius::CONTROL))
+    .text_size(ui_rems(text::META))
+    .text_color(gpui::rgb(if selected { tokens.fg } else { tokens.fg_secondary }))
+    .when(!selected, |tab| tab.hover(|style| style.bg(gpui::rgb(tokens.bg_hover))))
+    .child(label.to_owned())
+    .children(has_error.then(|| crate::icon::dot(5., tokens.danger_text)))
+    .children(selected.then(|| {
+      div()
+        .absolute()
+        .left(ui_rems(space::XS))
+        .right(ui_rems(space::XS))
+        .bottom(px(0.))
+        .h(ui_rems(space::XXS))
+        .rounded_full()
+        .bg(gpui::rgb(tokens.accent))
     }))
 }
 
@@ -546,7 +590,7 @@ fn button(
   .items_center()
   .gap(px(space::XS))
   .text_size(ui_rems(text::BODY))
-  .when(!enabled, |button| button.opacity(0.55))
+  .when(!enabled, |button| button.opacity(0.55).aria_description("当前不可用"))
   .child(label.to_owned());
 
   if let Some(shortcut) = shortcut {
