@@ -726,7 +726,7 @@ impl ZhimaTermApp {
   ) {
     match connect::target_of_saved(&saved, password) {
       Ok(target) => {
-        self.open_session_with(SessionTarget::Ssh(target), saved.name, window, cx);
+        self.open_session_with(SessionTarget::Ssh(target), window, cx);
         self.overlay_close_top(window, cx);
       }
       Err(message) => {
@@ -750,7 +750,7 @@ impl ZhimaTermApp {
       "输入密码",
       format!(
         "{} 只有密码这一种认证方式；输入的密码只用于本次连接，不保存。",
-        saved.display_name()
+        saved.target_label()
       ),
       "密码",
       font::terminal_font(&self.font.family),
@@ -804,7 +804,7 @@ impl ZhimaTermApp {
       "忘掉 SSH 连接",
       format!(
         "忘掉 {} 将从列表移除这条连接；记住的密码也会从系统钥匙串删除。",
-        entry.display_name()
+        entry.target_label()
       ),
     )
     .danger(true)

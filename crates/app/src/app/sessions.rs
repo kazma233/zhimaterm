@@ -31,7 +31,6 @@ impl ZhimaTermApp {
       SessionTarget::Local {
         shell: self.default_local_shell(cwd),
       },
-      None,
       window,
       cx,
     );
@@ -96,22 +95,14 @@ impl ZhimaTermApp {
           distro: distro.to_owned(),
         },
       },
-      None,
       window,
       cx,
     );
   }
 
   /// 新开一个会话标签并切过去；本地与 SSH 只差目标。达到上限时不再创建。
-  /// `name` 是标签的初始名（ADR-047 的用户名字）：SSH 连接起过名字就带过来，
-  /// 侧栏一开就认得出是哪台机器；本地会话没有来源，传 None 走自动标题。
-  pub(super) fn open_session_with(
-    &mut self,
-    target: SessionTarget,
-    name: Option<String>,
-    window: &mut Window,
-    cx: &mut Context<Self>,
-  ) {
+  /// 标签初始名恒为自动标题（ADR-047 的用户名字只来自手动重命名）。
+  pub(super) fn open_session_with(&mut self, target: SessionTarget, window: &mut Window, cx: &mut Context<Self>) {
     if self.tabs.len() >= MAX_SESSIONS {
       return;
     }
@@ -126,7 +117,7 @@ impl ZhimaTermApp {
       id: Tab::next_id(),
       tree: PaneTree::new(pane),
       views,
-      name,
+      name: None,
     });
     self.activate(self.tabs.len() - 1, window, cx);
   }

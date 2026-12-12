@@ -265,27 +265,9 @@ impl ConnectEditModal {
       )
   }
 
-  /// 目标页：名称 / 主机 / 端口 / 用户 / 备注。
-  fn target_page(&self, tokens: &zhimaterm_ui::theme::UiTokens, cx: &App) -> gpui::Div {
-    let form = self.form.read(cx);
-    div()
-      .flex()
-      .flex_col()
-      .gap(px(8.))
-      .child(input::field(tokens, cx, "名称", &form.name))
-      .child(input::field(tokens, cx, "主机", &form.host))
-      .child(
-        div()
-          .flex()
-          .gap(px(8.))
-          .child(div().flex_1().child(input::field(tokens, cx, "端口", &form.port)))
-          .child(div().flex_1().child(input::field(tokens, cx, "用户", &form.user))),
-      )
-      .child(input::field(tokens, cx, "备注", &form.note))
-  }
-
-  /// 认证页（ADR-010/012）：agent 与 agent 转发两个开关相邻，加可选的私钥与
-  /// 密码；尝试顺序写在页首说明。
+  /// 认证页（ADR-073 2026-12-12 修订）：主机 / 端口 / 用户与认证信息同页，
+  /// 备注排在页尾；认证控件组内 agent 与 agent 转发两个开关相邻，加可选的
+  /// 私钥与密码，尝试顺序写在页首说明。
   fn auth_page(&self, tokens: &zhimaterm_ui::theme::UiTokens, cx: &App, toggle: &ToggleAction) -> gpui::Div {
     let form = self.form.read(cx);
     let actions = &self.actions;
@@ -298,7 +280,18 @@ impl ConnectEditModal {
       .flex()
       .flex_col()
       .gap(px(8.))
-      .child(Self::page_note(tokens, "都可选；按 agent → 私钥 → 密码 顺序尝试"))
+      .child(Self::page_note(
+        tokens,
+        "主机、端口、用户必填；认证信息都可选，按 agent → 私钥 → 密码 顺序尝试",
+      ))
+      .child(input::field(tokens, cx, "主机", &form.host))
+      .child(
+        div()
+          .flex()
+          .gap(px(8.))
+          .child(div().flex_1().child(input::field(tokens, cx, "端口", &form.port)))
+          .child(div().flex_1().child(input::field(tokens, cx, "用户", &form.user))),
+      )
       .child(
         div()
           .flex()
@@ -367,6 +360,7 @@ impl ConnectEditModal {
           .child(div().flex_1().child(input::field(tokens, cx, "密码", &form.password))),
       )
       .child(muted(tokens, "输入并保存即写入系统钥匙串；留空沿用已存的"))
+      .child(input::field(tokens, cx, "备注", &form.note))
   }
 
   /// 跳板页（ADR-020）：开关 + 独立目标与认证信息；跳板密码只在内存。
@@ -533,7 +527,6 @@ impl ConnectEditModal {
     };
     let tab = self.form.read(cx).tab();
     let page = match tab {
-      ConnectTab::Target => self.target_page(tokens, cx),
       ConnectTab::Auth => self.auth_page(tokens, cx, &toggle),
       ConnectTab::Jump => self.jump_page(tokens, cx, &toggle),
       ConnectTab::Forward => self.forward_page(tokens, cx, &edit_forwards),
@@ -834,8 +827,8 @@ fn muted(tokens: &zhimaterm_ui::theme::UiTokens, text: &str) -> gpui::Div {
 /// 「行本身不可点」防的是整行热区误触连出去，行主体改载编辑后热区不再指
 /// 连接，连接回到按钮上（ADR-048 修订）。
 ///
-/// 两行主体：上行是名称（没起名就是目标串），下行是目标串（起过名时）与素材摘要；
-/// 有备注（ADR-073）时再补第三行，没有备注不占行高。
+/// 主体：第一行是目标串与素材摘要，有备注（ADR-073）时下一行展示；
+/// 没有备注只占一行。
 fn saved_row(
   tokens: &zhimaterm_ui::theme::UiTokens,
   index: usize,
@@ -854,12 +847,7 @@ fn saved_row(
   if !entry.forwards.is_empty() {
     hint.push_str(&format!(" · {} 条转发", entry.forwards.len()));
   }
-  let secondary = if entry.name.is_some() {
-    format!("{} · {hint}", entry.target_label())
-  } else {
-    hint
-  };
-
+  let summary = format!("{} · {hint}", entry.target_label());
   // 行主体点击开编辑；「删除」在编辑模态动作区，列表行上不再有
   let (edit_saved, edit_index) = (actions.edit_saved.clone(), index);
   let line = div()
@@ -881,15 +869,7 @@ fn saved_row(
           .text_ellipsis()
           .text_size(ui_rems(text::BODY))
           .text_color(gpui::rgb(tokens.fg_value))
-          .child(entry.display_name()),
-      )
-      .child(
-        div()
-          .overflow_hidden()
-          .text_ellipsis()
-          .text_size(ui_rems(text::CAPTION))
-          .text_color(gpui::rgb(tokens.fg_muted))
-          .child(secondary),
+          .child(summary),
       )
       .children(
         entry

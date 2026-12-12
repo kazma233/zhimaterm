@@ -166,11 +166,7 @@ pub struct SavedConnection {
   /// 条目 id（ADR-018 修订）：随机生成、与身份无关。列表更新与钥匙串凭据
   /// 都按它定位——同身份条目允许并存，改主机/端口/用户不需要任何迁移。
   pub id: String,
-  /// 用户起的名字（ADR-048）：列表行与新建标签的标题；None 时显示
-  /// `用户@主机:端口`。不参与条目身份
-  #[serde(default)]
-  pub name: Option<String>,
-  /// 可选备注（ADR-073）：列表行第三行展示；trim 后为空即 None
+  /// 可选备注（ADR-073）：列表行素材摘要下一行展示；trim 后为空即 None
   #[serde(default)]
   pub note: Option<String>,
   pub host: String,
@@ -209,8 +205,6 @@ impl<'de> Deserialize<'de> for SavedConnection {
     #[derive(Deserialize)]
     struct Raw {
       id: Option<String>,
-      #[serde(default)]
-      name: Option<String>,
       #[serde(default)]
       note: Option<String>,
       host: String,
@@ -266,7 +260,6 @@ impl<'de> Deserialize<'de> for SavedConnection {
     let legacy = raw.id.is_none();
     Ok(Self {
       id: raw.id.unwrap_or_else(new_id),
-      name: raw.name,
       note: raw.note,
       host: raw.host,
       port: raw.port,
@@ -282,14 +275,9 @@ impl<'de> Deserialize<'de> for SavedConnection {
 }
 
 impl SavedConnection {
-  /// 列表里显示的一行：`用户@主机:端口`。
+  /// 列表标题与确认文案里的目标串：`用户@主机:端口`。
   pub fn target_label(&self) -> String {
     format!("{}@{}:{}", self.user, self.host, self.port)
-  }
-
-  /// 给人看的标题：起过名字用名字，否则 `用户@主机:端口`。
-  pub fn display_name(&self) -> String {
-    self.name.clone().unwrap_or_else(|| self.target_label())
   }
 
   /// 连接身份判定：同一个人连同一台机器的同一端口。运行中会话与保存列表
@@ -506,7 +494,6 @@ mod tests {
   fn connection(host: &str, user: &str, credentials: SavedCredentials) -> SavedConnection {
     SavedConnection {
       id: super::new_id(),
-      name: None,
       note: None,
       host: host.to_owned(),
       port: 22,
@@ -608,40 +595,18 @@ mod tests {
     assert!(legacy.jump.is_none());
   }
 
-  /// 连接名称（ADR-048）随条目持久化；旧存档没有 name 字段按「没起名」读，
-  /// 显示标题回退到 `用户@主机:端口`。名字只是显示标签：改名走编辑保存
-  /// （同 id 原位替换），名字变化不影响条目身份。
+  /// 连接名称退役（ADR-073 2026-12-12 修订）：旧档里的 name 按未知字段忽略，
+  /// 仍能正常加载；重新保存后不再写出。列表标题由 `target_label` 给出。
   #[test]
-  fn name_round_trips_and_display_falls_back_to_target() {
-    let path = temp_path("name");
-    let mut store = SavedConnections::load_at(path.clone()).unwrap();
-    let mut named = connection("a.example.com", "root", agent_credentials());
-    named.name = Some("生产机".into());
-    store.save(named).unwrap();
-    store
-      .save(connection("b.example.com", "root", agent_credentials()))
-      .unwrap();
-
-    let reloaded = SavedConnections::load_at(path.clone()).unwrap();
-    assert_eq!(reloaded.items()[0].name.as_deref(), Some("生产机"));
-    assert_eq!(reloaded.items()[0].display_name(), "生产机");
-    assert_eq!(reloaded.items()[1].name, None);
-    assert_eq!(reloaded.items()[1].display_name(), "root@b.example.com:22");
-
-    let mut renamed = connection("a.example.com", "root", agent_credentials());
-    renamed.id = store.items()[0].id.clone();
-    renamed.name = Some("预发".into());
-    store.save(renamed).unwrap();
-    assert_eq!(store.items().len(), 2, "同 id 改名是原位替换");
-    assert_eq!(store.items()[0].name.as_deref(), Some("预发"));
-
+  fn legacy_name_field_is_ignored_and_not_written() {
     let legacy = r#"{
-            "host": "a.example.com", "port": 22, "user": "root",
+            "name": "生产机", "host": "a.example.com", "port": 22, "user": "root",
             "credentials": { "use_agent": true, "key_path": null }
         }"#;
-    let legacy: SavedConnection = serde_json::from_str(legacy).expect("旧存档应能加载");
-    assert!(legacy.name.is_none());
-    assert_eq!(legacy.display_name(), "root@a.example.com:22");
+    let entry: SavedConnection = serde_json::from_str(legacy).expect("旧存档应能加载");
+    assert_eq!(entry.target_label(), "root@a.example.com:22");
+    let json = serde_json::to_value(&entry).expect("序列化应成功");
+    assert!(json.get("name").is_none(), "名称不再写盘");
   }
 
   /// 同一条目的 id 原位替换（编辑保存）；不同条目（id 不同）即使身份完全
@@ -905,11 +870,11 @@ mod tests {
     assert_eq!(ssh.term, zhimaterm_session::DEFAULT_TERM, "空白 TERM 回退默认");
     assert!(ssh.compression);
 
-    let mut named = connection("a.example.com", "root", agent_credentials());
-    named.note = Some("生产".into());
-    let json = serde_json::to_string(&named).expect("序列化应成功");
+    let mut with_note = connection("a.example.com", "root", agent_credentials());
+    with_note.note = Some("生产".into());
+    let json = serde_json::to_string(&with_note).expect("序列化应成功");
     let reloaded: SavedConnection = serde_json::from_str(&json).expect("反序列化应成功");
     assert_eq!(reloaded.note.as_deref(), Some("生产"));
-    assert_eq!(reloaded.behavior, named.behavior);
+    assert_eq!(reloaded.behavior, with_note.behavior);
   }
 }

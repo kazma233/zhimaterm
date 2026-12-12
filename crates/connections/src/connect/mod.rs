@@ -94,10 +94,9 @@ pub enum ConnectToggle {
 }
 
 /// 编辑模态的顶部 tab（ADR-073）：一页只画一类，声明顺序即 tab 顺序，
-/// 也是校验顺序。目标页含名称 / 主机 / 端口 / 用户 / 备注。
+/// 也是校验顺序。认证页含主机 / 端口 / 用户 / 备注与认证信息。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ConnectTab {
-  Target,
   Auth,
   Jump,
   Forward,
@@ -105,11 +104,10 @@ pub enum ConnectTab {
 }
 
 impl ConnectTab {
-  pub const ALL: [Self; 5] = [Self::Target, Self::Auth, Self::Jump, Self::Forward, Self::Advanced];
+  pub const ALL: [Self; 4] = [Self::Auth, Self::Jump, Self::Forward, Self::Advanced];
 
   pub fn title(self) -> &'static str {
     match self {
-      Self::Target => "目标",
       Self::Auth => "认证",
       Self::Jump => "跳板",
       Self::Forward => "转发",
@@ -288,9 +286,7 @@ impl FormError {
 /// [`Self::connect_target`] 两个类型化出口；[`Self::saved_entry`] 的装配
 /// 是 `save` 的内部步骤。
 pub struct ConnectForm {
-  /// 连接名称（ADR-048）：可选，列表行与新建标签的标题；留空回退目标串
-  name: Entity<TextInput>,
-  /// 备注（ADR-073）：可空，列表行第三行展示
+  /// 备注（ADR-073）：可空，列表行素材摘要下一行展示
   note: Entity<TextInput>,
   host: Entity<TextInput>,
   port: Entity<TextInput>,
@@ -300,7 +296,7 @@ pub struct ConnectForm {
   key_passphrase: Entity<TextInput>,
   /// 远端 TERM（ADR-073）：预填 xterm-256color，可自定义
   term: Entity<TextInput>,
-  /// 当前页（ADR-073）：打开/载入恒落目标页
+  /// 当前页（ADR-073）：打开/载入恒落认证页
   tab: ConnectTab,
   /// tab bar 的焦点：持焦时 ←/→ 切页，位于焦点环首位
   tab_focus: FocusHandle,
@@ -374,7 +370,6 @@ impl ConnectForm {
       }));
     });
     let mut form = Self {
-      name: make("名称", "可选，留空显示 用户@主机:端口", false, cx),
       note: make("备注", "可选，显示在列表行", false, cx),
       host: make("主机", "example.com（或粘贴 user@example.com）", false, cx),
       port: make("端口", "22", false, cx),
@@ -383,7 +378,7 @@ impl ConnectForm {
       key_path: make("私钥文件", "~/.ssh/id_ed25519", false, cx),
       key_passphrase: make("私钥口令", "私钥口令", true, cx),
       term: make("TERM", zhimaterm_session::DEFAULT_TERM, false, cx),
-      tab: ConnectTab::Target,
+      tab: ConnectTab::Auth,
       tab_focus: cx.focus_handle(),
       use_agent: true,
       forward_agent: false,
@@ -730,12 +725,12 @@ impl ConnectForm {
   /// 全局错误不属于任何页。
   pub fn tab_has_error(&self, tab: ConnectTab, cx: &App) -> bool {
     match tab {
-      ConnectTab::Target => {
+      ConnectTab::Auth => {
         self.host.read(cx).error().is_some()
           || self.port.read(cx).error().is_some()
           || self.user.read(cx).error().is_some()
+          || self.error_field == Some(Field::Auth)
       }
-      ConnectTab::Auth => self.error_field == Some(Field::Auth),
       ConnectTab::Jump => {
         self.jump.target.read(cx).error().is_some()
           || self.jump.user.read(cx).error().is_some()
@@ -842,20 +837,17 @@ impl ConnectForm {
   pub fn focus_ring(&self, cx: &App) -> Vec<FocusHandle> {
     let mut ring = vec![self.tab_focus.clone()];
     match self.tab {
-      ConnectTab::Target => {
-        ring.push(self.name.read(cx).focus_handle());
+      ConnectTab::Auth => {
         ring.push(self.host.read(cx).focus_handle());
         ring.push(self.port.read(cx).focus_handle());
         ring.push(self.user.read(cx).focus_handle());
-        ring.push(self.note.read(cx).focus_handle());
-      }
-      ConnectTab::Auth => {
         ring.push(self.use_agent_focus.clone());
         ring.push(self.forward_agent_focus.clone());
         ring.push(self.key_path.read(cx).focus_handle());
         ring.push(self.pick_key_focus.clone());
         ring.push(self.key_passphrase.read(cx).focus_handle());
         ring.push(self.password.read(cx).focus_handle());
+        ring.push(self.note.read(cx).focus_handle());
       }
       ConnectTab::Jump => {
         ring.push(self.jump_enabled_focus.clone());
@@ -949,7 +941,7 @@ impl ConnectForm {
     // 进入编辑态从干净状态起手：上一条留在输入框/草稿/底栏的错误不能带过来
     self.clear_errors(cx);
     self.editing_id = Some(saved.id.clone());
-    self.tab = ConnectTab::Target;
+    self.tab = ConnectTab::Auth;
     self.delete_menu_open = false;
     self.use_agent = saved.credentials.use_agent;
     self.forward_agent = saved.forward_agent;
@@ -965,7 +957,6 @@ impl ConnectForm {
     let clear = |input: &Entity<TextInput>, cx: &mut App| {
       input.clone().update(cx, |input, cx| input.clear(cx));
     };
-    set(&self.name, saved.name.as_deref().unwrap_or_default(), cx);
     set(&self.note, saved.note.as_deref().unwrap_or_default(), cx);
     set(&self.host, &saved.host, cx);
     set(&self.port, &saved.port.to_string(), cx);
@@ -1067,7 +1058,7 @@ impl ConnectForm {
     // 新建态从干净状态起手：上一条的错误不跟着过来，空表单也不预报必填错误
     self.clear_errors(cx);
     self.editing_id = None;
-    self.tab = ConnectTab::Target;
+    self.tab = ConnectTab::Auth;
     self.delete_menu_open = false;
     self.use_agent = true;
     self.forward_agent = false;
@@ -1080,7 +1071,6 @@ impl ConnectForm {
     self.compression = false;
     self.forwards.clear();
     for input in [
-      &self.name,
       &self.note,
       &self.host,
       &self.port,
@@ -1168,7 +1158,6 @@ impl ConnectForm {
       // 编辑保存沿用旧条目的 id（原位替换）；新建保存新发一个。
       // 保存成功后表单转入「正在编辑这条」：再存不会重复追加
       id: self.editing_id.clone().unwrap_or_else(crate::connections::new_id),
-      name: self.connection_name(cx),
       note: self.note_text(cx),
       host,
       port,
@@ -1234,12 +1223,6 @@ impl ConnectForm {
   fn port_or_default(&self, cx: &App) -> String {
     let text = self.port.read(cx).text().trim().to_owned();
     if text.is_empty() { "22".into() } else { text }
-  }
-
-  /// 名称字段的归一化取值（与 ADR-047 的会话名同口径）：trim 后为空即「不起名」。
-  pub fn connection_name(&self, cx: &App) -> Option<String> {
-    let text = self.name.read(cx).text().trim();
-    (!text.is_empty()).then(|| text.to_owned())
   }
 
   /// 备注的归一化取值：trim 后为空即「没有备注」。
