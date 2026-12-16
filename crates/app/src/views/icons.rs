@@ -18,6 +18,8 @@ pub const SSH: &str = include_str!("../../assets/icons/ssh.svg");
 pub const SETTINGS: &str = include_str!("../../assets/icons/settings.svg");
 /// 快捷键入口（键盘，顶栏右区）。
 pub const SHORTCUTS: &str = include_str!("../../assets/icons/shortcuts.svg");
+/// 界面组件 gallery 入口（组件拼块，顶栏右区，仅 debug 构建）。
+pub const GALLERY: &str = include_str!("../../assets/icons/gallery.svg");
 
 /// 图标元素：14px 见方，颜色由调用方 text_color 指定（继承到 svg 的机制
 /// 不作依赖，显式给色）。

@@ -380,7 +380,7 @@ impl Render for ZhimaTermApp {
     // 外壳方法（pub(super)）；平台部分（拖拽状态机、红绿灯留位、窗口控制
     // 按钮）在 views::title_bar。
     let active_label = self.tabs.get(self.active).map(|tab| tab.label(cx));
-    let bar_right = vec![
+    let mut bar_right = vec![
       theme_picker::entry(&tokens, &self.theme_picker, &theme_picker_actions(cx), cx).into_any_element(),
       self
         .svg_icon_entry(
@@ -403,6 +403,21 @@ impl Render for ZhimaTermApp {
         )
         .into_any_element(),
     ];
+    // 组件 gallery 的开发评审入口（ADR-072）：macOS 另有帮助菜单项；Windows
+    // /Linux 没有系统菜单栏，顶栏这枚按钮是唯一入口。只挂 debug 构建
+    #[cfg(debug_assertions)]
+    bar_right.push(
+      self
+        .svg_icon_entry(
+          "gallery-entry",
+          icons::GALLERY,
+          "界面组件",
+          tokens.fg_secondary,
+          |this, window, cx| this.overlay_open(Box::new(crate::views::gallery::GalleryModal), window, cx),
+          cx,
+        )
+        .into_any_element(),
+    );
     let title_bar = title_bar::render(
       &tokens,
       active_label.as_deref(),

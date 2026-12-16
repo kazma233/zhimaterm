@@ -62,13 +62,40 @@ impl ModalView for GalleryModal {
             None,
             |_, _, _| {},
           ))
+          .child(panel::secondary_button_danger(
+            &tokens,
+            "gallery-secondary-danger",
+            "卸载",
+            None,
+            |_, _, _| {},
+          ))
           .child(panel::row_action(
             &tokens,
             "gallery-row-action",
             "行内动作",
             tokens.accent,
+            false,
+            |_, _, _| {},
+          ))
+          .child(panel::row_action(
+            &tokens,
+            "gallery-row-action-danger",
+            "卸载",
+            tokens.fg_muted,
+            true,
             |_, _, _| {},
           )),
+      )
+      .child(section("状态标签"))
+      .child(
+        div()
+          .flex()
+          .items_center()
+          .gap(px(8.))
+          .child(panel::status_chip(&tokens, "未安装", panel::StatusTone::Neutral))
+          .child(panel::status_chip(&tokens, "已安装", panel::StatusTone::Success))
+          .child(panel::status_chip(&tokens, "部分安装", panel::StatusTone::Warn))
+          .child(panel::status_chip(&tokens, "配置冲突", panel::StatusTone::Danger)),
       )
       .child(section("图标"))
       .child(

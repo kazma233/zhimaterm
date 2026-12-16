@@ -50,15 +50,15 @@ pub fn clickable_named(
   clickable(tokens, id, on_click).role(Role::Button).aria_label(label)
 }
 
-/// 列表行上的文字按钮（连接列表的「连接 / 编辑」、设置里 Agent hooks 的
-/// 「安装 / 修复 / 卸载」共用）：无底色无描边，靠文字颜色区分动作的分量，
-/// 悬停时给底色。销毁类动作要悬停转危险色的，调用方在自己的 `clickable`
-/// 上另写。
+/// 列表行上的文字按钮（设置里 Agent hooks 的「安装 / 修复 / 卸载」共用）：
+/// 无底色无描边，靠文字颜色区分动作的分量，悬停时给底色。`danger=true` 的
+/// 销毁类动作平时保持低调色，悬停再转危险色——移上去才露出分量。
 pub fn row_action(
   tokens: &UiTokens,
   id: impl Into<ElementId>,
   label: &str,
   color: u32,
+  danger: bool,
   on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
   clickable(tokens, id, on_click)
@@ -67,7 +67,14 @@ pub fn row_action(
     .rounded(px(radius::CONTROL))
     .text_size(ui_rems(text::META))
     .text_color(gpui::rgb(color))
-    .hover(|style| style.bg(gpui::rgb(tokens.bg_hover)))
+    .hover(move |style| {
+      let style = style.bg(gpui::rgb(tokens.bg_hover));
+      if danger {
+        style.text_color(gpui::rgb(tokens.danger_text))
+      } else {
+        style
+      }
+    })
     .active(|style| style.bg(gpui::rgb(tokens.bg_pressed)))
     .child(label.to_owned())
 }
@@ -309,6 +316,29 @@ pub fn secondary_button_enabled(
   } else {
     button
   }
+}
+
+/// 危险次按钮：次按钮的描边语言配危险文字（`row_button` 的 danger 同款），
+/// 悬停边框跟上。分量介于次按钮与红底 [`danger_button`] 之间——成批或需要
+/// 亮明身份、但可恢复的销毁用它，「不可恢复」才用红底。
+pub fn secondary_button_danger(
+  tokens: &UiTokens,
+  id: impl Into<ElementId>,
+  label: &str,
+  shortcut: Option<&str>,
+  on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
+) -> gpui::Stateful<gpui::Div> {
+  button(tokens, id, label, shortcut, true, on_click)
+    .role(Role::Button)
+    .aria_label(label.to_owned())
+    .border_color(gpui::rgb(tokens.border_control))
+    .text_color(gpui::rgb(tokens.danger_text))
+    .hover(|style| style.border_color(gpui::rgb(tokens.danger_text)))
+    .active(|style| {
+      style
+        .bg(gpui::rgb(tokens.bg_pressed))
+        .border_color(gpui::rgb(tokens.danger_text))
+    })
 }
 
 /// 危险主按钮：红底，用于不可恢复的销毁操作（与主按钮同结构，仅皮肤不同）。
@@ -605,6 +635,38 @@ pub fn error_line(tokens: &UiTokens, message: &str) -> gpui::Div {
     .text_size(ui_rems(text::META))
     .text_color(gpui::rgb(tokens.danger_text))
     .child(message.to_owned())
+}
+
+/// 状态 chip 的四种色调。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StatusTone {
+  Neutral,
+  Success,
+  Warn,
+  Danger,
+}
+
+/// 状态标签 chip：圆角小底色块，一眼可辨的状态（WSL 管理页的运行状态、设置
+/// Agent hooks 的安装状态共用）。`Neutral` 用输入框底色——chip 常落在行卡片
+/// 的 `bg_row` 上，同底色会隐形；彩底文字按填充色亮度取绝对深/浅端。内边距
+/// 5/1 不取 `space` 档位：这是紧贴文字的最小填充块比例，最小档位会把 chip
+/// 撑胖一圈。
+pub fn status_chip(tokens: &UiTokens, label: &str, tone: StatusTone) -> gpui::Div {
+  let (background, foreground) = match tone {
+    StatusTone::Neutral => (tokens.bg_input, tokens.fg_secondary),
+    StatusTone::Success => (tokens.bg_success, readable_on(tokens.bg_success)),
+    StatusTone::Warn => (tokens.bg_warn, readable_on(tokens.bg_warn)),
+    StatusTone::Danger => (tokens.bg_danger, readable_on(tokens.bg_danger)),
+  };
+  div()
+    .flex_none()
+    .px(px(5.))
+    .py(px(1.))
+    .rounded(px(radius::BADGE))
+    .bg(gpui::rgb(background))
+    .text_color(gpui::rgb(foreground))
+    .text_size(ui_rems(text::CAPTION))
+    .child(label.to_owned())
 }
 
 /// 表单小节标题：小节名 + 同行可选说明。说明比标题暗一档，承担语义

@@ -25,7 +25,7 @@ use zhimaterm_ui::human_bytes;
 use zhimaterm_ui::input::{TextInput, field as input_field, field_with_hint as input_field_with_hint};
 use zhimaterm_ui::menu;
 use zhimaterm_ui::overlay::{KeyHandling, ModalView, Species, bare_key};
-use zhimaterm_ui::panel;
+use zhimaterm_ui::panel::{self, StatusTone};
 use zhimaterm_ui::scrollbar::Scrollbar;
 use zhimaterm_ui::select::{PopoverSide, anchored_popover, plain_select_popover, plain_select_row, select_backdrop};
 use zhimaterm_ui::text;
@@ -1812,34 +1812,22 @@ impl WslManagerPage {
                   .child(distro.name.clone()),
               )
               // 默认 tag 紧贴名称右侧，不进行尾按钮区
-              .children(distro.is_default.then(|| {
-                div()
-                  .flex_none()
-                  .px(px(5.))
-                  .py(px(1.))
-                  .rounded(px(3.))
-                  .bg(gpui::rgb(tokens.bg_success))
-                  .text_color(gpui::rgb(theme::readable_on(tokens.bg_success)))
-                  .text_size(ui_rems(text::CAPTION))
-                  .child("默认")
-              }))
-              // 运行状态 chip：一眼可辨（运行中绿 / 已停止灰）
-              .child({
-                let (label, bg, fg) = if distro.running {
-                  ("运行中", tokens.bg_success, theme::readable_on(tokens.bg_success))
+              .children(
+                distro
+                  .is_default
+                  .then(|| panel::status_chip(tokens, "默认", StatusTone::Success)),
+              )
+              // 运行状态 chip：一眼可辨（运行中绿 / 已停止中性底——中性用
+              // 输入框底色，落在行卡片的 bg_row 上才看得出一块标签）
+              .child(panel::status_chip(
+                tokens,
+                if distro.running { "运行中" } else { "已停止" },
+                if distro.running {
+                  StatusTone::Success
                 } else {
-                  ("已停止", tokens.bg_row, tokens.fg_muted)
-                };
-                div()
-                  .flex_none()
-                  .px(px(5.))
-                  .py(px(1.))
-                  .rounded(px(3.))
-                  .bg(gpui::rgb(bg))
-                  .text_color(gpui::rgb(fg))
-                  .text_size(ui_rems(text::CAPTION))
-                  .child(label)
-              }),
+                  StatusTone::Neutral
+                },
+              )),
           )
           .children((!parts.is_empty()).then(|| {
             div()

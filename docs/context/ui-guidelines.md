@@ -16,10 +16,15 @@ GPUI 与终端场景。规范不规定视觉风格，规定“无论长什么样
 ## 控件与状态
 
 - 按钮是 `ui::panel::clickable` / `clickable_named` / `primary_button` /
-  `secondary_button` / `danger_button`；纯图标按钮必须有动作名称。
+  `secondary_button` / `secondary_button_danger` / `danger_button`；纯图标按钮
+  必须有动作名称。
 - 每个可按控件有：静止、hover、按下（`bg_pressed`）、键盘焦点（`focus_visible`
   内嵌环）、禁用；选中/打开是持久状态，与 hover 区分。
-- 主按钮只留给决策区的默认提交；破坏性操作使用 danger 变体并写清对象与后果。
+- 主按钮只留给决策区的默认提交；破坏性操作使用 danger 变体并写清对象与后果：
+  不可恢复的销毁用红底 `danger_button`，成批或可恢复的销毁用描边配危险文字的
+  `secondary_button_danger`，行内低调动作用 `row_action(danger: true)`。
+- 状态标签 chip 用 `ui::panel::status_chip`（四种 `StatusTone`），不散写
+  底色小块。
 - 下拉、菜单、对话框、toast、tooltip 使用 `ui` 里的对应物种，不临时用
   `Popover`/绝对定位视图仿制。
 
@@ -78,9 +83,9 @@ GPUI 与终端场景。规范不规定视觉风格，规定“无论长什么样
 
 ## Gallery
 
-调试构建的「帮助 → 界面组件（调试）」打开 `views::gallery`：按钮变体、图标集、
-开关与分段控件的状态集中展示。新增或修改 `ui` 组件时先在这里看浅色/深色下的
-variant 与状态，再给功能使用。
+调试构建的顶栏「界面组件」按钮（macOS 另有帮助菜单项）打开 `views::gallery`：
+按钮变体、状态标签、图标集、开关与分段控件的状态集中展示。新增或修改 `ui`
+组件时先在这里看浅色/深色下的 variant 与状态，再给功能使用。
 
 ## 评审清单
 

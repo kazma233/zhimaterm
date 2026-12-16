@@ -34,7 +34,7 @@ use zhimaterm_ui::font;
 use zhimaterm_ui::icon;
 use zhimaterm_ui::input::{self, TextInput};
 use zhimaterm_ui::overlay::{KeyHandling, ModalView, Species};
-use zhimaterm_ui::panel;
+use zhimaterm_ui::panel::{self, StatusTone};
 use zhimaterm_ui::scrollbar::Scrollbar;
 use zhimaterm_ui::select;
 use zhimaterm_ui::select::{plain_select_popover, plain_select_row, select_backdrop, select_popover, select_row};
@@ -1059,7 +1059,7 @@ struct HookRow {
   /// 状态标签的文字
   state: &'static str,
   /// 状态色调：标签的底色与状态说明的轻重都跟它走
-  tone: HookTone,
+  tone: StatusTone,
   /// 配置文件路径（home 前缀缩写成 `~`）；定位失败时为空，不显示
   path: String,
   /// 状态说明：部分安装缺哪些事件、配置冲突的原因
@@ -1070,15 +1070,6 @@ struct HookRow {
   detected: bool,
   /// 这一状态下有意义的动作
   actions: &'static [HookAction],
-}
-
-/// 安装状态的四种色调。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum HookTone {
-  Neutral,
-  Success,
-  Warn,
-  Danger,
 }
 
 /// 工具行上的动作。安装与修复是同一个外壳动作，只在没装与装坏两种状态下
@@ -1108,23 +1099,23 @@ fn hook_rows(
   statuses
     .iter()
     .map(|status| {
-      let (state, tone, detail, actions): (&str, HookTone, Option<String>, &'static [HookAction]) = match &status.state
-      {
-        HookInstallState::NotInstalled => ("未安装", HookTone::Neutral, None, &[HookAction::Install]),
-        HookInstallState::Installed => ("已安装", HookTone::Success, None, &[HookAction::Uninstall]),
-        HookInstallState::Partial { missing } => (
-          "部分安装",
-          HookTone::Warn,
-          Some(format!("缺少 hook 事件：{}", missing.join(", "))),
-          &[HookAction::Repair, HookAction::Uninstall],
-        ),
-        HookInstallState::Conflict(error) => (
-          "配置冲突",
-          HookTone::Danger,
-          Some(error.clone()),
-          &[HookAction::Repair, HookAction::Uninstall],
-        ),
-      };
+      let (state, tone, detail, actions): (&str, StatusTone, Option<String>, &'static [HookAction]) =
+        match &status.state {
+          HookInstallState::NotInstalled => ("未安装", StatusTone::Neutral, None, &[HookAction::Install]),
+          HookInstallState::Installed => ("已安装", StatusTone::Success, None, &[HookAction::Uninstall]),
+          HookInstallState::Partial { missing } => (
+            "部分安装",
+            StatusTone::Warn,
+            Some(format!("缺少 hook 事件：{}", missing.join(", "))),
+            &[HookAction::Repair, HookAction::Uninstall],
+          ),
+          HookInstallState::Conflict(error) => (
+            "配置冲突",
+            StatusTone::Danger,
+            Some(error.clone()),
+            &[HookAction::Repair, HookAction::Uninstall],
+          ),
+        };
       HookRow {
         tool: status.tool,
         state,
@@ -1132,7 +1123,7 @@ fn hook_rows(
         path: crate::views::terminal_view::sidebar_cwd(&status.path, home),
         detail,
         // 信任是一次性的装后动作：装好之前一直提醒，装好之后交给安装回执
-        caveat: (status.tool == AgentHookTool::Codex && tone != HookTone::Success)
+        caveat: (status.tool == AgentHookTool::Codex && tone != StatusTone::Success)
           .then_some("安装后还需在 Codex 的 /hooks 里信任"),
         detected: detected.contains(&status.tool),
         actions,
@@ -1141,29 +1132,10 @@ fn hook_rows(
     .collect()
 }
 
-/// 状态标签：圆角小底色块（WSL 管理页的运行状态 chip 同款），四种状态四种色。
-/// 未安装落在行卡片的底色上，用输入框底色才看得出一块标签。
-fn hook_state_chip(tokens: &zhimaterm_ui::theme::UiTokens, state: &str, tone: HookTone) -> gpui::Div {
-  let (background, foreground) = match tone {
-    HookTone::Neutral => (tokens.bg_input, tokens.fg_secondary),
-    HookTone::Success => (tokens.bg_success, zhimaterm_ui::theme::readable_on(tokens.bg_success)),
-    HookTone::Warn => (tokens.bg_warn, zhimaterm_ui::theme::readable_on(tokens.bg_warn)),
-    HookTone::Danger => (tokens.bg_danger, zhimaterm_ui::theme::readable_on(tokens.bg_danger)),
-  };
-  div()
-    .flex_none()
-    .px(px(5.))
-    .py(px(1.))
-    .rounded(px(3.))
-    .bg(gpui::rgb(background))
-    .text_color(gpui::rgb(foreground))
-    .text_size(ui_rems(text::CAPTION))
-    .child(state.to_owned())
-}
-
-/// 一个工具的行卡片：名称 + 状态标签（+ 未检测到）与行尾动作同一行，其下是
-/// 配置文件路径与状态说明。安装会改工具自己的配置；卸载只删本应用写入的
-/// handler。
+/// 一个工具的行：名称 + 状态标签（+ 未检测到）与行尾动作同一行，其下是
+/// 配置文件路径与状态说明。行本身不带边框与底色——四个工具共用外面那张卡
+/// （见 [`SettingsModal::agent_hooks_fields`]），行间用卡片内分隔线；安装会
+/// 改工具自己的配置，卸载只删本应用写入的 handler。
 fn hook_row(
   tokens: &zhimaterm_ui::theme::UiTokens,
   index: usize,
@@ -1181,7 +1153,7 @@ fn hook_row(
         .text_color(gpui::rgb(tokens.fg_value))
         .child(row.tool.label()),
     )
-    .child(hook_state_chip(tokens, row.state, row.tone))
+    .child(panel::status_chip(tokens, row.state, row.tone))
     .children((!row.detected).then(|| {
       div()
         .text_size(ui_rems(text::CAPTION))
@@ -1190,17 +1162,17 @@ fn hook_row(
     }))
     .child(div().flex_1())
     .children(row.actions.iter().enumerate().map(|(action_index, action)| {
-      let (id, label, color) = match action {
-        HookAction::Install => ("agent-hook-install", "安装", tokens.accent),
-        HookAction::Repair => ("agent-hook-repair", "修复", tokens.accent),
-        HookAction::Uninstall => ("agent-hook-uninstall", "卸载", tokens.fg_muted),
+      let (id, label, color, danger) = match action {
+        HookAction::Install => ("agent-hook-install", "安装", tokens.accent, false),
+        HookAction::Repair => ("agent-hook-repair", "修复", tokens.accent, false),
+        HookAction::Uninstall => ("agent-hook-uninstall", "卸载", tokens.fg_muted, true),
       };
       let run = match action {
         HookAction::Install | HookAction::Repair => actions.install_agent_hook.clone(),
         HookAction::Uninstall => actions.uninstall_agent_hook.clone(),
       };
       let tool = row.tool;
-      panel::row_action(tokens, (id, index), label, color, move |_, window, cx| {
+      panel::row_action(tokens, (id, index), label, color, danger, move |_, window, cx| {
         run(tool, window, cx)
       })
       .track_focus(&focuses[action_index])
@@ -1214,13 +1186,13 @@ fn hook_row(
     .w_full()
     .px(px(10.))
     .py(px(8.))
-    .rounded(px(6.))
-    .border_1()
-    .border_color(gpui::rgb(tokens.border_subtle))
-    .bg(gpui::rgb(tokens.bg_row))
     .flex()
     .flex_col()
     .gap(px(6.))
+    // 行间分隔线全宽贯穿（首行不带）：四行在一张卡里，线比一层层描边轻
+    .when(index > 0, |line| {
+      line.border_t_1().border_color(gpui::rgb(tokens.border_divider))
+    })
     .child(head)
     .children((!row.path.is_empty()).then(|| {
       div()
@@ -1229,7 +1201,7 @@ fn hook_row(
         .child(row.path.clone())
     }))
     .children(row.detail.as_ref().map(|detail| {
-      if row.tone == HookTone::Danger {
+      if row.tone == StatusTone::Danger {
         panel::error_line(tokens, detail)
       } else {
         hint_line(tokens, detail)
@@ -1985,6 +1957,24 @@ impl SettingsModal {
                「未检测到」表示本机没找到该工具的配置目录或命令，仍可显式安装",
             ),
           ))
+          // 已装计数是扫出来的动态内容，与行内状态标签同源；一眼看出总量
+          .child(
+            div()
+              .id("agent-hooks-installed-count")
+              .flex_none()
+              .text_size(ui_rems(text::CAPTION))
+              .text_color(gpui::rgb(tokens.fg_muted))
+              .debug_selector(|| "agent-hooks-installed-count".into())
+              .child(format!(
+                "已装 {}/{}",
+                form
+                  .agent_hooks
+                  .iter()
+                  .filter(|row| row.tone == StatusTone::Success)
+                  .count(),
+                form.agent_hooks.len()
+              )),
+          )
           .child(div().flex_1())
           .child(
             panel::secondary_button(tokens, "agent-hooks-install", "安装/修复全部", None, {
@@ -1993,20 +1983,26 @@ impl SettingsModal {
             .track_focus(&form.install_all_focus),
           )
           .child(
-            panel::secondary_button(tokens, "agent-hooks-uninstall", "卸载全部", None, {
+            panel::secondary_button_danger(tokens, "agent-hooks-uninstall", "卸载全部", None, {
               move |_, window, cx| uninstall_all(window, cx)
             })
             .track_focus(&form.uninstall_all_focus),
           ),
       )
       .child(
+        // 四个工具共用一张卡：各自带描边底色的通栏行卡片只有一两行内容，
+        // 一层层盒子把页面拉得又长又空；并进一张卡后行间只用分隔线
         div()
           .id("agent-hook-list")
           .role(Role::List)
           .aria_label("Agent 工具")
+          .w_full()
+          .rounded(px(6.))
+          .border_1()
+          .border_color(gpui::rgb(tokens.border_subtle))
+          .bg(gpui::rgb(tokens.bg_row))
           .flex()
           .flex_col()
-          .gap(px(6.))
           .children(form.agent_hooks.iter().enumerate().map(|(index, row)| {
             let start = index * 2;
             hook_row(
@@ -2675,7 +2671,7 @@ mod tests {
     };
 
     assert_eq!(claude.state, "未安装");
-    assert_eq!(claude.tone, HookTone::Neutral);
+    assert_eq!(claude.tone, StatusTone::Neutral);
     assert_eq!(claude.actions, &[HookAction::Install][..]);
     assert_eq!(
       claude.path,
@@ -2685,13 +2681,13 @@ mod tests {
     assert!(claude.detected);
 
     assert_eq!(codex.state, "已安装");
-    assert_eq!(codex.tone, HookTone::Success);
+    assert_eq!(codex.tone, StatusTone::Success);
     assert_eq!(codex.actions, &[HookAction::Uninstall][..]);
     assert_eq!(codex.caveat, None, "装好之后不再提醒信任");
     assert!(!codex.detected);
 
     assert_eq!(grok.state, "部分安装");
-    assert_eq!(grok.tone, HookTone::Warn);
+    assert_eq!(grok.tone, StatusTone::Warn);
     assert_eq!(grok.actions, &[HookAction::Repair, HookAction::Uninstall][..]);
     assert_eq!(grok.detail.as_deref(), Some("缺少 hook 事件：SessionEnd"));
     assert_eq!(
@@ -2701,7 +2697,7 @@ mod tests {
     );
 
     assert_eq!(opencode.state, "配置冲突");
-    assert_eq!(opencode.tone, HookTone::Danger);
+    assert_eq!(opencode.tone, StatusTone::Danger);
     assert_eq!(opencode.actions, &[HookAction::Repair, HookAction::Uninstall][..]);
     assert_eq!(opencode.detail.as_deref(), Some("不是 JSON 对象"));
     assert_eq!(opencode.path, String::new(), "定位不到配置文件时不给路径");
@@ -3562,6 +3558,7 @@ mod tests {
     ] {
       assert!(shown(&mut cx, id), "{id} 是这个状态下该有的动作");
     }
+    assert!(shown(&mut cx, "agent-hooks-installed-count"), "工具行的已装计数在场");
     for id in [
       "agent-hook-uninstall-0",
       "agent-hook-repair-0",

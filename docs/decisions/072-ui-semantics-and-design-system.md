@@ -85,3 +85,10 @@ keymap（ADR-057）。
   触发回调且不改变焦点；
 - `cargo fmt`、`cargo clippy --workspace --all-targets`、`cargo test --workspace`
   全绿。
+
+## 修订（2026-12-16）：组件 gallery 增加顶栏调试入口
+
+「帮助 → 界面组件（调试）」只在 macOS 存在——Windows/Linux 没有系统菜单栏，
+gallery 在这两处没有派发路径，打不开。顶栏右区在 debug 构建下增加一枚
+「界面组件」按钮（`gallery-entry`，三平台一致），作为跨平台的评审入口；
+macOS 的帮助菜单项保留。
