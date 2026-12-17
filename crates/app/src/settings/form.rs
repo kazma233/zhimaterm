@@ -39,7 +39,7 @@ use zhimaterm_ui::scrollbar::Scrollbar;
 use zhimaterm_ui::select;
 use zhimaterm_ui::select::{plain_select_popover, plain_select_row, select_backdrop, select_popover, select_row};
 use zhimaterm_ui::text;
-use zhimaterm_ui::{DEFAULT_UI_FONT_SIZE, WindowAction, ui_rems};
+use zhimaterm_ui::{DEFAULT_UI_FONT_SIZE, WindowAction, radius, space, ui_rems};
 
 /// 带工具参数的窗口动作（逐工具安装/卸载）。
 pub type ToolWindowAction = Rc<dyn Fn(AgentHookTool, &mut Window, &mut App)>;
@@ -1184,11 +1184,11 @@ fn hook_row(
     .role(Role::ListItem)
     .debug_selector(move || format!("agent-hook-row-{}", tool.id()))
     .w_full()
-    .px(px(10.))
-    .py(px(8.))
+    .px(ui_rems(space::MD))
+    .py(ui_rems(space::SM))
     .flex()
     .flex_col()
-    .gap(px(6.))
+    .gap(ui_rems(space::SM))
     // 行间分隔线全宽贯穿（首行不带）：四行在一张卡里，线比一层层描边轻
     .when(index > 0, |line| {
       line.border_t_1().border_color(gpui::rgb(tokens.border_divider))
@@ -1286,9 +1286,7 @@ fn checkbox_row(
         .flex()
         .items_center()
         .justify_center()
-        .when(checked, |it| {
-          it.child(icon::check(10., zhimaterm_ui::theme::readable_on(tokens.bg_accent)))
-        }),
+        .when(checked, |it| it.child(icon::check(10., tokens.fg_on_accent))),
     )
     .child(card::title(tokens, title))
     // 说明同时挂在行与说明按钮上：读屏落在哪一处都读得到
@@ -1325,9 +1323,9 @@ fn backend_picker(
       .flex_1()
       .items_center()
       .justify_center()
-      .gap(px(8.))
-      .py(px(10.))
-      .rounded(px(6.))
+      .gap(ui_rems(space::MD))
+      .py(ui_rems(space::LG))
+      .rounded(ui_rems(radius::CONTROL_LG))
       .border_1()
       .border_color(gpui::rgb(if selected { tokens.accent } else { tokens.border_control }))
       .when(selected, |it| it.bg(gpui::rgb(tokens.bg_input)))
@@ -1392,10 +1390,10 @@ impl SettingsModal {
       div()
         .flex()
         .items_center()
-        .gap(px(8.))
-        .px(px(card::PADDING_X))
-        .pt(px(card::PADDING_Y))
-        .pb(px(8.))
+        .gap(ui_rems(space::MD))
+        .px(ui_rems(card::PADDING_X))
+        .pt(ui_rems(card::PADDING_Y))
+        .pb(ui_rems(space::MD))
         // 横幅与「打开设置文件」同行：冻结的唯一恢复路径是修好文件，
         // 按钮就放在用户读到这句话的地方（动作区的同名按钮语义相同）
         .child(panel::error_line(tokens, &format!("保存的设置不可用：{message}")))
@@ -1431,9 +1429,9 @@ impl SettingsModal {
       .aria_label(section.title())
       .aria_selected(selected)
       .debug_selector(move || format!("settings-nav-{}", section.index()))
-      .px(px(8.))
-      .py(px(5.))
-      .rounded(px(5.))
+      .px(ui_rems(space::SM))
+      .py(ui_rems(space::XS))
+      .rounded(ui_rems(radius::CONTROL_LG))
       .text_size(ui_rems(text::BODY))
       .text_color(gpui::rgb(if selected { tokens.fg } else { tokens.fg_secondary }))
       .when(selected, |row| row.bg(gpui::rgb(tokens.bg_accent)))
@@ -1503,11 +1501,11 @@ impl SettingsModal {
       .flex_1()
       .min_w(px(0.))
       .min_h(px(0.))
-      .px(px(card::PADDING_X))
-      .py(px(card::PADDING_Y))
+      .px(ui_rems(card::PADDING_X))
+      .py(ui_rems(card::PADDING_Y))
       .flex()
       .flex_col()
-      .gap(px(8.))
+      .gap(ui_rems(space::MD))
       .overflow_y_scroll()
       .child(page_header(tokens, section))
       .child(fields)

@@ -36,7 +36,7 @@ use zhimaterm_ui::menu;
 use zhimaterm_ui::text;
 use zhimaterm_ui::theme::{UiTokens, tokens};
 use zhimaterm_ui::ui_rems;
-use zhimaterm_ui::{card, panel};
+use zhimaterm_ui::{card, panel, space};
 
 /// 请求-响应型删除落历史用的占位任务 id：这类条目不进运行区、不参与取消，
 /// 只躺在历史里（运行区按 id 找任务，pump 分配的 id 从 0 递增，不会相撞）。
@@ -947,12 +947,12 @@ impl SftpPanelView {
     let palette = tokens(cx);
     div()
       .flex_none()
-      .px(px(10.))
-      .py(px(8.))
+      .px(ui_rems(space::MD))
+      .py(ui_rems(space::SM))
       .flex()
       .flex_wrap()
       .items_center()
-      .gap(px(6.))
+      .gap(ui_rems(space::SM))
       .border_t_1()
       .border_color(gpui::rgb(palette.border_subtle))
       .child(action_button(

@@ -2,7 +2,8 @@
 
 本文件是 ZhimaTerm 界面改动的评审口径，参考 NSH 设计/编码指南并收敛到本仓的
 GPUI 与终端场景。规范不规定视觉风格，规定“无论长什么样都必须成立”的规则。
-新增或修改界面前先读本文件与 [ADR-072](../decisions/072-ui-semantics-and-design-system.md)。
+新增或修改界面前先读本文件与 [ADR-072](../decisions/072-ui-semantics-and-design-system.md)、
+[ADR-074](../decisions/074-ui-size-bundles-and-compact-density.md)。
 
 ## 分层与归属
 
@@ -41,9 +42,26 @@ GPUI 与终端场景。规范不规定视觉风格，规定“无论长什么样
 - 间距、圆角、字号从 `ui::space`、`ui::radius`、`ui_rems` 的档位取；功能代码
   不新增孤立字面量。hairline、终端格宽、平台窗口 inset、像素级对齐是记录在案
   的物理例外。
-- 控件内边距随 `ui_rems` 缩放；终端网格文字用显式 px，不参与界面缩放。
+- **单行控件一律走 `ui::size::ControlSize` 束**（ADR-074）：`XS` 20 / `SM` 24
+  （默认）/ `MD` 28 三档，高度、内边距、行高、字号、图标、gap、圆角由同一
+  档同时给定，不逐个挑数；需要严格等高的单行控件（输入框、下拉触发器）显式
+  `control_height`。控件内边距随 `ui_rems` 缩放；终端网格文字用显式 px，
+  不参与界面缩放。
+- 字号不进密度：`text` 四档与束的配对是 XS↔META、SM/MD↔BODY；界面字号设置
+  是无障碍放大通道，与密度正交。`XS` 档只用在有行兜底的行内位置，独立
+  工具条按钮一律 `SM`。
 - 圆角档位：小部件 < 控件 < 浮层/表面；嵌套表面按“内圆角 ≈ 外圆角 − 间距”
   处理。
+- 间距的语义关系（NSH spatial grammar 的紧凑变体）：`XXS`=视觉修正、
+  `XS`=同控件部件间、`SM`=紧密相关部件/行内件、`MD`=同组控件间、
+  `LG`=内容组/模态 inset、`XL`=同区组间、`XXL`=section 间；垂直节奏表达
+  分组（标题↔说明 `XS`，说明↔下一组 ≥`MD`）。组件的 padding 归组件、
+  组件间的 gap 归父级，不双重 padding。
+- **例外登记**（记录在案的物理/平台值，改动需重新论证）：顶栏 34px 与
+  Windows caption 按钮（窗口 chrome 不随 rem）、CSD 缩放命中带 8px、
+  macOS 红绿灯留位 78px、终端网格几何与 `TERMINAL_GRID_PADDING`、
+  hairline（1px 线）、`status_chip` 的 5/1 内边距（紧贴文字的最小填充
+  比例）、卡片圆角与 `Card::title` 的 13px 设计值（卡标题独立语义）。
 
 ## 键盘与无障碍
 

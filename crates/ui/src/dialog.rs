@@ -13,7 +13,7 @@
 use std::rc::Rc;
 
 use gpui::prelude::*;
-use gpui::{AnyElement, App, Entity, Keystroke, Window, div, px};
+use gpui::{AnyElement, App, Entity, Keystroke, Window, div};
 
 use crate::card::Tone;
 use crate::input::TextInput;
@@ -198,7 +198,7 @@ impl ModalView for DialogModal {
     } else {
       tokens.fg_secondary
     };
-    let mut content = div().flex().flex_col().gap(px(8.)).child(
+    let mut content = div().flex().flex_col().gap(ui_rems(crate::space::MD)).child(
       div()
         .text_size(ui_rems(text::BODY))
         .text_color(gpui::rgb(message_color))

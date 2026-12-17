@@ -9,16 +9,17 @@ use gpui::{AnyElement, Div, Pixels, div, px, relative};
 
 use crate::text;
 use crate::theme::UiTokens;
-use crate::ui_rems;
+use crate::{radius, space, ui_rems};
 
 /// 卡片宽度按界面字号缩放：字号调大时内容等比变宽，固定像素会把内容挤爆。
 /// 默认根字号下等于 420px，与原固定宽度一致。
 const WIDTH: f32 = 420.0;
-/// 内容区左右内边距。full_content 模式下卡片不套内边距，自排版的分区
-/// （内部滚动容器）复用同一值，保证两种模式观感一致。
-pub const PADDING_X: f32 = 16.0;
+/// 内容区左右内边距（设计单位，`space::LG` 档）。full_content 模式下卡片
+/// 不套内边距，自排版的分区（内部滚动容器）复用同一值，保证两种模式观感
+/// 一致；外部消费（设置页/WSL 页的 pane）经 `ui_rems` 引用同值。
+pub const PADDING_X: f32 = 12.0;
 /// 内容区上下内边距，与 [`PADDING_X`] 同源同理。
-pub const PADDING_Y: f32 = 14.0;
+pub const PADDING_Y: f32 = 12.0;
 
 /// 卡片皮肤（ADR-044）：默认灰面板；警示/危险确认换边框与底色，内容布局不变。
 pub enum Tone {
@@ -114,7 +115,7 @@ impl Card {
     let tokens = &self.tokens;
     let (border, background) = self.tone.colors(tokens);
     // 圆角与分隔线的关系交给裁剪：线一直画到卡片边缘，不会被圆角切出缺口
-    let mut panel = div().rounded(px(10.));
+    let mut panel = div().rounded(ui_rems(radius::SURFACE));
     panel = match self.width {
       Some(width) => panel.w(width),
       None => panel.w(ui_rems(WIDTH)),
@@ -137,8 +138,8 @@ impl Card {
     if let Some(header) = self.header {
       panel = panel.child(
         div()
-          .px(px(PADDING_X))
-          .py(px(12.))
+          .px(ui_rems(PADDING_X))
+          .py(ui_rems(space::MD))
           .border_b_1()
           .border_color(gpui::rgb(tokens.border_divider))
           .child(header),
@@ -165,14 +166,14 @@ impl Card {
         // 滚到底时上下留白仍在
         div()
           .id("card-content")
-          .px(px(PADDING_X))
-          .py(px(PADDING_Y))
+          .px(ui_rems(PADDING_X))
+          .py(ui_rems(PADDING_Y))
           .flex_1()
           .min_h(px(0.))
           .overflow_y_scroll()
           .flex()
           .flex_col()
-          .gap(px(10.))
+          .gap(ui_rems(space::MD))
           .child(content)
           .into_any_element()
       });
@@ -180,23 +181,23 @@ impl Card {
     if let Some(footer) = self.footer {
       panel = panel.child(
         div()
-          .px(px(PADDING_X))
-          .pb(px(10.))
+          .px(ui_rems(PADDING_X))
+          .pb(ui_rems(space::MD))
           .flex()
           .flex_col()
-          .gap(px(4.))
+          .gap(ui_rems(space::XS))
           .child(footer),
       );
     }
     if let Some(actions) = self.actions {
       panel = panel.child(
         div()
-          .px(px(PADDING_X))
-          .py(px(12.))
+          .px(ui_rems(PADDING_X))
+          .py(ui_rems(space::MD))
           .border_t_1()
           .border_color(gpui::rgb(tokens.border_divider))
           .flex()
-          .gap(px(8.))
+          .gap(ui_rems(space::MD))
           .child(actions),
       );
     }

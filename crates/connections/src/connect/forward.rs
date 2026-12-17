@@ -6,7 +6,7 @@ use gpui::prelude::*;
 use gpui::{App, Context, Entity, Font, div, px};
 
 use zhimaterm_session::ForwardRule;
-use zhimaterm_ui::{icon, panel, ui_rems};
+use zhimaterm_ui::{icon, panel, text, ui_rems};
 
 use crate::forward_draft::{ForwardKind, ForwardRuleDraft};
 
@@ -136,7 +136,7 @@ pub(super) fn forward_rule_row(
     div()
       .w(px(52.))
       .flex_none()
-      .text_size(ui_rems(10.))
+      .text_size(ui_rems(text::CAPTION))
       .text_color(gpui::rgb(tokens.fg_muted))
       .child(text)
   };

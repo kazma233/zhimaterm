@@ -1059,13 +1059,13 @@ pub(crate) trait TextWidget: EntityInputHandler + Focusable + Render {
       .flex()
       .min_w(px(0.))
       // flex_1 只给多行框：它的职责是撑满定高父容器。单行框的声明高度
-      // 是 CONTROL_HEIGHT，根上挂 flex_1（basis 0）在自适应高度的列
+      // 是 size::SM 束的总高，根上挂 flex_1（basis 0）在自适应高度的列
       // 容器（input::field 这类）里会被内容最小高度接管，框缩到自然
       // 行高、与下拉框错位；宽度撑开由列容器的交叉轴 stretch 完成，
       // 不依赖 flex_1
       .when(multiline, |d| d.flex_1().h_full())
       .when(!multiline, |d| {
-        d.h(crate::ui_rems(crate::CONTROL_HEIGHT)).items_center()
+        d.h(crate::ui_rems(crate::size::SM.height)).items_center()
       })
       // 多行内容超出框高时裁剪,滚出视口的部分由滚动偏移控制
       .overflow_hidden()
@@ -1090,7 +1090,7 @@ pub(crate) trait TextWidget: EntityInputHandler + Focusable + Render {
       } else {
         gpui::rgb(border)
       })
-      .rounded(px(5.))
+      .rounded(crate::ui_rems(crate::radius::CONTROL_LG))
       .px(crate::ui_rems(super::PADDING_X))
       .py(crate::ui_rems(super::PADDING_Y))
       .line_height(crate::ui_rems(super::LINE_HEIGHT))

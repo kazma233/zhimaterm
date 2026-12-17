@@ -30,7 +30,7 @@ use zhimaterm_ui::scrollbar::Scrollbar;
 use zhimaterm_ui::select::{PopoverSide, anchored_popover, plain_select_popover, plain_select_row, select_backdrop};
 use zhimaterm_ui::text;
 use zhimaterm_ui::theme::{self, UiTokens};
-use zhimaterm_ui::{icon, space, ui_rems};
+use zhimaterm_ui::{icon, radius, space, ui_rems};
 
 /// 手动刷新按钮态的最短展示时间：加载通常毫秒级完成，短于此用户看不出
 /// 动作发生过。
@@ -1442,8 +1442,8 @@ impl WslManagerModal {
     div()
       .flex_1()
       .min_h(px(0.))
-      .px(px(zhimaterm_ui::card::PADDING_X))
-      .py(px(zhimaterm_ui::card::PADDING_Y))
+      .px(ui_rems(zhimaterm_ui::card::PADDING_X))
+      .py(ui_rems(zhimaterm_ui::card::PADDING_Y))
       .flex()
       .flex_col()
       .gap(px(10.))
@@ -1708,10 +1708,10 @@ impl WslManagerPage {
         .flex_none()
         .flex()
         .flex_col()
-        .gap(px(6.))
-        .px(px(10.))
-        .py(px(8.))
-        .rounded(px(6.))
+        .gap(ui_rems(space::SM))
+        .px(ui_rems(space::MD))
+        .py(ui_rems(space::SM))
+        .rounded(ui_rems(radius::CONTROL_LG))
         .border_1()
         .border_color(gpui::rgb(tokens.border_subtle))
         .bg(gpui::rgb(tokens.bg_row))
@@ -1719,7 +1719,7 @@ impl WslManagerPage {
           div()
             .flex()
             .items_center()
-            .gap(px(8.))
+            .gap(ui_rems(space::MD))
             .child(
               div()
                 .text_size(ui_rems(text::META))
@@ -1790,7 +1790,7 @@ impl WslManagerPage {
       let line = div()
         .flex()
         .items_center()
-        .gap(px(12.))
+        .gap(ui_rems(space::LG))
         .child(
           panel::clickable(tokens, ("wsl-row", index), move |_, window, cx| {
             edit_page.update(cx, |page, cx| page.open_distro_settings(edit_name.clone(), window, cx))
@@ -1799,12 +1799,12 @@ impl WslManagerPage {
           .min_w(px(0.))
           .flex()
           .flex_col()
-          .gap(px(2.))
+          .gap(ui_rems(space::XXS))
           .child(
             div()
               .flex()
               .items_center()
-              .gap(px(6.))
+              .gap(ui_rems(space::SM))
               .child(
                 div()
                   .text_size(ui_rems(text::BODY))
@@ -1841,19 +1841,19 @@ impl WslManagerPage {
       // 行卡片：主体一行
       div()
         .w_full()
-        .px(px(10.))
-        .py(px(8.))
-        .rounded(px(6.))
+        .px(ui_rems(space::MD))
+        .py(ui_rems(space::SM))
+        .rounded(ui_rems(radius::CONTROL_LG))
         .border_1()
         .border_color(gpui::rgb(tokens.border_subtle))
         .bg(gpui::rgb(tokens.bg_row))
         .flex()
         .flex_col()
-        .gap(px(8.))
+        .gap(ui_rems(space::SM))
         .child(line)
     });
 
-    div().flex().flex_col().gap(px(6.)).children(rows)
+    div().flex().flex_col().gap(ui_rems(space::SM)).children(rows)
   }
 
   /// 一行分发版的操作按钮组。

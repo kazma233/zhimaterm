@@ -94,10 +94,10 @@ impl ConnectModal {
       .id("saved-connections")
       .flex_1()
       .min_h(px(0.))
-      .p(px(10.))
+      .p(ui_rems(space::MD))
       .flex()
       .flex_col()
-      .gap(px(6.))
+      .gap(ui_rems(space::SM))
       .overflow_y_scroll();
     if let Some(message) = saved_error {
       // 读盘失败：没有列表可给，把原因讲清楚；「新建连接」照常能手动填
@@ -853,7 +853,7 @@ fn saved_row(
   let line = div()
     .flex()
     .items_center()
-    .gap(px(12.))
+    .gap(ui_rems(space::LG))
     .child(
       panel::clickable(tokens, ("connect-row", index), move |_, window, cx| {
         edit_saved(edit_index, window, cx)
@@ -862,7 +862,7 @@ fn saved_row(
       .min_w(px(0.))
       .flex()
       .flex_col()
-      .gap(px(2.))
+      .gap(ui_rems(space::XXS))
       .child(
         div()
           .overflow_hidden()
@@ -902,15 +902,15 @@ fn saved_row(
   // 行卡片：与 WSL 管理列表同一几何（内边距/圆角/描边/底色）
   div()
     .w_full()
-    .px(px(10.))
-    .py(px(8.))
-    .rounded(px(6.))
+    .px(ui_rems(space::MD))
+    .py(ui_rems(space::SM))
+    .rounded(ui_rems(radius::CONTROL_LG))
     .border_1()
     .border_color(gpui::rgb(tokens.border_subtle))
     .bg(gpui::rgb(tokens.bg_row))
     .flex()
     .flex_col()
-    .gap(px(8.))
+    .gap(ui_rems(space::SM))
     .child(line)
 }
 

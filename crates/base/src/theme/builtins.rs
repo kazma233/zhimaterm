@@ -40,6 +40,10 @@ const DEFAULT_UI: UiTokens = UiTokens {
   bg_success: 0x17352f,
   bg_warn: 0x362a1f,
   bg_danger: 0x5a2a2a,
+  fg_on_accent: 0xffffff,
+  fg_on_success: 0xffffff,
+  fg_on_warn: 0xffffff,
+  fg_on_danger: 0xffffff,
   border_default: 0x2a3742,
   border_control: 0x526679,
   border_subtle: 0x28333d,
@@ -680,20 +684,28 @@ mod tests {
   fn accent_filled_controls_keep_text_contrast_across_themes() {
     for theme in ALL {
       let ui = theme.tokens();
-      for (name, fill) in [
-        ("bg_accent", ui.bg_accent),
-        ("accent", ui.accent),
-        ("success", ui.success),
-        ("danger", ui.danger),
-        ("bg_danger", ui.bg_danger),
+      // token 化的彩底文字（fg_on_*，ADR-074）直接按各自承载底断言 4.5:1
+      for (name, fg, fill) in [
+        ("fg_on_accent", ui.fg_on_accent, ui.bg_accent),
+        ("fg_on_success", ui.fg_on_success, ui.bg_success),
+        ("fg_on_warn", ui.fg_on_warn, ui.bg_warn),
+        ("fg_on_danger", ui.fg_on_danger, ui.bg_danger),
       ] {
-        assert_contrast(
-          crate::theme::readable_on(fill),
-          fill,
-          4.5,
-          &format!("{} 的 {name}", theme.name),
-        );
+        assert_contrast(fg, fill, 4.5, &format!("{} 的 {name}", theme.name));
       }
     }
+  }
+
+  /// 手调 token 表里 fg_on_* 必须与 `readable_on(承载底)` 算出的值一致：
+  /// 算法是这些 token 的定义，手调值漂移说明基准抄错。
+  #[test]
+  fn default_ui_fg_on_matches_readable_on() {
+    assert_eq!(DEFAULT_UI.fg_on_accent, crate::theme::readable_on(DEFAULT_UI.bg_accent));
+    assert_eq!(
+      DEFAULT_UI.fg_on_success,
+      crate::theme::readable_on(DEFAULT_UI.bg_success)
+    );
+    assert_eq!(DEFAULT_UI.fg_on_warn, crate::theme::readable_on(DEFAULT_UI.bg_warn));
+    assert_eq!(DEFAULT_UI.fg_on_danger, crate::theme::readable_on(DEFAULT_UI.bg_danger));
   }
 }

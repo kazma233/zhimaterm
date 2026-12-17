@@ -28,14 +28,15 @@ use gpui::{div, px};
 
 use super::ui_rems;
 
-/// 输入框内边距（设计单位，随界面字号缩放——与 CONTROL_HEIGHT 同基，
-/// 字号变大时框与留白一起变大，不会出现文字挤边）。光标定位、点击命中
-/// 和 IME 候选窗位置经布局反查，不直接引用这里的值。
+/// 输入框内边距与行高（设计单位，随界面字号缩放——与 `size::SM` 束同源：
+/// pad_x/pad_y/line_height 与按钮、下拉触发器一致，同排并立必然等高，
+/// ADR-074）。光标定位、点击命中和 IME 候选窗位置经布局反查，不直接引用
+/// 这里的值。
 pub(crate) const PADDING_X: f32 = 6.0;
 pub(crate) const PADDING_Y: f32 = 3.0;
 
 /// 文本行高（设计单位，随界面字号缩放）：单行控件垂直居中，多行逐行排布。
-pub(crate) const LINE_HEIGHT: f32 = 17.0;
+pub(crate) const LINE_HEIGHT: f32 = 16.0;
 
 /// 表单里统一用的输入字号（界面设计单位，按窗口 rem 根换算成像素）。
 pub const FONT_SIZE: f32 = 12.0;

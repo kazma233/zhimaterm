@@ -19,11 +19,11 @@ use crate::{popover_shadow, radius, space};
 
 /// 菜单固定宽度：条目都是短词，给足中文四字加余量即可。
 const MENU_WIDTH: f32 = 120.0;
-/// 单条高度的估算值：文字行高加上下内边距。只用于「会不会顶出容器」的夹取，
-/// 实际行高由内容决定。
-const ITEM_HEIGHT: f32 = 27.0;
-/// 分隔线高度估算：1px 线 + 上下各 3px 外边距。
-const SEPARATOR_HEIGHT: f32 = 7.0;
+/// 单条高度的估算值：文字行高（META）加上下内边距。只用于「会不会顶出容器」
+/// 的夹取，实际行高由内容决定。
+const ITEM_HEIGHT: f32 = 23.0;
+/// 分隔线高度估算：1px 线 + 上下各 2px 外边距。
+const SEPARATOR_HEIGHT: f32 = 5.0;
 /// 浮层上下各 4px 的内边距合计。
 const MENU_PADDING: f32 = 8.0;
 
@@ -214,9 +214,9 @@ pub fn context_menu(
       MenuEntry::Item(item) => div()
         .id(("menu-item", index))
         .flex_none()
-        .px(px(space::MD))
-        .py(px(space::XS))
-        .rounded(px(radius::CONTROL))
+        .px(ui_rems(space::MD))
+        .py(ui_rems(space::XS))
+        .rounded(ui_rems(radius::CONTROL))
         .role(Role::MenuItem)
         .aria_label(item.label.clone())
         .text_size(ui_rems(text::META))
@@ -230,8 +230,8 @@ pub fn context_menu(
         .into_any_element(),
       MenuEntry::Separator => div()
         .flex_none()
-        .mx(px(6.))
-        .my(px(3.))
+        .mx(ui_rems(space::SM))
+        .my(ui_rems(space::XXS))
         .h(px(1.))
         .bg(gpui::rgb(tokens.border_divider))
         .into_any_element(),

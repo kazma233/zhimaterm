@@ -14,7 +14,7 @@ use gpui::{AnyElement, App, Keystroke, Window, div, px};
 use zhimaterm_session::{ForwardId, ForwardRule};
 use zhimaterm_ui::input;
 use zhimaterm_ui::overlay::{KeyHandling, ModalView, Species};
-use zhimaterm_ui::{WindowAction, card, panel, ui_rems};
+use zhimaterm_ui::{WindowAction, card, panel, text, ui_rems};
 
 use crate::forward_draft::{ForwardKind, ForwardRuleDraft};
 
@@ -136,7 +136,7 @@ impl ModalView for ForwardModal {
       div()
         .w(px(52.))
         .flex_none()
-        .text_size(ui_rems(10.))
+        .text_size(ui_rems(text::CAPTION))
         .text_color(gpui::rgb(tokens.fg_muted))
         .child(text)
     };

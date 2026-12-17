@@ -18,6 +18,7 @@ use zhimaterm_ui::panel;
 use zhimaterm_ui::text;
 use zhimaterm_ui::theme::UiTokens;
 use zhimaterm_ui::ui_rems;
+use zhimaterm_ui::{radius, space};
 
 /// 快捷键参考模态（ADR-044 接入统一浮层栈）：只读提示，不提供自定义。数据与
 /// 实际 keymap 绑定同源（`input::shortcut_reference`），表改了这里自动跟着变；
@@ -157,8 +158,19 @@ pub fn render_session_list(
     .min_h(px(0.))
     .flex()
     .flex_col()
-    .child(div().px(px(6.)).pt(px(8.)).pb(px(6.)).child(search))
-    .children(error.map(|message| div().px(px(6.)).pb(px(6.)).child(panel::error_line(tokens, message))))
+    .child(
+      div()
+        .px(ui_rems(space::SM))
+        .pt(ui_rems(space::SM))
+        .pb(ui_rems(space::SM))
+        .child(search),
+    )
+    .children(error.map(|message| {
+      div()
+        .px(ui_rems(space::SM))
+        .pb(ui_rems(space::SM))
+        .child(panel::error_line(tokens, message))
+    }))
     // 滚动需要一个稳定的元素 id（滚动位置挂在元素状态上）
     .child(
       div()
@@ -170,7 +182,7 @@ pub fn render_session_list(
         .flex_1()
         .min_h(px(0.))
         .overflow_y_scroll()
-        .px(px(6.))
+        .px(ui_rems(space::SM))
         .children(rows),
     )
 }
@@ -185,12 +197,12 @@ pub fn header_button(
   on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
   panel::clickable_named(tokens, id, label, on_click)
-    .w(px(26.))
-    .h(px(22.))
+    .w(ui_rems(24.))
+    .h(ui_rems(20.))
     .flex()
     .items_center()
     .justify_center()
-    .rounded(px(5.))
+    .rounded(ui_rems(radius::CONTROL_LG))
     .text_color(gpui::rgb(tokens.fg_secondary))
     .hover(|style| style.bg(gpui::rgb(tokens.bg_hover)))
 }
@@ -209,13 +221,13 @@ pub fn render_sidebar_row(tokens: &UiTokens, label: &str, active: bool, exited: 
   };
   div()
     .w_full()
-    .mb(px(2.))
-    .px(px(8.))
-    .py(px(6.))
-    .rounded(px(5.))
+    .mb(ui_rems(space::XXS))
+    .px(ui_rems(space::MD))
+    .py(ui_rems(space::XS))
+    .rounded(ui_rems(radius::CONTROL_LG))
     .flex()
     .items_center()
-    .gap_x(px(6.))
+    .gap_x(ui_rems(space::SM))
     .bg(gpui::rgb(row_bg))
     .hover(move |style| style.bg(gpui::rgb(row_hover_bg)))
     // 告警在标题之前，仅图标（flex_none 不吃标题宽度）；SVG 跟随主题语义色
@@ -227,11 +239,11 @@ pub fn render_sidebar_row(tokens: &UiTokens, label: &str, active: bool, exited: 
       div()
         .flex_1()
         .min_w(px(0.))
-        .h(ui_rems(30.))
+        .h(ui_rems(28.))
         .flex()
         .flex_col()
         .justify_center()
-        .line_height(ui_rems(15.))
+        .line_height(ui_rems(14.))
         .line_clamp(2)
         .text_size(ui_rems(text::BODY))
         .text_color(gpui::rgb(if exited { tokens.fg_muted } else { tokens.fg_value }))

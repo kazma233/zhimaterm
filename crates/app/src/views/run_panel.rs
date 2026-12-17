@@ -12,7 +12,7 @@ use gpui::{div, px};
 use zhimaterm_session::{LangStatus, MonitorSample};
 use zhimaterm_ui::text;
 use zhimaterm_ui::theme::UiTokens;
-use zhimaterm_ui::{human_bytes, human_rate, panel, ui_rems};
+use zhimaterm_ui::{human_bytes, human_rate, panel, space, ui_rems};
 
 /// 迷你图槽位数：2 秒一拍 × 30 拍 = 最近 1 分钟。历史容量与它同源。
 pub const SPARKLINE_SLOTS: usize = 30;
@@ -44,16 +44,16 @@ pub fn render_monitor(
     .flex_1()
     .min_h(px(0.))
     .overflow_y_scroll()
-    .p(px(10.))
+    .p(ui_rems(space::MD))
     .flex()
     .flex_col()
-    .gap(px(10.));
+    .gap(ui_rems(space::MD));
 
   body = body.child(
     div()
       .flex()
       .items_center()
-      .gap(px(6.))
+      .gap(ui_rems(space::SM))
       .child(
         div()
           .flex_none()

@@ -14,8 +14,9 @@ use std::time::Duration;
 use gpui::prelude::*;
 use gpui::{ClickEvent, ElementId, FocusHandle, MouseButton, Role, SharedString, Window, div, px};
 
+use crate::size::{SM, StyledControlSize};
 use crate::text;
-use crate::theme::{UiTokens, readable_on};
+use crate::theme::UiTokens;
 use crate::tooltip;
 use crate::{focus_ring, radius, space, ui_rems};
 
@@ -62,9 +63,9 @@ pub fn row_action(
   on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
   clickable(tokens, id, on_click)
-    .px(px(space::SM))
-    .py(px(space::XXS))
-    .rounded(px(radius::CONTROL))
+    .px(ui_rems(space::SM))
+    .py(ui_rems(space::XXS))
+    .rounded(ui_rems(radius::CONTROL))
     .text_size(ui_rems(text::META))
     .text_color(gpui::rgb(color))
     .hover(move |style| {
@@ -196,7 +197,7 @@ pub fn dialog_actions(
     .w_full()
     .flex()
     .items_center()
-    .gap(px(8.))
+    .gap(ui_rems(space::MD))
     .children(actions)
     .child(div().flex_1())
     .children(cancel)
@@ -259,14 +260,15 @@ pub fn primary_button_enabled(
     .bg(gpui::rgb(tokens.bg_accent))
     .border_color(gpui::rgb(tokens.bg_accent))
     // 彩底文字按填充色亮度选绝对深/浅端：主题 accent 从亮青到浅珊瑚都有，
-    // 固定用 accent 或 fg 都会在某套主题上失守
-    .text_color(gpui::rgb(readable_on(tokens.bg_accent)));
+    // 固定用 accent 或 fg 都会在某套主题上失守——取值已固化为主题 token
+    // （fg_on_accent，ADR-074），消费方不再现算
+    .text_color(gpui::rgb(tokens.fg_on_accent));
   if enabled {
     button
       .hover(|style| {
         style
           .border_color(gpui::rgb(tokens.accent))
-          .text_color(gpui::rgb(readable_on(tokens.bg_accent)))
+          .text_color(gpui::rgb(tokens.fg_on_accent))
       })
       .active(|style| style.border_color(gpui::rgb(tokens.fg_bright)))
   } else {
@@ -366,14 +368,15 @@ pub fn danger_button_enabled(
     .aria_label(label.to_owned())
     .bg(gpui::rgb(tokens.bg_danger))
     .border_color(gpui::rgb(tokens.bg_danger))
-    // 与主按钮同一口径：红底在浅色主题里是浅红，固定中间调会失守
-    .text_color(gpui::rgb(readable_on(tokens.bg_danger)));
+    // 与主按钮同一口径：红底文字取主题 token（fg_on_danger），浅色主题
+    // 的浅红底上同样成立
+    .text_color(gpui::rgb(tokens.fg_on_danger));
   if enabled {
     button
       .hover(|style| {
         style
           .border_color(gpui::rgb(tokens.danger_text))
-          .text_color(gpui::rgb(readable_on(tokens.bg_danger)))
+          .text_color(gpui::rgb(tokens.fg_on_danger))
       })
       .active(|style| style.border_color(gpui::rgb(tokens.fg_bright)))
   } else {
@@ -405,9 +408,9 @@ pub fn menu_item(
   })
   .w_full()
   .flex_none()
-  .px(px(space::MD))
-  .py(px(space::XS))
-  .rounded(px(radius::CONTROL))
+  .px(ui_rems(space::MD))
+  .py(ui_rems(space::XS))
+  .rounded(ui_rems(radius::CONTROL))
   .role(Role::MenuItem)
   .aria_label(label.to_owned())
   .when(!enabled, |item| item.aria_description("当前不可用"))
@@ -430,8 +433,8 @@ pub fn menu_item(
 /// 键位标记：灰底小方块，一眼能看出"按哪个键"。按钮与快捷键参考模态共用。
 pub fn key_badge(tokens: &UiTokens, text: &str) -> gpui::Div {
   div()
-    .px(px(4.))
-    .rounded(px(3.))
+    .px(ui_rems(space::XS))
+    .rounded(ui_rems(radius::BADGE))
     .bg(gpui::rgb(tokens.bg_badge))
     .text_color(gpui::rgb(tokens.fg_badge))
     .text_size(ui_rems(text::CAPTION))
@@ -455,9 +458,9 @@ pub fn segmented(
     .flex()
     .flex_none()
     .items_center()
-    .p(px(2.))
-    .gap(px(2.))
-    .rounded(px(5.))
+    .p(ui_rems(space::XXS))
+    .gap(ui_rems(space::XXS))
+    .rounded(ui_rems(radius::CONTROL_LG))
     .bg(gpui::rgb(tokens.bg_row))
     .children(options.iter().enumerate().map(|(index, label)| {
       let selected = index == selected;
@@ -468,14 +471,14 @@ pub fn segmented(
       .role(Role::RadioButton)
       .aria_label((*label).to_owned())
       .aria_selected(selected)
-      .px(px(8.))
-      .py(px(3.))
-      .rounded(px(4.))
+      .px(ui_rems(space::MD))
+      .py(ui_rems(space::XXS))
+      .rounded(ui_rems(radius::CONTROL))
       .text_size(ui_rems(text::META))
       .when(selected, |segment| {
         segment
           .bg(gpui::rgb(tokens.bg_accent))
-          .text_color(gpui::rgb(readable_on(tokens.bg_accent)))
+          .text_color(gpui::rgb(tokens.fg_on_accent))
       })
       .when(!selected, |segment| {
         segment
@@ -556,24 +559,22 @@ pub fn checkbox(
     })
     .flex()
     .flex_col()
-    .gap(px(3.))
+    .gap(ui_rems(space::XS))
     .child(
       div()
         .flex()
         .items_center()
-        .gap(px(8.))
+        .gap(ui_rems(space::MD))
         .child(
           box_style(div())
             .flex_none()
             .w(ui_rems(text::TITLE))
             .h(ui_rems(text::TITLE))
-            .rounded(px(4.))
+            .rounded(ui_rems(radius::CONTROL))
             .flex()
             .items_center()
             .justify_center()
-            .when(checked, |it| {
-              it.child(crate::icon::check(10., readable_on(tokens.bg_accent)))
-            }),
+            .when(checked, |it| it.child(crate::icon::check(10., tokens.fg_on_accent))),
         )
         .child(
           // 控件标签档（11rem，与各表单开关行的标题一致）——不是卡片标题
@@ -609,17 +610,14 @@ fn button(
       on_click(event, window, cx);
     }
   })
-  // 内边距走 ui_rems（与文字、输入框同口径）：界面字号调大时留白跟着缩放，
-  // 不会出现文字变大而框不动；py 与输入框同值，自然高度落在 CONTROL_HEIGHT
-  // 一带，动作区里按钮与上方的输入框同排不再胖一圈
-  .px(ui_rems(text::CAPTION))
-  .py(ui_rems(3.))
-  .rounded(px(radius::CONTROL_LG))
+  // 尺寸走 SM 束（ADR-074）：内边距/行高/字号/圆角与输入框同源，同排等高
+  // 由束定义承担（16 行框 + 2×3 内边距 + 2×边框 = 24）；
+  .control_size(SM)
+  .control_height(SM)
   .border_1()
   .flex()
   .items_center()
-  .gap(px(space::XS))
-  .text_size(ui_rems(text::BODY))
+  .gap(ui_rems(SM.gap))
   .when(!enabled, |button| button.opacity(0.55).aria_description("当前不可用"))
   .child(label.to_owned());
 
@@ -654,9 +652,9 @@ pub enum StatusTone {
 pub fn status_chip(tokens: &UiTokens, label: &str, tone: StatusTone) -> gpui::Div {
   let (background, foreground) = match tone {
     StatusTone::Neutral => (tokens.bg_input, tokens.fg_secondary),
-    StatusTone::Success => (tokens.bg_success, readable_on(tokens.bg_success)),
-    StatusTone::Warn => (tokens.bg_warn, readable_on(tokens.bg_warn)),
-    StatusTone::Danger => (tokens.bg_danger, readable_on(tokens.bg_danger)),
+    StatusTone::Success => (tokens.bg_success, tokens.fg_on_success),
+    StatusTone::Warn => (tokens.bg_warn, tokens.fg_on_warn),
+    StatusTone::Danger => (tokens.bg_danger, tokens.fg_on_danger),
   };
   div()
     .flex_none()
@@ -676,7 +674,7 @@ pub fn section_header(tokens: &UiTokens, title: &str, note: Option<&str>) -> gpu
   div()
     .flex()
     .items_center()
-    .gap(px(6.))
+    .gap(ui_rems(space::SM))
     .child(
       div()
         .text_size(ui_rems(text::META))

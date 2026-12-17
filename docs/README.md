@@ -97,6 +97,7 @@
 - [ADR-071：设置模态的分类导航与左右分栏](decisions/071-settings-section-navigation.md)：左栏五类（字体 / 终端 / 新会话 / 会话记录 / Agent hooks）、右栏只画当前分类；单表单单「应用」（有改动才高亮，应用后不关模态）；切分类收下拉、焦点环只含本页、各页滚动位置独立；左栏按标签页语义持焦、↑/↓ 换分类；校验失败切到出错页；「恢复本页默认」在页尾、只重置当前分类；Agent hooks 页按状态先行（彩色状态标签、按状态出现的动作、未检测到提示）；修订 ADR-043 §3。2026-12-06 修订：静态说明收进标签/标题后的说明按钮，悬停展示；左栏导航持焦不画焦点边框。
 - [ADR-072：界面语义基座与设计规范](decisions/072-ui-semantics-and-design-system.md)：`clickable` 成为键盘语义基座（焦点环、Enter/Space、鼠标不抢焦点）、SVG 图标替代文字字形/emoji、`LINK_CURSOR` 只给外部链接、macOS 完整应用菜单、间距/圆角/动效尺度、`bg_pressed` 与 `SharedString` 标题；设置页复选框/下拉/后端单选进入 Tab 环并按焦点分派 Enter，SFTP 列表虚拟化且下载/重命名有 D/R 键盘入口；调试构建提供组件 gallery；Agent hooks 行内动作也可键盘到达。
 - [ADR-073：SSH 连接编辑模态分页与每条连接的行为设置](decisions/073-ssh-connection-behavior-settings.md)：编辑模态改为顶部 tab，一页一类、各页独立滚动、校验失败只打 tab 红点不切页；删除收进标题行「⋯」菜单；删除「保存并连接」，跳板密码改会话内询问、私钥口令列为 agent 限制；新增每条连接的保活 / 重连 / 整次连接超时 / TERM / 压缩与备注，默认 30s / 5 次 / 45s、旧档兼容、只影响下次连接。2026-12-11 修订 ADR-013/020/048；2026-12-12 修订：自动打开 SFTP 开关退役、目标页并入认证页（四个 tab）、连接名称退役。
+- [ADR-074：界面尺寸束与默认紧凑密度](decisions/074-ui-size-bundles-and-compact-density.md)：`ui::size::ControlSize` 三档（XS 20 / SM 24 默认 / MD 28）把高度、内边距、行高、字号、图标、gap、圆角定成一束，等高契约由束定义承担（`CONTROL_HEIGHT` 废除）；tiny 是出厂默认档而非可选乘数，字号与命中区下限不进密度；行密度表（侧栏行 44→37、行卡 50→42、Card chrome 收紧）；彩底文字 token 化（`fg_on_*`）；`px(档位)`/`ui_rems(档位)` 双轨清理与主题入口等高失配修复。
 
 ## 背景与调研（`context/`）
 

@@ -100,6 +100,15 @@ pub struct UiTokens {
   pub danger: u32,
   /// 危险文字：在面板底上保证 4.5:1 的按背景调整色
   pub danger_text: u32,
+  // —— 彩底文字（同一底色语义在所有页面的文字色必须同源，ADR-074）——
+  /// 主按钮/选中段/勾选框这类强调色底上的文字与图形
+  pub fg_on_accent: u32,
+  /// 成功色底（开启态开关、成功 chip）上的文字
+  pub fg_on_success: u32,
+  /// 警示色底上的文字
+  pub fg_on_warn: u32,
+  /// 危险色底（危险主按钮、危险 chip）上的文字
+  pub fg_on_danger: u32,
   // —— 叠加（0xRRGGBBAA，alpha 在低字节）——
   /// 模态遮罩
   pub overlay: u32,
@@ -214,6 +223,13 @@ pub fn derive_tokens(scheme: &ColorScheme) -> UiTokens {
 
   let on = |t: f32| mix(fg, bg, t);
 
+  // 彩底文字按填充亮度取绝对深/浅端（readable_on 的语义固化成 token）：
+  // 消费方不再各处现算，同一底色语义在所有页面同源
+  let bg_accent = mix(accent, bg, 0.72);
+  let bg_success = mix(success, bg, 0.85);
+  let bg_warn = mix(warn, bg, 0.85);
+  let bg_danger = mix(danger, bg, 0.75);
+
   UiTokens {
     bg_root: mix(bg, away, 0.25),
     bg_terminal: bg,
@@ -229,10 +245,10 @@ pub fn derive_tokens(scheme: &ColorScheme) -> UiTokens {
     bg_tab_active: mix(bg, fg, 0.27),
     bg_badge: mix(bg, fg, 0.075),
     bg_alert: mix(bg, fg, 0.06),
-    bg_accent: mix(accent, bg, 0.72),
-    bg_success: mix(success, bg, 0.85),
-    bg_warn: mix(warn, bg, 0.85),
-    bg_danger: mix(danger, bg, 0.75),
+    bg_accent,
+    bg_success,
+    bg_warn,
+    bg_danger,
     border_default: mix(bg, fg, 0.17),
     // 控件边界是识别字段的唯一线索：0.40 起在深色 Default 上约 3.1:1
     border_control: mix(bg, fg, 0.40),
@@ -263,6 +279,10 @@ pub fn derive_tokens(scheme: &ColorScheme) -> UiTokens {
     danger,
     // 面板底是错误文字最常见的承载面；更暗/更亮的根底上对比只会更高
     danger_text: readable_tint(danger, bg_panel, 4.5),
+    fg_on_accent: readable_on(bg_accent),
+    fg_on_success: readable_on(bg_success),
+    fg_on_warn: readable_on(bg_warn),
+    fg_on_danger: readable_on(bg_danger),
     overlay: with_alpha(0x000000, 0xa8),
     // 落影是环境遮蔽：纯黑物理直觉；深色界面层级差小，落影要更重才读得出
     shadow_popover: with_alpha(0x000000, if is_dark { 0x8c } else { 0x40 }),
@@ -355,6 +375,10 @@ mod tests {
       ("warn_strong", hand.warn_strong, derived.warn_strong),
       ("danger", hand.danger, derived.danger),
       ("danger_text", hand.danger_text, derived.danger_text),
+      ("fg_on_accent", hand.fg_on_accent, derived.fg_on_accent),
+      ("fg_on_success", hand.fg_on_success, derived.fg_on_success),
+      ("fg_on_warn", hand.fg_on_warn, derived.fg_on_warn),
+      ("fg_on_danger", hand.fg_on_danger, derived.fg_on_danger),
       ("overlay", hand.overlay, derived.overlay),
       ("shadow_popover", hand.shadow_popover, derived.shadow_popover),
       ("input_selection", hand.input_selection, derived.input_selection),

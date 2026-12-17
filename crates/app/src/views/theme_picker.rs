@@ -156,13 +156,14 @@ pub fn entry(tokens: &UiTokens, picker: &ThemePicker, actions: &PickerActions, c
     .capture_any_mouse_down(|_, window, _| window.prevent_default())
     .focus_visible(|style| style.shadow(focus_ring(tokens)))
     .flex_none()
-    // 与会话入口显式等高（ACTION_ENTRY_HEIGHT）：色板高度不随内容自然变化，
-    // hover 高亮框和左边的会话按钮保持一致的边距
-    .h(px(zhimaterm_ui::ACTION_ENTRY_HEIGHT))
+    // 与会话入口显式等高（ACTION_ENTRY_HEIGHT 经 ui_rems 缩放）：色板高度
+    // 不随内容自然变化，hover 高亮框和左边的会话按钮保持一致的边距。
+    // 设计单位必须过 ui_rems——根字号非默认值时 px() 会让两个入口失配
+    .h(ui_rems(zhimaterm_ui::ACTION_ENTRY_HEIGHT))
     .flex()
     .items_center()
-    .px(px(2.))
-    .rounded(px(4.))
+    .px(ui_rems(zhimaterm_ui::space::XXS))
+    .rounded(ui_rems(zhimaterm_ui::radius::CONTROL))
     .hover(|style| style.bg(gpui::rgb(tokens.bg_hover)))
     .on_click({
       let toggle = actions.toggle.clone();
@@ -247,12 +248,12 @@ fn row(
     .aria_selected(active)
     .w_full()
     .flex_none()
-    .px(px(8.))
-    .py(px(5.))
-    .rounded(px(5.))
+    .px(ui_rems(zhimaterm_ui::space::MD))
+    .py(ui_rems(zhimaterm_ui::space::XS))
+    .rounded(ui_rems(zhimaterm_ui::radius::CONTROL_LG))
     .flex()
     .items_center()
-    .gap_x(px(7.))
+    .gap_x(ui_rems(zhimaterm_ui::space::SM))
     .bg(gpui::rgb(background))
     .hover(|style| style.bg(gpui::rgb(tokens.bg_hover)))
     .on_click({

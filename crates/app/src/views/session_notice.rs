@@ -5,14 +5,14 @@
 //! LANG、转发失败）在侧栏「运行」段，动作回执走窗口级 toast。
 
 use gpui::prelude::*;
-use gpui::{App, Entity, Window, div, px};
+use gpui::{App, Entity, Window, div};
 
 use zhimaterm_session::TrustRequest;
 use zhimaterm_ui::WindowAction;
 use zhimaterm_ui::input::TextInput;
 use zhimaterm_ui::text;
 use zhimaterm_ui::theme::UiTokens;
-use zhimaterm_ui::{panel, ui_rems};
+use zhimaterm_ui::{panel, space, ui_rems};
 
 /// 自动重连的展示数据；剩余秒数由每秒时钟现算。
 #[derive(Clone, Copy)]
@@ -46,11 +46,11 @@ fn block(tokens: &UiTokens, tone: Tone) -> gpui::Div {
     .border_t_1()
     .border_color(gpui::rgb(border))
     .bg(gpui::rgb(background))
-    .px(px(14.))
-    .py(px(10.))
+    .px(ui_rems(space::LG))
+    .py(ui_rems(space::MD))
     .flex()
     .flex_col()
-    .gap(px(8.))
+    .gap(ui_rems(space::MD))
     .whitespace_normal()
     .text_size(ui_rems(text::BODY))
     .text_color(gpui::rgb(tokens.fg))
@@ -72,7 +72,7 @@ fn body(tokens: &UiTokens, text: &str) -> gpui::Div {
 }
 
 fn actions_row() -> gpui::Div {
-  div().w_full().flex().items_center().flex_wrap().gap(px(8.))
+  div().w_full().flex().items_center().flex_wrap().gap(ui_rems(space::MD))
 }
 
 /// 连接中：来源与已等待秒数。长主机名换行，不省略。

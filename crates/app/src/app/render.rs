@@ -23,7 +23,7 @@ use zhimaterm_ui::keys::{
 use zhimaterm_ui::menu;
 use zhimaterm_ui::overlay::{KeyHandling, overlay_host};
 use zhimaterm_ui::text;
-use zhimaterm_ui::{panel, ui_rems};
+use zhimaterm_ui::{panel, radius, space, ui_rems};
 
 use super::modals::theme_picker_actions;
 use super::{SidebarSegment, Tab, ZhimaTermApp};
@@ -440,9 +440,9 @@ impl Render for ZhimaTermApp {
       .flex_none()
       .flex()
       .items_center()
-      .p(px(2.))
-      .gap(px(2.))
-      .rounded(px(5.))
+      .p(ui_rems(space::XXS))
+      .gap(ui_rems(space::XXS))
+      .rounded(ui_rems(radius::CONTROL_LG))
       .bg(gpui::rgb(tokens.bg_row));
     for (value, label, badge) in [
       (SidebarSegment::Sessions, "会话", false),
@@ -459,17 +459,17 @@ impl Render for ZhimaTermApp {
         .role(Role::RadioButton)
         .aria_label(label)
         .aria_selected(active)
-        .px(px(8.))
-        .py(px(3.))
-        .rounded(px(4.))
+        .px(ui_rems(space::MD))
+        .py(ui_rems(space::XXS))
+        .rounded(ui_rems(radius::CONTROL))
         .text_size(ui_rems(text::META))
         .flex()
         .items_center()
-        .gap(px(4.))
+        .gap(ui_rems(space::XS))
         .when(active, |segment| {
           segment
             .bg(gpui::rgb(tokens.bg_accent))
-            .text_color(gpui::rgb(zhimaterm_ui::theme::readable_on(tokens.bg_accent)))
+            .text_color(gpui::rgb(tokens.fg_on_accent))
         })
         .when(!active, |segment| {
           segment
@@ -490,9 +490,9 @@ impl Render for ZhimaTermApp {
     let mut sidebar_header = div()
       .flex()
       .items_center()
-      .gap_x(px(4.))
-      .px(px(8.))
-      .py(px(6.))
+      .gap_x(ui_rems(space::XS))
+      .px(ui_rems(space::MD))
+      .py(ui_rems(space::XS))
       .border_b_1()
       .border_color(gpui::rgb(tokens.border_subtle))
       .child(segments)

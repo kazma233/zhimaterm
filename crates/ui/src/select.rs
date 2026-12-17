@@ -16,8 +16,9 @@ use gpui::{
 };
 
 use crate::scrollbar::Scrollbar;
+use crate::size::StyledControlSize;
 use crate::theme::UiTokens;
-use crate::{CONTROL_HEIGHT, focus_ring, icon, popover_shadow, radius, space, text, ui_rems};
+use crate::{focus_ring, icon, popover_shadow, radius, space, text, ui_rems};
 
 /// 选择框 bounds 槽位：渲染帧写入，展开的浮层按它定位。
 type BoundsSlot = Rc<Cell<Bounds<Pixels>>>;
@@ -83,13 +84,10 @@ fn select_row_with(
     .relative()
     .flex()
     .items_center()
-    .h(ui_rems(CONTROL_HEIGHT))
-    .gap_x(ui_rems(space::SM))
-    // 内边距与输入框同基（ui_rems，随界面字号缩放）：两者是同排等高契约，
-    // 留白比例也要一致
-    .px(ui_rems(space::SM))
-    .py(ui_rems(space::XXS))
-    .rounded(px(radius::CONTROL_LG))
+    // 与输入框同排等高（ADR-074）：同一 SM 束，显式总高 + 束内边距/行高
+    .control_height(crate::size::SM)
+    .control_size(crate::size::SM)
+    .gap_x(ui_rems(crate::size::SM.gap))
     .border_1()
     .border_color(gpui::rgb(tokens.border_control))
     .bg(gpui::rgb(tokens.bg_input))
@@ -105,14 +103,13 @@ fn select_row_with(
       div()
         .flex_1()
         .min_w(px(0.))
-        .text_size(ui_rems(text::BODY))
         .text_color(gpui::rgb(tokens.fg))
         .child(label.to_owned()),
     ))
     .child(if open {
-      icon::chevron_up(10., tokens.fg_muted).into_any_element()
+      icon::chevron_up(crate::size::SM.icon, tokens.fg_muted).into_any_element()
     } else {
-      icon::chevron_down(10., tokens.fg_muted).into_any_element()
+      icon::chevron_down(crate::size::SM.icon, tokens.fg_muted).into_any_element()
     })
     // 记录这一行的窗口 bounds：展开的浮层按它定位到正下方
     .child(crate::canvas::bounds_recorder(bounds_slot.clone()))
@@ -444,7 +441,7 @@ fn option_row(
     .gap_x(ui_rems(space::SM))
     .px(ui_rems(space::SM))
     .py(ui_rems(space::XS))
-    .rounded(px(radius::CONTROL))
+    .rounded(ui_rems(radius::CONTROL))
     .bg(gpui::rgb(if selected { tokens.bg_accent } else { tokens.bg_row }))
     // 键盘高亮与鼠标 hover 同一档底色（bg_hover，列表悬停语义，侧栏/
     // theme_picker 同款）：行自带 bg_row 底，bg_row_hover 与它只差 0.005
@@ -621,7 +618,7 @@ mod tests {
     assert_eq!(popover.size.width, px(270.), "实际宽度由行内容决定，min_width 只是下限");
   }
 
-  /// 单行控件等高契约（CONTROL_HEIGHT）：收起下拉与文本输入框同排并立时
+  /// 单行控件等高契约（size::SM 束，ADR-074）：收起下拉与文本输入框同排并立时
   /// 渲染高度必须一致，否则同一行/相邻行的控件底缘错位。按设置表单的
   /// 「标签 + 控件」列同构摆放，量的是最终布局不是组件声明。
   #[gpui::test]
