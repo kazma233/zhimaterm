@@ -1062,9 +1062,11 @@ struct HookRow {
   path: String,
   /// 状态说明：部分安装缺哪些事件、配置冲突的原因
   detail: Option<String>,
-  /// 装之前要知道的事（Codex 装完还要信任一次）；装好之后不再显示
+  /// 装之前要知道的事（Codex 装完还要信任一次）：收进整行 tooltip，
+  /// 悬停才可见；装好之后不再显示
   caveat: Option<&'static str>,
-  /// 本机没检测到这个工具（配置目录与命令都没找到）：只作提示，仍可显式安装
+  /// 本机没检测到这个工具（配置目录与命令都没找到）：路径标危险色，
+  /// 仍可显式安装
   detected: bool,
   /// 这一状态下有意义的动作
   actions: &'static [HookAction],
@@ -1128,9 +1130,10 @@ fn hook_rows(
     .collect()
 }
 
-/// 一个工具的行：名称（+ 未检测到）与行尾动作同一行，其下是配置文件路径
-/// 与状态说明。安装状态不设标签——右侧按钮（安装/修复+卸载/卸载）与说明行
-/// 已表达状态。行本身不带边框与底色——四个工具共用外面那张卡
+/// 一个工具的行：名称与行尾动作同一行，其下是配置文件路径与状态说明。
+/// 安装状态不设标签——右侧按钮（安装/修复+卸载/卸载）与说明行已表达状态；
+/// 未检测到该工具时配置路径标危险色代替文字提示，装前提醒（Codex 信任）
+/// 收进整行 tooltip。行本身不带边框与底色——四个工具共用外面那张卡
 /// （见 [`SettingsModal::agent_hooks_fields`]），行间用卡片内分隔线；安装会
 /// 改工具自己的配置，卸载只删本应用写入的 handler。
 fn hook_row(
@@ -1150,12 +1153,6 @@ fn hook_row(
         .text_color(gpui::rgb(tokens.fg_value))
         .child(row.tool.label()),
     )
-    .children((!row.detected).then(|| {
-      div()
-        .text_size(ui_rems(text::CAPTION))
-        .text_color(gpui::rgb(tokens.fg_faint))
-        .child("未检测到")
-    }))
     .child(div().flex_1())
     .children(row.actions.iter().enumerate().map(|(action_index, action)| {
       let (id, label, color, danger) = match action {
@@ -1193,7 +1190,13 @@ fn hook_row(
     .children((!row.path.is_empty()).then(|| {
       div()
         .text_size(ui_rems(text::CAPTION))
-        .text_color(gpui::rgb(tokens.fg_muted))
+        // 未检测到（配置目录与命令都没找到）时路径标危险色：装不上的
+        // 根因多半在这条路径，文字提示「未检测到」由页首说明承担
+        .text_color(gpui::rgb(if row.detected {
+          tokens.fg_muted
+        } else {
+          tokens.danger_text
+        }))
         .child(row.path.clone())
     }))
     .children(row.detail.as_ref().map(|detail| {
@@ -1203,7 +1206,11 @@ fn hook_row(
         hint_line(tokens, detail)
       }
     }))
-    .children(row.caveat.map(|caveat| hint_line(tokens, caveat)))
+    // Codex 装完还要信任一次的提醒收进整行 tooltip：悬停才读的次要信息，
+    // 不占常驻版面；装好之后提示随 caveat 消失
+    .when_some(row.caveat, |row, caveat| {
+      row.tooltip(zhimaterm_ui::tooltip::tip(caveat))
+    })
 }
 
 fn hint_line(tokens: &zhimaterm_ui::theme::UiTokens, text: &str) -> gpui::Div {
@@ -1948,7 +1955,7 @@ impl SettingsModal {
             Some(
               "只添加本应用的条目，不改你已有的 hook\n\
                SSH 与 WSL 会话不安装\n\
-               「未检测到」表示本机没找到该工具的配置目录或命令，仍可显式安装",
+               配置路径标红表示本机没找到该工具（配置目录或命令不存在），仍可显式安装",
             ),
           ))
           // 已装计数是扫出来的动态内容，与行内状态同源（tone）；一眼看出总量
