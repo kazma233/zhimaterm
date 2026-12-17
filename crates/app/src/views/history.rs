@@ -52,13 +52,7 @@ impl ModalView for HistoryModal {
       return empty_state(&palette).into_any_element();
     }
 
-    let mut list = div()
-      .id("session-history-list")
-      .flex()
-      .flex_col()
-      .gap(px(8.))
-      .max_h(px(320.))
-      .overflow_y_scroll();
+    let mut list = div().flex().flex_col().gap(px(8.));
     for task in history.entries() {
       list = list.child(history_row(&palette, task));
     }

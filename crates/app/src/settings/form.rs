@@ -1056,9 +1056,7 @@ fn field_column(
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct HookRow {
   tool: AgentHookTool,
-  /// 状态标签的文字
-  state: &'static str,
-  /// 状态色调：标签的底色与状态说明的轻重都跟它走
+  /// 状态色调：已装计数与状态说明的轻重都跟它走
   tone: StatusTone,
   /// 配置文件路径（home 前缀缩写成 `~`）；定位失败时为空，不显示
   path: String,
@@ -1099,26 +1097,24 @@ fn hook_rows(
   statuses
     .iter()
     .map(|status| {
-      let (state, tone, detail, actions): (&str, StatusTone, Option<String>, &'static [HookAction]) =
-        match &status.state {
-          HookInstallState::NotInstalled => ("未安装", StatusTone::Neutral, None, &[HookAction::Install]),
-          HookInstallState::Installed => ("已安装", StatusTone::Success, None, &[HookAction::Uninstall]),
-          HookInstallState::Partial { missing } => (
-            "部分安装",
-            StatusTone::Warn,
-            Some(format!("缺少 hook 事件：{}", missing.join(", "))),
-            &[HookAction::Repair, HookAction::Uninstall],
-          ),
-          HookInstallState::Conflict(error) => (
-            "配置冲突",
-            StatusTone::Danger,
-            Some(error.clone()),
-            &[HookAction::Repair, HookAction::Uninstall],
-          ),
-        };
+      // 行内不放状态标签：右侧按钮（安装/修复+卸载/卸载）与状态说明行已经
+      // 表达状态，标签是第三份重复
+      let (tone, detail, actions): (StatusTone, Option<String>, &'static [HookAction]) = match &status.state {
+        HookInstallState::NotInstalled => (StatusTone::Neutral, None, &[HookAction::Install]),
+        HookInstallState::Installed => (StatusTone::Success, None, &[HookAction::Uninstall]),
+        HookInstallState::Partial { missing } => (
+          StatusTone::Warn,
+          Some(format!("缺少 hook 事件：{}", missing.join(", "))),
+          &[HookAction::Repair, HookAction::Uninstall],
+        ),
+        HookInstallState::Conflict(error) => (
+          StatusTone::Danger,
+          Some(error.clone()),
+          &[HookAction::Repair, HookAction::Uninstall],
+        ),
+      };
       HookRow {
         tool: status.tool,
-        state,
         tone,
         path: crate::views::terminal_view::sidebar_cwd(&status.path, home),
         detail,
@@ -1132,8 +1128,9 @@ fn hook_rows(
     .collect()
 }
 
-/// 一个工具的行：名称 + 状态标签（+ 未检测到）与行尾动作同一行，其下是
-/// 配置文件路径与状态说明。行本身不带边框与底色——四个工具共用外面那张卡
+/// 一个工具的行：名称（+ 未检测到）与行尾动作同一行，其下是配置文件路径
+/// 与状态说明。安装状态不设标签——右侧按钮（安装/修复+卸载/卸载）与说明行
+/// 已表达状态。行本身不带边框与底色——四个工具共用外面那张卡
 /// （见 [`SettingsModal::agent_hooks_fields`]），行间用卡片内分隔线；安装会
 /// 改工具自己的配置，卸载只删本应用写入的 handler。
 fn hook_row(
@@ -1153,7 +1150,6 @@ fn hook_row(
         .text_color(gpui::rgb(tokens.fg_value))
         .child(row.tool.label()),
     )
-    .child(panel::status_chip(tokens, row.state, row.tone))
     .children((!row.detected).then(|| {
       div()
         .text_size(ui_rems(text::CAPTION))
@@ -1955,7 +1951,7 @@ impl SettingsModal {
                「未检测到」表示本机没找到该工具的配置目录或命令，仍可显式安装",
             ),
           ))
-          // 已装计数是扫出来的动态内容，与行内状态标签同源；一眼看出总量
+          // 已装计数是扫出来的动态内容，与行内状态同源（tone）；一眼看出总量
           .child(
             div()
               .id("agent-hooks-installed-count")
@@ -2045,8 +2041,8 @@ impl ModalView for SettingsModal {
   }
 
   /// 大分区卡片（ADR-071）：宽随界面字号缩放（WSL 管理模态同档）并封顶九成
-  /// 窗宽，小窗口下不溢出；定高八成窗高，换分类时卡片不跳，放不下的页在
-  /// 栏内滚动。不设最小高度——最小窗口只有 320 高，八成窗高已是装得下的上限。
+  /// 窗宽，小窗口下不溢出；定高八成窗高，切分类时卡片不跳（内容少的分类
+  /// 不跟内容缩，左栏切换不会让卡片忽高忽低），放不下的页在栏内滚动。
   fn card(&self, window: &Window, cx: &App) -> gpui::Div {
     let tokens = zhimaterm_ui::theme::tokens(cx);
     let mut card = card::Card::new(&tokens)
@@ -2668,7 +2664,6 @@ mod tests {
       panic!("一个工具一行，共四行");
     };
 
-    assert_eq!(claude.state, "未安装");
     assert_eq!(claude.tone, StatusTone::Neutral);
     assert_eq!(claude.actions, &[HookAction::Install][..]);
     assert_eq!(
@@ -2678,13 +2673,11 @@ mod tests {
     );
     assert!(claude.detected);
 
-    assert_eq!(codex.state, "已安装");
     assert_eq!(codex.tone, StatusTone::Success);
     assert_eq!(codex.actions, &[HookAction::Uninstall][..]);
     assert_eq!(codex.caveat, None, "装好之后不再提醒信任");
     assert!(!codex.detected);
 
-    assert_eq!(grok.state, "部分安装");
     assert_eq!(grok.tone, StatusTone::Warn);
     assert_eq!(grok.actions, &[HookAction::Repair, HookAction::Uninstall][..]);
     assert_eq!(grok.detail.as_deref(), Some("缺少 hook 事件：SessionEnd"));
@@ -2694,7 +2687,6 @@ mod tests {
       "home 之外的路径原样显示"
     );
 
-    assert_eq!(opencode.state, "配置冲突");
     assert_eq!(opencode.tone, StatusTone::Danger);
     assert_eq!(opencode.actions, &[HookAction::Repair, HookAction::Uninstall][..]);
     assert_eq!(opencode.detail.as_deref(), Some("不是 JSON 对象"));

@@ -5,8 +5,10 @@
 //! 渲染成 alpha mask 后按主题 token 染色；键位徽章（`⏎`、`esc`）是快捷键
 //! 文本，不属于图标，仍由 `panel::key_badge` 等负责。
 
+use std::time::Duration;
+
 use gpui::prelude::*;
-use gpui::{Svg, div};
+use gpui::{Animation, AnimationExt, Svg, Transformation, div, percentage};
 
 use crate::ui_rems;
 
@@ -17,6 +19,7 @@ const CHEVRON_UP: &str = r#"<svg width="16" height="16" viewBox="0 0 16 16" fill
 const CHEVRON_RIGHT: &str = r#"<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" xmlns="http://www.w3.org/2000/svg"><path d="M6 4l4 4-4 4"/></svg>"#;
 const ARROW_UP: &str = r#"<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" xmlns="http://www.w3.org/2000/svg"><path d="M8 13V3M4 7l4-4 4 4"/></svg>"#;
 const REFRESH: &str = r#"<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" xmlns="http://www.w3.org/2000/svg"><path d="M13 8a5 5 0 1 1-1.5-3.5M13 3v3h-3"/></svg>"#;
+const SPINNER: &str = r#"<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" xmlns="http://www.w3.org/2000/svg"><path d="M8 2.5A5.5 5.5 0 1 1 2.5 8"/></svg>"#;
 const BELL: &str = r#"<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" xmlns="http://www.w3.org/2000/svg"><path d="M8 2a4 4 0 0 0-4 4v3L2.5 11h11L12 9V6a4 4 0 0 0-4-4ZM6.5 13a1.5 1.5 0 0 0 3 0"/></svg>"#;
 const MINIMIZE: &str = r#"<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" xmlns="http://www.w3.org/2000/svg"><path d="M4 8h8"/></svg>"#;
 const MAXIMIZE: &str = r#"<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="black" stroke-width="1.5" stroke-linejoin="round" xmlns="http://www.w3.org/2000/svg"><rect x="3.5" y="3.5" width="9" height="9" rx="1"/></svg>"#;
@@ -61,6 +64,17 @@ pub fn arrow_up(size: f32, color: u32) -> Svg {
 
 pub fn refresh(size: f32, color: u32) -> Svg {
   icon(REFRESH, size, color)
+}
+
+/// 加载指示：缺四分之一的圆弧，自带匀速旋转动画，拿到即在转（静态的
+/// 缺口圆没有加载语义，动画统一挂在这里，调用方不会漏）。gpui 动画跟随
+/// 系统 reduce_motion——开启时静止在第 0 帧且不再调度动画帧。
+pub fn spinner(size: f32, color: u32) -> gpui::AnimationElement<Svg> {
+  icon(SPINNER, size, color).with_animation(
+    "icon-spinner",
+    Animation::new(Duration::from_millis(800)).repeat(),
+    |svg, delta| svg.with_transformation(Transformation::rotate(percentage(delta))),
+  )
 }
 
 pub fn bell(size: f32, color: u32) -> Svg {

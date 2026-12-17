@@ -1543,8 +1543,9 @@ impl ModalView for WslManagerModal {
     Species::Modal
   }
 
-  /// 卡片组装覆写：只为加宽（滚动与八成视高封顶是 Card 默认行为）。
-  /// full_content：工具条与列表自己排内边距，列表单独滚动。
+  /// 卡片组装覆写：只为加宽（高度跟内容走、超八成视高封顶后内容区滚动
+  /// 是 Card 默认行为）。full_content：工具条与列表自己排内边距，列表单独
+  /// 滚动。
   fn card(&self, _window: &Window, cx: &App) -> gpui::Div {
     let tokens = theme::tokens(cx);
     zhimaterm_ui::card::Card::new(&tokens)
@@ -1554,7 +1555,6 @@ impl ModalView for WslManagerModal {
       .actions(self.actions(cx))
       .build()
       .w(ui_rems(620.))
-      .min_h(px(320.))
   }
 
   fn title(&self) -> Option<gpui::SharedString> {
@@ -1748,15 +1748,29 @@ impl WslManagerPage {
   /// 分发版列表区块。
   fn render_distros(&self, tokens: &UiTokens, page: &Entity<Self>) -> gpui::Div {
     let busy = self.is_busy();
-    let mut body = div().flex().flex_col().gap(px(6.));
     if self.distros.is_empty() {
-      body = body.child(
+      // 空列表区提示垂直居中、文字左对齐：装载中的「正在读取」（转圈）与
+      // 装载完的「还没有安装」同位，装载完换文案不跳位；此前装载中也显示
+      // 「还没有安装」，列表没读出来就劝安装是误导
+      let hint = if self.refreshing {
         div()
-          .text_size(ui_rems(text::META))
-          .text_color(gpui::rgb(tokens.fg_muted))
-          .child("本机还没有已安装的 Distribution——点下方「新增 WSL」从官方候选安装。"),
-      );
-      return body;
+          .flex()
+          .items_center()
+          .gap(px(8.))
+          .child(icon::spinner(text::META, tokens.fg_muted))
+          .child("正在读取 Distribution 列表")
+      } else {
+        div().child("本机还没有已安装的 Distribution——点下方「新增 WSL」从官方候选安装。")
+      };
+      return div()
+        .flex_1()
+        .min_h(px(0.))
+        .flex()
+        .flex_col()
+        .justify_center()
+        .text_size(ui_rems(text::META))
+        .text_color(gpui::rgb(tokens.fg_muted))
+        .child(hint);
     }
 
     let rows = self.distros.iter().enumerate().map(|(index, distro)| {
@@ -2153,10 +2167,10 @@ impl zhimaterm_ui::overlay::ModalView for WslSettingsModal {
     zhimaterm_ui::overlay::Species::Modal
   }
 
-  /// 卡片组装覆写：只为加宽（滚动与八成视高封顶是 Card 默认行为）。
-  /// 标题带分发版名（card 有 cx 才能读页面状态，title() 拿不到）；有目标
-  /// 分发版时标题行右侧挂「Distribution 操作」菜单（删除在菜单里，ADR-073
-  /// 同款）。
+  /// 卡片组装覆写：只为加宽（高度跟内容走、超八成视高封顶后内容区滚动
+  /// 是 Card 默认行为）。标题带分发版名（card 有 cx 才能读页面状态，
+  /// title() 拿不到）；有目标分发版时标题行右侧挂「Distribution 操作」
+  /// 菜单（删除在菜单里，ADR-073 同款）。
   fn card(&self, window: &Window, cx: &App) -> gpui::Div {
     let tokens = theme::tokens(cx);
     let page = self.page.read(cx);
@@ -2207,7 +2221,6 @@ impl zhimaterm_ui::overlay::ModalView for WslSettingsModal {
       .actions(self.actions(cx))
       .build()
       .w(ui_rems(460.))
-      .min_h(px(280.))
   }
 
   fn title(&self) -> Option<gpui::SharedString> {
@@ -2218,22 +2231,21 @@ impl zhimaterm_ui::overlay::ModalView for WslSettingsModal {
     let tokens = theme::tokens(cx);
     let page = self.page.read(cx);
     let busy = page.is_busy();
+    let not_running = matches!(page.distro_settings, Some(SettingsState::NotRunning { .. }));
     let body = match &page.distro_settings {
-      Some(SettingsState::NotRunning { distro }) => div()
-        .flex()
-        .flex_col()
-        .gap(px(6.))
-        .text_size(ui_rems(text::META))
-        .child(format!("{distro} 当前未运行。"))
-        .child(
-          div()
-            .text_size(ui_rems(text::CAPTION))
-            .text_color(gpui::rgb(tokens.fg_muted))
-            .child("读取 /etc/wsl.conf 需要启动 Distribution（通常需要数秒）。点下方「启动并读取」确认后开始；只想改配置、不想现在启动的话，先关闭这个窗口。"),
-        ),
+      // 未运行不上状态文案：运行状态由列表行 chip 展示，正文只有说明行；
+      // 纯提示空态，文字左对齐、整块垂直居中（居中由下方根容器的撑满完成）
+      Some(SettingsState::NotRunning { .. }) => div()
+        .text_size(ui_rems(text::CAPTION))
+        .text_color(gpui::rgb(tokens.fg_muted))
+        .child("读取 /etc/wsl.conf 需要启动 Distribution（通常需要数秒）。点下方「启动并读取」确认后开始；只想改配置、不想现在启动的话，先关闭这个窗口。"),
       None | Some(SettingsState::Loading { .. }) => div()
+        .flex()
+        .items_center()
+        .gap(px(8.))
         .text_size(ui_rems(text::META))
         .text_color(gpui::rgb(tokens.fg_muted))
+        .child(icon::spinner(text::META, tokens.fg_muted))
         .child("正在读取 /etc/wsl.conf"),
       Some(SettingsState::Failed { message, .. }) => div()
         .flex()
@@ -2247,9 +2259,12 @@ impl zhimaterm_ui::overlay::ModalView for WslSettingsModal {
       .flex()
       .flex_col()
       .gap(px(14.))
+      // 未运行是纯提示空态：根先撑满内容区（不撑满则居中没有剩余空间
+      // 可分），提示文字保持左对齐、整块垂直居中
+      .when(not_running, |root| root.flex_1().justify_center())
       .when_some(
         // 未运行提示态没有「配置修改后需重启」的上下文，说明行只在其余态给
-        (!matches!(page.distro_settings, Some(SettingsState::NotRunning { .. }))).then_some(()),
+        (!not_running).then_some(()),
         |content, _| {
           content.child(
             div()

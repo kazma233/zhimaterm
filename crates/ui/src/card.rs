@@ -14,6 +14,9 @@ use crate::{radius, space, ui_rems};
 /// 卡片宽度按界面字号缩放：字号调大时内容等比变宽，固定像素会把内容挤爆。
 /// 默认根字号下等于 420px，与原固定宽度一致。
 const WIDTH: f32 = 420.0;
+/// 卡片高度上限（视口占比）：高度跟内容走，内容把卡片撑到这条线后，
+/// 超出部分在内容区滚动，header/footer/actions 恒可见。
+const MAX_HEIGHT: f32 = 0.85;
 /// 内容区左右内边距（设计单位，`space::LG` 档）。full_content 模式下卡片
 /// 不套内边距，自排版的分区（内部滚动容器）复用同一值，保证两种模式观感
 /// 一致；外部消费（设置页/WSL 页的 pane）经 `ui_rems` 引用同值。
@@ -130,10 +133,9 @@ impl Card {
       .flex()
       .flex_col()
       .overflow_hidden()
-      // 内容再高卡片也不超过视口 85%：内容区在剩余高度里滚动，
-      // header/footer/actions 恒可见。内容矮时卡片高度仍由内容决定，
-      // 这条上限不参与布局
-      .max_h(relative(0.85));
+      // 高度跟内容走：内容把卡片撑开，超过视口 85% 的部分在内容区滚动，
+      // header/footer/actions 恒可见
+      .max_h(relative(MAX_HEIGHT));
 
     if let Some(header) = self.header {
       panel = panel.child(
@@ -160,7 +162,7 @@ impl Card {
           .child(content)
           .into_any_element()
       } else {
-        // 默认模式：内容放进支持滚动的容器——内容矮时高度跟内容走
+        // 默认模式：内容放进支持滚动的容器——内容矮时卡片高度跟内容走
         // （hug 模式 flex_1 不伸展），内容超过卡片上限（视口 85%）时在
         // 区内滚动，header 与 actions 不被挤出视口。padding 归滚动容器：
         // 滚到底时上下留白仍在
@@ -269,6 +271,37 @@ mod tests {
       bounds.size.height <= px(200.),
       "滚动区高度要跟卡片高度走（实测 {:?}），不能被 600 高的内容撑开",
       bounds.size.height
+    );
+  }
+
+  /// 高度跟内容走：内容再矮卡片也只包住内容（无下限），不会被留白撑高。
+  #[gpui::test]
+  fn card_hugs_small_content_without_extra_whitespace(cx: &mut TestAppContext) {
+    struct Harness;
+    impl gpui::Render for Harness {
+      fn render(&mut self, _window: &mut gpui::Window, cx: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+        let tokens = crate::theme::tokens(cx);
+        div().size_full().flex().flex_col().items_center().child(
+          Card::new(&tokens)
+            .content(div().debug_selector(|| "tiny-inner".into()).child(div().h(px(20.))))
+            .build(),
+        )
+      }
+    }
+
+    cx.update(|cx| crate::theme::init(None, cx));
+    let window = cx.add_window(|_window, _cx| Harness);
+    cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+      .unwrap();
+
+    let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+    let inner = cx
+      .debug_bounds("tiny-inner")
+      .unwrap_or_else(|| panic!("内容区要画出来"));
+    assert!(
+      inner.size.height <= px(60.),
+      "卡片高度跟内容走，20px 内容不该被撑出成片留白（实测 {:?}）",
+      inner.size.height
     );
   }
 }
