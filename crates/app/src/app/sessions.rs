@@ -4,7 +4,7 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use gpui::{App, AppContext, Context, Entity, Window};
+use gpui::{App, AppContext, Context, Entity, WeakEntity, Window};
 
 use crate::views::panes::PaneTree;
 use crate::views::shell::{self, CloseTarget};
@@ -212,9 +212,7 @@ impl ZhimaTermApp {
           app.set_sidebar_segment(SidebarSegment::Sessions, window, cx)
         });
       }),
-      sidebar_changed: Rc::new(move |cx| {
-        let _ = sidebar_app.update(cx, |_, cx| cx.notify());
-      }),
+      sidebar_changed: sidebar_repaint_hook(sidebar_app),
     };
     let editor = self.text_editor.clone();
     cx.new(|cx| {
@@ -724,9 +722,34 @@ fn normalize_session_name(text: &str) -> Option<String> {
   (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 
+/// 「外壳重画侧栏」的钩子：推迟到本轮更新结束后再回壳。调它的视图可能正
+/// 嵌在外壳自己的 update 里——切标签时外壳逐格清响铃，响过的格随即回调——
+/// 同步回去就是嵌套 update。`cx.defer` 的回调跑在本轮 effect 冲刷阶段，那时
+/// 实体的租约已经释放；侧栏仍在本帧内重画。
+fn sidebar_repaint_hook<T: 'static>(app: WeakEntity<T>) -> Rc<dyn Fn(&mut App)> {
+  Rc::new(move |cx| {
+    let app = app.clone();
+    cx.defer(move |cx| {
+      let _ = app.update(cx, |_, cx| cx.notify());
+    });
+  })
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  /// 切标签时外壳在自己的 update 里逐格清响铃，视图随即回调「重画侧栏」
+  /// 钩子：同步回壳就是嵌套 update，gpui 直接 panic。
+  #[gpui::test]
+  fn sidebar_repaint_hook_is_safe_inside_the_owners_update(cx: &mut gpui::TestAppContext) {
+    struct Owner;
+    let owner = cx.new(|_| Owner);
+    let hook = sidebar_repaint_hook(owner.downgrade());
+
+    owner.update(cx, |_, cx| hook(cx));
+    cx.run_until_parked();
+  }
 
   /// 回滚文件只挂本地格：SSH 格任何时候都不持久化（ADR-039 的边界）。
   /// 开关态不改变路径本身（关掉后重新打开要按同一文件续写），只决定
