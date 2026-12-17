@@ -54,6 +54,19 @@ Taskfile 顶层变量,填签名身份名(本地自签证书的名字因机器而
   文本本身而非版本号,改 `sh:` 动态求值;`install-{{.OS}}` 误把 go-task 的模板
   函数 `OS` 当变量引用,展开为空、任务名不存在,改 `{{OS}}`。
 
+### 2026-12-17 修订:签名身份固定命名并自动创建开发证书
+
+原「证书名因机器而异、手工在钥匙串访问创建」口径改为自动创建:
+
+- `SIGN_IDENTITY` 固定为应用 ID 追加 dev 后缀 `me.kazma.zhimatermdev`(无空格)。
+- `install-darwin` 改为调用 `scripts/macos-signing.sh`:本机没有该身份时,在
+  `~/Library/Keychains/me.kazma.zhimaterm-dev.keychain-db` 自动生成自签名代码
+  签名证书并配置非交互访问权限,证书固定使授权跨重编保留;登录钥匙串已有同名
+  身份时优先直接用;`SIGN_IDENTITY` 留空退回 ad-hoc 签名。
+- 旧版 macOS 上 `codesign --keychain` 不按 CN 在指定钥匙串里解析身份(报
+  "The specified item could not be found in the keychain"),脚本先直接签,
+  失败才临时把开发钥匙串加入用户钥匙串搜索列表重试,并在退出时还原。
+
 ### 授权恢复口径(用户操作,可复用)
 
 设置 → 隐私与安全性 → 本地网络 → 移除 ZhimaTerm 条目 → ⌘Q 完全退出并重开

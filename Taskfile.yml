@@ -4,12 +4,11 @@ vars:
   APP: zhimaterm
   PRODUCT: ZhimaTerm
   ID: me.kazma.zhimaterm
-  # 代码签名证书名(security find-identity -v -p codesigning 可列出);
-  # 本地网络/TCC 授权按签名身份追踪,ad-hoc 签名每次重编身份都变、授权即失效,
-  # 留空则退回链接器的 ad-hoc 签名。
-  # 这里的值只是本仓库维护者自签证书的默认名,换机器请改成自己钥匙串里的
-  # 身份名(或留空),不影响功能。
-  SIGN_IDENTITY: "ZhimaTerm Dev"
+  # 本机开发签名证书名(CN)：应用 ID 直接追加 dev 后缀（无空格，便于命令行/日志识别）；
+  # install 时若本机没有该证书,会自动创建自签名证书（见 scripts/macos-signing.sh）。
+  # 本地网络/TCC 授权按签名身份追踪,证书固定则重编后授权仍有效;
+  # ad-hoc 签名每次重编身份都变、授权即失效。留空则直接退回 ad-hoc 签名
+  SIGN_IDENTITY: "me.kazma.zhimatermdev"
 
 tasks:
   default:
@@ -23,6 +22,7 @@ tasks:
       - crates/**/*.rs
       - Cargo.toml
     cmds:
+      # 不带 --target：cargo 按本机 host 架构构建（Intel Mac 即 x86_64，Apple Silicon 即 arm64）
       - cargo build --release
 
   install:
@@ -72,9 +72,7 @@ tasks:
         cp target/release/{{.APP}} "$app/Contents/MacOS/{{.APP}}"
         cp crates/app/icons/icon.icns "$app/Contents/Resources/icon.icns"
         sed "s/@VERSION@/{{.VERSION}}/" packaging/Info.plist > "$app/Contents/Info.plist"
-        if [ -n "{{.SIGN_IDENTITY}}" ]; then
-          codesign --force --sign "{{.SIGN_IDENTITY}}" "$app"
-        fi
+        bash scripts/macos-signing.sh "{{.SIGN_IDENTITY}}" "{{.ID}}" "$app"
         echo "installed {{.PRODUCT}} -> $app"
 
   uninstall-darwin:
