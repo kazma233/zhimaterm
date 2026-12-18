@@ -94,11 +94,11 @@
 - [ADR-068：进程诊断日志与 panic 报告](decisions/068-crash-diagnostics.md)：`<config>/diagnostics/` 下每次运行独立 app 日志与 panic 报告；hook 直接落盘、带 location/backtrace/日志尾部；libghostty-vt 核心日志经 `SysOption::LOG` 进入同一日志；与 ADR-066 退役的会话输出日志分离；原生崩溃仍由 OS 工件覆盖。2026-12-18 修订：级别控制与行格式以 ADR-075 为准。
 - [ADR-069：Agent 会话恢复与 OSC 7577](decisions/069-agent-session-restore.md)：本地宿主格接入程序自报恢复命令；token/MAC/pid 校验、按会话编号私有落盘、重启后提示确认（默认不自动执行）；Claude/Codex/Grok/OpenCode 的 hook 过渡通道独立落盘、逐工具显式安装，7577 与 hook 按 `captured_at` 取新（时间相同 7577 优先），hook 恢复用基础模板；仅恢复 Agent CLI 自己的 resume 会话，SSH/WSL/tmux 后置（2026-12-05 修订：hooks 安装区独立成「Agent hooks」页并按状态先行，见 ADR-071）。
 - [ADR-070：PowerShell 工作目录同步（OSC 7）](decisions/070-powershell-cwd-integration.md)：可选会话级 prompt 包装上报 cwd，不修改 `$PROFILE`；OSC 7 仅在本地会话且设置开启时接收，收到后以它代替 PEB 采样。
-- [ADR-071：设置模态的分类导航与左右分栏](decisions/071-settings-section-navigation.md)：左栏五类（字体 / 终端 / 新会话 / 会话记录 / Agent hooks）、右栏只画当前分类；单表单单「应用」（有改动才高亮，应用后不关模态）；切分类收下拉、焦点环只含本页、各页滚动位置独立；左栏按标签页语义持焦、↑/↓ 换分类；校验失败切到出错页；「恢复本页默认」在页尾、只重置当前分类；Agent hooks 页按状态先行（彩色状态标签、按状态出现的动作、未检测到提示）；修订 ADR-043 §3。2026-12-06 修订：静态说明收进标签/标题后的说明按钮，悬停展示；左栏导航持焦不画焦点边框。2026-12-18 修订：新增第六类「诊断」，承载编排追踪开关（ADR-075）。
+- [ADR-071：设置模态的分类导航与左右分栏](decisions/071-settings-section-navigation.md)：左栏五类（字体 / 终端 / 新会话 / 会话记录 / Agent hooks）、右栏只画当前分类；单表单单「应用」（有改动才高亮，应用后不关模态）；切分类收下拉、焦点环只含本页、各页滚动位置独立；左栏按标签页语义持焦、↑/↓ 换分类；校验失败切到出错页；「恢复本页默认」在页尾、只重置当前分类；Agent hooks 页按状态先行（彩色状态标签、按状态出现的动作、未检测到提示）；修订 ADR-043 §3。2026-12-06 修订：静态说明收进标签/标题后的说明按钮，悬停展示；左栏导航持焦不画焦点边框。2026-12-18 修订：新增第六类「诊断」，承载编排追踪开关（ADR-075）。同日修订（其五）：六类并为四类——字体并入终端、新会话与会话记录并为「会话」、Agent hooks 更名「AI」——分类名不带「设置」后缀。同日修订（其六）：新增「基本」分类（界面字体与文本编辑器挪入），诊断不再单独成栏、整页并入「基本」。
 - [ADR-072：界面语义基座与设计规范](decisions/072-ui-semantics-and-design-system.md)：`clickable` 成为键盘语义基座（焦点环、Enter/Space、鼠标不抢焦点）、SVG 图标替代文字字形/emoji、`LINK_CURSOR` 只给外部链接、macOS 完整应用菜单、间距/圆角/动效尺度、`bg_pressed` 与 `SharedString` 标题；设置页复选框/下拉/后端单选进入 Tab 环并按焦点分派 Enter，SFTP 列表虚拟化且下载/重命名有 D/R 键盘入口；调试构建提供组件 gallery；Agent hooks 行内动作也可键盘到达。
 - [ADR-073：SSH 连接编辑模态分页与每条连接的行为设置](decisions/073-ssh-connection-behavior-settings.md)：编辑模态改为顶部 tab，一页一类、各页独立滚动、校验失败只打 tab 红点不切页；删除收进标题行「⋯」菜单；删除「保存并连接」，跳板密码改会话内询问、私钥口令列为 agent 限制；新增每条连接的保活 / 重连 / 整次连接超时 / TERM / 压缩与备注，默认 30s / 5 次 / 45s、旧档兼容、只影响下次连接。2026-12-11 修订 ADR-013/020/048；2026-12-12 修订：自动打开 SFTP 开关退役、目标页并入认证页（四个 tab）、连接名称退役。
 - [ADR-074：界面尺寸束与默认紧凑密度](decisions/074-ui-size-bundles-and-compact-density.md)：`ui::size::ControlSize` 三档（XS 20 / SM 24 默认 / MD 28）把高度、内边距、行高、字号、图标、gap、圆角定成一束，等高契约由束定义承担（`CONTROL_HEIGHT` 废除）；tiny 是出厂默认档而非可选乘数，字号与命中区下限不进密度；行密度表（侧栏行 44→37、行卡 50→42、Card chrome 收紧）；彩底文字 token 化（`fg_on_*`）；`px(档位)`/`ui_rems(档位)` 双轨清理与主题入口等高失配修复。
-- [ADR-075：日志架构与编排追踪](decisions/075-logging-architecture-and-trace.md)：`log` 单门面单管线（不引 `tracing`）；级别 × 通道两轴与级别语义表；`ZHIMATERM_LOG` 按 target 的多条指令与运行时覆盖；日志行带线程列与 span 链；span 上下文恒在、进出两行受过滤；panic 报告带 `spans:` 快照；编排追踪通道 `zhimaterm_trace` 与会话根 span；传输层已知缺口记账。
+- [ADR-075：日志架构与编排追踪](decisions/075-logging-architecture-and-trace.md)：`log` 单门面单管线（不引 `tracing`）；级别 × 通道两轴与级别语义表；`ZHIMATERM_LOG` 按 target 的多条指令与运行时覆盖；日志行带线程列与 span 链；span 上下文恒在、进出两行受过滤；panic 报告带 `spans:` 快照；编排追踪通道 `zhimaterm_trace` 与会话根 span；传输层已知缺口记账。2026-12-18 修订：设置里该开关的显示名改为「排查日志」（入口在「基本」页，ADR-071 其六）。
 
 ## 背景与调研（`context/`）
 
@@ -117,7 +117,7 @@
 - [性能验收](runbooks/perf-acceptance.md)：固定输入、目标环境、结果记录与人工交互清单。
 - [SSH 端到端测试](runbooks/ssh-e2e.md)：门控 sshd 环境的三种形态、跑法与用例覆盖表。
 - [ghostty 绑定](runbooks/ghostty-bindings.md)：FFI 绑定再生成、更新 pin 与离线构建。
-- [崩溃与诊断日志排查](runbooks/crash-diagnostics.md)：app/panic 日志位置、行格式与过滤指令、编排追踪开关、`spans:` 段判读、Windows WER、macOS `.ips`、Linux coredump 与符号化。
+- [崩溃与诊断日志排查](runbooks/crash-diagnostics.md)：app/panic 日志位置、行格式与过滤指令、排查日志开关、`spans:` 段判读、Windows WER、macOS `.ips`、Linux coredump 与符号化。
 
 ## 归档（`archive/`，仅作历史依据）
 
