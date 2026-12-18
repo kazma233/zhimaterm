@@ -26,6 +26,7 @@ use zhimaterm_ui::text;
 use zhimaterm_ui::{panel, radius, space, ui_rems};
 
 use super::modals::theme_picker_actions;
+use super::trace;
 use super::{SidebarSegment, Tab, ZhimaTermApp};
 
 /// 会话行的拖拽载荷：落点行的 `on_drop` 从它读起点下标，幻影按它画一行快照。
@@ -282,6 +283,7 @@ impl Render for ZhimaTermApp {
                 // prevent_default 挡住列表 track_focus 的点击聚焦：鼠标点行
                 // 应进终端，不能把焦点留在侧栏。
                 window.prevent_default();
+                trace::event!("sidebar_click", index);
                 this.activate(index, window, cx);
               }),
             )

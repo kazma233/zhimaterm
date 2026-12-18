@@ -118,15 +118,24 @@ pub struct LangStatus {
   pub applied: bool,
 }
 
-pub(super) fn open(target: &SshTarget, columns: usize, lines: usize, asks: &mut dyn ConnectAsks) -> Result<Transport> {
+pub(super) fn open(
+  target: &SshTarget,
+  columns: usize,
+  lines: usize,
+  number: usize,
+  asks: &mut dyn ConnectAsks,
+) -> Result<Transport> {
   let behavior = &target.behavior;
+  // 连接全程一个 span：阶段原语（tcp / trust / auth）各自再入栈，退出行的
+  // elapsed 把「时间花在哪个阶段」直接摆出来；失败时错误链也带着阶段链
+  let _open = zhimaterm_base::span!("zhimaterm_session", "ssh_open", jump = target.jump.is_some());
   let mut budget = ConnectBudget::new(behavior.connect_timeout);
   // 跳板路径（ADR-020）：先建到跳板的桥，目标会话的 socket 换成桥的本地端；
   // guard 随 pump 的 Control 走，目标会话关闭时一起收尾。直连路径不变。
   // 跳板与目标共用同一份连接预算与行为设置（ADR-073）。
   let (tcp, jump_guard) = match &target.jump {
     Some(jump) => {
-      let (stream, guard) = jump::open_tunnel(jump, &target.host, target.port, asks, &mut budget, behavior)?;
+      let (stream, guard) = jump::open_tunnel(jump, &target.host, target.port, asks, &mut budget, behavior, number)?;
       (stream, Some(guard))
     }
     None => (connect_tcp(&target.host, target.port, budget.deadline())?, None),
@@ -145,6 +154,7 @@ pub(super) fn open(target: &SshTarget, columns: usize, lines: usize, asks: &mut 
   retry(&mut session, socket, budget.deadline(), "SSH 握手", |session| {
     session.handshake()
   })?;
+  zhimaterm_base::event!("zhimaterm_session", "ssh.handshake_done");
   budget.pause();
   let trust = trust_host(&session, target, &mut |request| asks.trust(request));
   budget.resume();
@@ -155,11 +165,13 @@ pub(super) fn open(target: &SshTarget, columns: usize, lines: usize, asks: &mut 
   let mut channel = retry(&mut session, socket, budget.deadline(), "打开 SSH 通道", |session| {
     session.channel_session()
   })?;
+  zhimaterm_base::event!("zhimaterm_session", "ssh.channel_open");
   let cols = columns.min(u32::MAX as usize) as u32;
   let rows = lines.min(u32::MAX as usize) as u32;
   retry(&mut session, socket, budget.deadline(), "申请远端 PTY", |_| {
     channel.request_pty(&behavior.term, None, Some((cols, rows, 0, 0)))
   })?;
+  zhimaterm_base::event!("zhimaterm_session", "ssh.pty_ready");
   // agent 转发的发送侧（ADR-012）：必须在 shell 启动**之前**发请求——
   // sshd 在处理 auth-agent-req 时把 SSH_AUTH_SOCK 布置进会话（供 shell 继承
   // 的环境），shell 一旦启动再发会被拒（实测 macOS sshd 答 CHANNEL_REQUEST_DENIED）。
@@ -181,6 +193,7 @@ pub(super) fn open(target: &SshTarget, columns: usize, lines: usize, asks: &mut 
       channel.setenv("LANG", &lang)
     })
     .is_ok();
+    zhimaterm_base::event!("zhimaterm_session", "ssh.lang_applied", applied, lang = &lang);
     LangStatus { lang, applied }
   });
   let _ = retry(&mut session, socket, env_deadline, "发送 COLORTERM", |_| {
@@ -190,6 +203,7 @@ pub(super) fn open(target: &SshTarget, columns: usize, lines: usize, asks: &mut 
   retry(&mut session, socket, budget.deadline(), "启动远端 Shell", |_| {
     channel.shell()
   })?;
+  zhimaterm_base::event!("zhimaterm_session", "ssh.shell_started");
 
   // 监控通道独立于 shell：打不开只损失监控（UI 显示原因），不拖垮连接
   let monitor = open_monitor_channel(&mut session, socket);
@@ -204,6 +218,7 @@ pub(super) fn open(target: &SshTarget, columns: usize, lines: usize, asks: &mut 
     jump_guard,
     lang_status,
     behavior.keepalive,
+    number,
   )?;
   Ok(transport)
 }
@@ -315,12 +330,17 @@ fn open_monitor_channel(session: &mut SshSession, socket: RawSock) -> Result<ssh
 }
 
 pub(super) fn connect_tcp(host: &str, port: u16, deadline: Instant) -> Result<TcpStream> {
+  // 主机名、端口与用户名都可以进错误链与日志（ADR-075 修订段口径）：连接
+  // 失败要说得清连的是谁、以谁的身份；私钥路径仍不出现
+  let _tcp = zhimaterm_base::span!("zhimaterm_session", "tcp");
   let addresses = (host, port)
     .to_socket_addrs()
     .with_context(|| format!("解析主机 {host} 失败"))?;
 
+  let mut attempts = 0u32;
   let mut last_error = None;
   for address in addresses {
+    attempts += 1;
     // 每个地址都受同一份连接预算约束：预算不够立即明确失败，不逐个等 20 秒
     let remaining = deadline.saturating_duration_since(Instant::now());
     let timeout = remaining.min(TCP_CONNECT_TIMEOUT);
@@ -328,8 +348,19 @@ pub(super) fn connect_tcp(host: &str, port: u16, deadline: Instant) -> Result<Tc
       bail!("连接 {host}:{port} 超时");
     }
     match TcpStream::connect_timeout(&address, timeout) {
-      Ok(stream) => return Ok(stream),
-      Err(error) => last_error = Some(error),
+      Ok(stream) => {
+        zhimaterm_base::event!("zhimaterm_session", "ssh.tcp_connected", attempts);
+        return Ok(stream);
+      }
+      Err(error) => {
+        zhimaterm_base::event!(
+          "zhimaterm_session",
+          "ssh.tcp_attempt_rejected",
+          attempt = attempts,
+          error = &error.to_string()
+        );
+        last_error = Some(error);
+      }
     }
   }
 

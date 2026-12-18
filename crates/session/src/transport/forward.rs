@@ -326,7 +326,21 @@ impl ForwardSet {
   }
 
   fn report(&self, event: ForwardEvent) {
-    // 状态是瞬态展示数据：通道满或 UI 已关闭时丢弃，不值得为它背压 pump
+    // 状态是瞬态展示数据：通道满或 UI 已关闭时丢弃，不值得为它背压 pump。
+    // 漏斗一行 debug：转发事件何时发生、哪条规则，只看日志可回放时序；
+    // 消息原文（含监听地址等）属于 UI，不进诊断日志（ADR-075 修订段）
+    let (kind, rule, port) = forward_event_kind(&event);
+    match (rule, port) {
+      (Some(rule), Some(port)) => {
+        zhimaterm_base::event!("zhimaterm_session", "forward.report", kind, rule, port);
+      }
+      (Some(rule), None) => {
+        zhimaterm_base::event!("zhimaterm_session", "forward.report", kind, rule);
+      }
+      _ => {
+        zhimaterm_base::event!("zhimaterm_session", "forward.report", kind);
+      }
+    }
     let _ = self.events.try_send(event);
   }
 
@@ -748,6 +762,18 @@ fn socks_handshake(stream: &mut TcpStream) -> Result<(String, u16), Option<u8>> 
 /// 建转发事件流（容量见 FORWARD_EVENT_CAPACITY），pump 与 UI 各持一端。
 pub(super) fn forward_events_channel() -> (Sender<ForwardEvent>, Receiver<ForwardEvent>) {
   smol::channel::bounded(FORWARD_EVENT_CAPACITY)
+}
+
+/// 转发事件在日志里的归类：种类固定枚举名，规则 id 与实际端口只有对应
+/// 变体才有；agent 转发失败与具体规则无关。
+fn forward_event_kind(event: &ForwardEvent) -> (&'static str, Option<ForwardId>, Option<u16>) {
+  match event {
+    ForwardEvent::Listening { rule, port } => ("listening", Some(*rule), Some(*port)),
+    ForwardEvent::ListenFailed { rule, .. } => ("listen_failed", Some(*rule), None),
+    ForwardEvent::Closed { rule } => ("closed", Some(*rule), None),
+    ForwardEvent::ConnCount { rule, .. } => ("conn_count", Some(*rule), None),
+    ForwardEvent::AgentForwardFailed { .. } => ("agent_forward_failed", None, None),
+  }
 }
 
 #[cfg(test)]

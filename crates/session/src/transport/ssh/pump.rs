@@ -205,6 +205,7 @@ pub(super) fn spawn_pump(
   jump: Option<super::jump::JumpGuard>,
   lang_status: Option<LangStatus>,
   keepalive: Option<Duration>,
+  number: usize,
 ) -> Result<Transport> {
   let (wakeup, wakeup_read) = wakeup_pair().context("创建 SSH pump 唤醒管道失败")?;
   let (incoming_tx, incoming_rx) = smol::channel::bounded(PIPE_CAPACITY);
@@ -221,6 +222,10 @@ pub(super) fn spawn_pump(
   let pump = thread::Builder::new()
     .name("zhimaterm-ssh-pump".into())
     .spawn(move || {
+      // 会话根 span（ADR-075 §8）：pump 线程上的事件与依赖库日志同样带
+      // session{number=N}，多会话并发时可归因
+      let _session = zhimaterm_base::span!("zhimaterm_session", "session", number);
+      zhimaterm_base::event!("zhimaterm_session", "ssh.pump_started");
       let mut wiring = PumpWiring {
         incoming: incoming_tx,
         outgoing: outgoing_rx,
@@ -244,6 +249,7 @@ pub(super) fn spawn_pump(
           Ok(())
         }
         Err(reason) => {
+          zhimaterm_base::event!("zhimaterm_session", "ssh.agent_forward_failed", reason = &reason);
           let _ = wiring
             .forward_events
             .try_send(ForwardEvent::AgentForwardFailed { reason });
@@ -350,6 +356,7 @@ fn pump_loop(task: PumpLoop<'_>) -> SessionExit {
   let mut monitor = match monitor {
     Ok(channel) => Some(MonitorChannelState::new(channel)),
     Err(reason) => {
+      zhimaterm_base::event!("zhimaterm_session", "ssh.monitor_failed", reason = &reason);
       let _ = monitor_events.try_send(MonitorEvent::Failed(reason));
       None
     }
@@ -493,6 +500,12 @@ fn pump_loop(task: PumpLoop<'_>) -> SessionExit {
       }
       tasks.retain(|task| !finished.iter().any(|(id, _)| *id == task.id()));
       for (task, outcome) in finished {
+        zhimaterm_base::event!(
+          "zhimaterm_session",
+          "sftp.task_finished",
+          task,
+          outcome = outcome_kind(&outcome)
+        );
         let _ = sftp_events.send_blocking(SftpEvent::Finished { task, outcome });
       }
     }
@@ -509,6 +522,12 @@ fn pump_loop(task: PumpLoop<'_>) -> SessionExit {
       .any(|task| task.blocked_for().is_some_and(|duration| duration > STALL_TIMEOUT))
     {
       for task in tasks.drain(..) {
+        zhimaterm_base::event!(
+          "zhimaterm_session",
+          "sftp.task_finished",
+          task = task.id(),
+          outcome = "failed"
+        );
         let _ = sftp_events.send_blocking(SftpEvent::Finished {
           task: task.id(),
           outcome: TaskOutcome::Failed("连接无响应，任务被强制终止".to_owned()),
@@ -582,6 +601,12 @@ fn pump_loop(task: PumpLoop<'_>) -> SessionExit {
       };
       let _ = channel.close();
       for task in tasks.drain(..) {
+        zhimaterm_base::event!(
+          "zhimaterm_session",
+          "sftp.task_finished",
+          task = task.id(),
+          outcome = "failed"
+        );
         let _ = sftp_events.send_blocking(SftpEvent::Finished {
           task: task.id(),
           outcome: TaskOutcome::Failed("会话已结束，任务已终止".to_owned()),
@@ -596,6 +621,7 @@ fn pump_loop(task: PumpLoop<'_>) -> SessionExit {
     if let Some(state) = monitor.as_mut()
       && let Some(reason) = state.pump_round(&mut buffer, monitor_events)
     {
+      zhimaterm_base::event!("zhimaterm_session", "ssh.monitor_failed", reason);
       let _ = monitor_events.try_send(MonitorEvent::Failed(reason.to_owned()));
       monitor = None;
     }
@@ -605,7 +631,6 @@ fn pump_loop(task: PumpLoop<'_>) -> SessionExit {
     if !forward.is_idle() {
       forward.pump_round(session, socket);
     }
-
     // 7b) agent 转发（ADR-012）：回调登记的通道在这里取出并接上本地 agent。
     //     连不上 agent 只损失该条通道（如实上报一次原因），不影响会话。
     //     首版 Windows 没有桥接（命名管道无非阻塞轮询）：通道直接关闭并如实报错。
@@ -623,6 +648,11 @@ fn pump_loop(task: PumpLoop<'_>) -> SessionExit {
               // SAFETY: 指针尚未被包装；包装后立刻关闭释放，让远端收到通道结束。
               let mut channel = unsafe { agent_forward::RawChannel::from_raw(raw) };
               channel.close_and_free();
+              zhimaterm_base::event!(
+                "zhimaterm_session",
+                "ssh.agent_forward_failed",
+                reason = &error.to_string()
+              );
               let _ = wiring.forward_events.try_send(ForwardEvent::AgentForwardFailed {
                 reason: error.to_string(),
               });
@@ -634,6 +664,11 @@ fn pump_loop(task: PumpLoop<'_>) -> SessionExit {
           // SAFETY: 指针来自 take_pending 且未释放；无桥接可用，立即关闭还给远端。
           let mut channel = unsafe { agent_forward::RawChannel::from_raw(raw) };
           channel.close_and_free();
+          zhimaterm_base::event!(
+            "zhimaterm_session",
+            "ssh.agent_forward_failed",
+            reason = "platform_unsupported"
+          );
           let _ = wiring.forward_events.try_send(ForwardEvent::AgentForwardFailed {
             reason: "当前平台暂不支持 agent 转发桥接（Windows 支持待补齐，见 ADR-012)".to_owned(),
           });
@@ -701,7 +736,15 @@ fn handle_sftp_command(fs: &mut SshRemoteFs, session: &SshSession, socket: RawSo
   // subsystem 启动失败也要给这条命令一个答复，否则调用方永远等下去
   let sftp = match fs.sftp() {
     Ok(sftp) => sftp,
-    Err(error) => return command.fail(format!("SFTP 子系统不可用：{error:#}")),
+    Err(error) => {
+      zhimaterm_base::event!(
+        "zhimaterm_session",
+        "sftp.command_failed",
+        operation = "启动 SFTP 子系统",
+        error = &format!("{error:#}")
+      );
+      return command.fail(format!("SFTP 子系统不可用：{error:#}"));
+    }
   };
 
   match command {
@@ -802,7 +845,17 @@ fn run_sftp<T>(
   operation: &str,
   action: impl FnMut() -> Result<T, ssh2::Error>,
 ) -> Result<T, String> {
-  retry_brief(session, socket, operation, action).map_err(|error| format!("{error:#}"))
+  // 请求-响应型操作的失败漏斗：面板会显示错误文本，日志里也留一条，事后
+  // 才对得上「当时做过什么」；操作名与 libssh2 错误文本足以定位，路径不进
+  retry_brief(session, socket, operation, action).map_err(|error| {
+    zhimaterm_base::event!(
+      "zhimaterm_session",
+      "sftp.command_failed",
+      operation,
+      error = &error.to_string()
+    );
+    format!("{error:#}")
+  })
 }
 
 /// 结束会话前的统一收尾：告别包 + 掐断底层 socket，返回终态（说明与原因）。
@@ -813,11 +866,29 @@ fn run_sftp<T>(
 /// 会话级终态因此发不出去（实测黑洞代理下 3 秒起，彻底僵死时无上限）。
 /// socket 一旦掐断：读立刻 EOF、写立刻报错，libssh2 的等待全部立即解开。
 fn finish_session(session: &SshSession, socket: RawSock, description: &str, reason: ExitReason) -> SessionExit {
+  // 终态收口一行：说明与原因类别随会话结束进诊断日志——只看日志也能回答
+  // 「这条 SSH 连接最后是怎么死的」；说明里只有固定文案与退出状态码
+  zhimaterm_base::event!(
+    "zhimaterm_session",
+    "ssh.session_finished",
+    reason = reason,
+    description
+  );
   let _ = session.disconnect(None, description, None);
   shutdown_socket(socket);
   SessionExit {
     description: description.to_owned(),
     reason,
+  }
+}
+
+/// 传输任务的终态归类：日志只记种类，不记消息原文——终态消息可能带
+/// 传输路径（ADR-002），那些属于 UI 与任务行，不进诊断日志。
+fn outcome_kind(outcome: &TaskOutcome) -> &'static str {
+  match outcome {
+    TaskOutcome::Completed(_) => "completed",
+    TaskOutcome::Failed(_) => "failed",
+    TaskOutcome::Cancelled(_) => "cancelled",
   }
 }
 

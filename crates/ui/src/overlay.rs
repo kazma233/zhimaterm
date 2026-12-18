@@ -15,6 +15,7 @@ use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{AnyElement, App, Div, Entity, FocusHandle, Keystroke, Window};
+use zhimaterm_base::diagnostics::TRACE_TARGET;
 
 use crate::WindowAction;
 use crate::card::{self, Tone};
@@ -31,6 +32,16 @@ pub enum Species {
   Modal,
   /// 确认/输入对话框：可叠在 Modal 之上，彼此互斥
   Dialog,
+}
+
+impl Species {
+  /// 日志里的名字（编排追踪事件用）。
+  pub fn as_str(self) -> &'static str {
+    match self {
+      Self::Modal => "modal",
+      Self::Dialog => "dialog",
+    }
+  }
 }
 
 /// 浮层对一个裸键的裁决，或点遮罩时的语义动作。
@@ -202,6 +213,11 @@ impl OverlayHost {
     self.layers.is_empty()
   }
 
+  /// 栈的层数（编排追踪事件报深度用）。
+  pub fn depth(&self) -> usize {
+    self.layers.len()
+  }
+
   /// 栈顶视图（键裁决、焦点环与下钻数据用）。栈空时为 None。
   pub fn top_view(&self) -> Option<&dyn ModalView> {
     self.layers.last().map(|layer| &*layer.view)
@@ -284,22 +300,27 @@ pub fn overlay_host(cx: &App) -> Entity<OverlayHost> {
 pub fn overlay_open(view: Box<dyn ModalView>, window: &mut Window, cx: &mut App) {
   // 先取快照再回调：钩子里若再注册钩子，不能撞上正在 borrow 的列表
   let hooks: Vec<OpenHook> = cx.global::<OverlayRoot>().on_open.borrow().clone();
+  let hook_count = hooks.len();
   for hook in hooks {
     hook(window, cx);
   }
-  open_layer(view, window, cx);
+  open_layer(view, window, cx, hook_count);
 }
 
 /// 同 [`overlay_open`]，但不广播入栈钩子：调用方已在打开前自行完成跨所有者
 /// 互斥。外壳内部调用走这条——外壳方法正处在自身 update 中，钩子回壳
 /// update 同一实体会嵌套 panic。
 pub fn overlay_open_without_hooks(view: Box<dyn ModalView>, window: &mut Window, cx: &mut App) {
-  open_layer(view, window, cx);
+  open_layer(view, window, cx, 0);
 }
 
-fn open_layer(view: Box<dyn ModalView>, window: &mut Window, cx: &mut App) {
+fn open_layer(view: Box<dyn ModalView>, window: &mut Window, cx: &mut App, hooks: usize) {
+  let species = view.species().as_str();
   overlay_host(cx).update(cx, |host, cx| {
     host.open(view, window, cx);
+    // 入栈/出栈/推迟动作走编排追踪通道（ADR-075 §7）：叠放类问题要看
+    // 谁在什么时候动了栈，`hooks=0` 即跳过了互斥钩子的外壳内部路径
+    zhimaterm_base::event!(TRACE_TARGET, "overlay_open", species, hooks, depth = host.depth());
     cx.notify();
   });
 }
@@ -308,7 +329,9 @@ fn open_layer(view: Box<dyn ModalView>, window: &mut Window, cx: &mut App) {
 pub fn overlay_close_top(window: &mut Window, cx: &mut App) {
   let host = overlay_host(cx);
   host.update(cx, |host, cx| {
-    if host.close_top(window, cx) {
+    let closed = host.close_top(window, cx);
+    zhimaterm_base::event!(TRACE_TARGET, "overlay_close", closed, depth = host.depth());
+    if closed {
       cx.notify();
     }
   });
@@ -323,6 +346,8 @@ pub fn overlay_dispatch(handling: KeyHandling, window: &mut Window, cx: &mut App
     KeyHandling::None => {}
     KeyHandling::Close => overlay_close_top(window, cx),
     KeyHandling::Action(action) => {
+      // 日志里要能看出这一帧与下一帧的动作是同一件事：推迟本身留一行
+      zhimaterm_base::event!(TRACE_TARGET, "overlay_deferred_action");
       window.on_next_frame(move |window, cx| action(window, cx));
     }
   }

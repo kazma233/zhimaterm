@@ -837,13 +837,28 @@ impl Session {
 
 /// 启动会话线程并返回句柄与事件流。
 pub fn spawn(config: SessionConfig) -> (Session, SessionEvents) {
+  // 私钥路径在日志里任何级别都不出现（ADR-075 修订段 / ADR-002）；主机、
+  // 端口与用户名按口径可以出现。错误链构造点不内插凭据路径，这里按值兜住
+  // 第三方文本里可能夹带的同路径。UI 事件保留原文——用户自己的屏幕不是日志。
+  let privates = credential_privates(&config.target);
   let target_kind = match &config.target {
     SessionTarget::Local { .. } => "local",
     SessionTarget::Ssh(_) => "ssh",
   };
+  // 会话编号（ADR-075 §8）是日志里关联 UI 与 worker 的唯一线索：spawn/exit
+  // 两行带它，线程上的其余日志靠下面的根 span 带它
+  let number = config.number;
+  let mut spawn_line = format!("session.spawn number={number} target={target_kind}");
+  if let SessionTarget::Ssh(target) = &config.target {
+    // 主机、端口与用户名让多会话日志可归因到「以谁的身份连哪台」（口径允许）
+    spawn_line.push_str(&format!(
+      " host={} port={} user={}",
+      target.host, target.port, target.user
+    ));
+  }
   log::info!(
     target: "zhimaterm_session",
-    "session.spawn target={target_kind} backend={}",
+    "{spawn_line} backend={}",
     config.backend.name()
   );
 
@@ -857,15 +872,25 @@ pub fn spawn(config: SessionConfig) -> (Session, SessionEvents) {
   thread::Builder::new()
     .name("zhimaterm-session".into())
     .spawn(move || {
+      // 根 span：这条线程上的全部日志（含依赖库的）自带 session{number=N}；
+      // worker 内 panic 时，报告的 span 栈也随之指到这个会话
+      let _session = zhimaterm_base::span!("zhimaterm_session", "session", number);
+      let started = std::time::Instant::now();
       // worker 的任何 panic 都必须变成 Failed 事件：静默崩溃会让连接
       // 永远停在"正在连接"，用户看不到任何失败原因
       let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         worker::run(config, command_rx, control_tx.clone(), frame_tx)
       }));
+      let result = match &outcome {
+        Ok(Ok(())) => "ok",
+        Ok(Err(_)) => "failed",
+        Err(_) => "panic",
+      };
       match outcome {
         Ok(Ok(())) => {}
         Ok(Err(error)) => {
-          log::error!(target: "zhimaterm_session", "session.failed error={error:#}");
+          let text = redact_privates(&format!("{error:#}"), &privates);
+          log::error!(target: "zhimaterm_session", "session.failed error={text}");
           worker::emit_control(&control_tx, ControlEvent::Failed(format!("{error:#}")));
         }
         Err(panic) => {
@@ -874,12 +899,19 @@ pub fn spawn(config: SessionConfig) -> (Session, SessionEvents) {
             .map(|text| (*text).to_owned())
             .or_else(|| panic.downcast_ref::<String>().cloned())
             .unwrap_or_else(|| "worker 崩溃（未知原因）".to_owned());
+          let message = redact_privates(&message, &privates);
           // hook 已经写了带 backtrace 的 panic 报告；这里补一条会话侧上下文，
           // 让运行日志不依赖崩溃文件的文件名也能对上时间线。
           log::error!(target: "zhimaterm_session", "session.worker_panic message={message}");
           worker::emit_control(&control_tx, ControlEvent::Failed(format!("会话内部错误：{message}")));
         }
       }
+      // 退出一行收口：原因行在前，这里给出结果与存活时长
+      log::info!(
+        target: "zhimaterm_session",
+        "session.exit number={number} result={result} elapsed_ms={}",
+        started.elapsed().as_millis()
+      );
     })
     .expect("创建终端会话线程失败");
 
@@ -890,6 +922,43 @@ pub fn spawn(config: SessionConfig) -> (Session, SessionEvents) {
       control: control_rx,
     },
   )
+}
+
+/// 会话的凭据路径值（ADR-075 修订段）：目标与跳板的私钥文件路径——日志里
+/// 唯一仍按值抹除的身份值。主机、端口与用户名按口径可以出现；密码与私钥
+/// 口令从不进错误链（构造点不格式化素材，`SshAuth` 的 `Debug` 已隐藏），也
+/// 不做值匹配。本地会话返回空表；空路径（没填素材）不留。
+fn credential_privates(target: &SessionTarget) -> Vec<String> {
+  let SessionTarget::Ssh(ssh) = target else {
+    return Vec::new();
+  };
+  let mut values = Vec::new();
+  if !ssh.auth.key_path.as_os_str().is_empty() {
+    values.push(ssh.auth.key_path.display().to_string());
+  }
+  if let Some(jump) = &ssh.jump
+    && !jump.auth.key_path.as_os_str().is_empty()
+  {
+    values.push(jump.auth.key_path.display().to_string());
+  }
+  values.retain(|value| !value.trim().is_empty());
+  // 长值先替换：互为前缀时（一条路径是另一条的前缀）不会被短值留下残段
+  values.sort_by_key(|value| std::cmp::Reverse(value.len()));
+  values.dedup();
+  values
+}
+
+/// 按值抹除文本里出现的认证身份，替换为占位符。只做精确匹配、不猜模式：
+/// 我们自己的构造点已不内插身份，这里兜的是第三方文本，抹不掉的只剩
+/// 我们不知道的值。
+fn redact_privates(text: &str, privates: &[String]) -> String {
+  let mut redacted = text.to_owned();
+  for value in privates {
+    if redacted.contains(value.as_str()) {
+      redacted = redacted.replace(value.as_str(), "[已隐去]");
+    }
+  }
+  redacted
 }
 
 // 名字不用 `tests`：crate 根的 `mod tests` 留给 `tests/` 目录的门控 e2e 驱动。
@@ -1024,5 +1093,72 @@ mod session_tests {
     // 之后事件流才因两路终结而结束
     assert!(smol::block_on(events.recv()).is_none());
     sender.join().expect("发送线程应正常结束");
+  }
+
+  /// 日志收口的隐私兜口（ADR-075 修订段）：私钥路径按值抹除，主机、端口
+  /// 与用户名按口径保留原样。
+  #[test]
+  fn error_text_redacts_only_the_key_path() {
+    let target = SessionTarget::Ssh(super::SshTarget {
+      host: "db.internal.example".into(),
+      port: 22,
+      user: "deploy".into(),
+      auth: super::SshAuth::private_key(r"C:\Users\tester\keys\id_ed25519", None),
+      forward_agent: false,
+      forwards: Vec::new(),
+      jump: None,
+      behavior: SshBehavior::default(),
+      credential_id: None,
+    });
+    let privates = super::credential_privates(&target);
+    assert_eq!(privates, vec![r"C:\Users\tester\keys\id_ed25519".to_owned()]);
+    let text =
+      r"连接 db.internal.example 失败：deploy@db.internal.example: 私钥 C:\Users\tester\keys\id_ed25519 无法读取";
+    assert_eq!(
+      super::redact_privates(text, &privates),
+      r"连接 db.internal.example 失败：deploy@db.internal.example: 私钥 [已隐去] 无法读取"
+    );
+    // 本地会话没有凭据路径：抹除是空操作
+    let local = SessionTarget::Local {
+      shell: LocalShell::Default { cwd: None },
+    };
+    assert!(super::credential_privates(&local).is_empty());
+    assert_eq!(
+      super::redact_privates("无身份可抹", &super::credential_privates(&local)),
+      "无身份可抹"
+    );
+  }
+
+  /// 跳板带私钥时它的路径同属抹除对象；用户名与主机按口径不抹。
+  #[test]
+  fn the_redaction_set_covers_both_key_paths() {
+    let target = SessionTarget::Ssh(super::SshTarget {
+      host: "app.example".into(),
+      port: 22,
+      user: "deploy".into(),
+      auth: super::SshAuth::agent_only(),
+      forward_agent: false,
+      forwards: Vec::new(),
+      jump: Some(Box::new(super::SshJump {
+        host: "bastion.example".into(),
+        port: 2222,
+        user: "ops".into(),
+        auth: super::SshAuth::private_key(r"C:\Users\tester\keys\jump_ed25519", None),
+      })),
+      behavior: SshBehavior::default(),
+      credential_id: None,
+    });
+    let privates = super::credential_privates(&target);
+    assert_eq!(
+      privates,
+      vec![r"C:\Users\tester\keys\jump_ed25519".to_owned()],
+      "跳板的私钥路径在抹除表里"
+    );
+    for value in ["app.example", "deploy", "bastion.example", "ops"] {
+      assert!(
+        !privates.iter().any(|redacted| redacted == value),
+        "{value} 按口径不抹除"
+      );
+    }
   }
 }

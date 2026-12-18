@@ -856,6 +856,8 @@ impl TerminalView {
     self.monitor = MonitorState::None;
     self.connecting_started = Instant::now();
     self.generation += 1;
+    // 重连会在 worker 上再记一条同编号的 session.spawn：这里先说明它是重连
+    crate::app::trace::event!("reconnect_start", number = self.number, generation = self.generation);
     let (session, events) = session::spawn(SessionConfig {
       // 真实行列首帧 layout 才知道：worker 等首个 Resize 再开工（ADR-046）
       size: StartupSize::AwaitLayout { fallback: (96, 30) },

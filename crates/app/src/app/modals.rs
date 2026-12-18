@@ -24,6 +24,7 @@ use zhimaterm_ui::dialog::{self, Dialog, DialogAnswer};
 use zhimaterm_ui::font::{self, CellMetrics, FontConfig};
 use zhimaterm_ui::overlay::overlay_host;
 
+use super::trace;
 use super::{ZhimaTermApp, update_app};
 
 impl ZhimaTermApp {
@@ -298,6 +299,7 @@ impl ZhimaTermApp {
       powershell_cwd_integration: store
         .map(|store| store.powershell_cwd_integration_or_default())
         .unwrap_or(true),
+      trace_log: store.map(|store| store.trace_log_or_default()).unwrap_or(false),
     };
     // 候选只在打开时取一次：系统字体列表与注册表不会在表单打开期间变化
     let lists = CandidateLists {
@@ -322,6 +324,7 @@ impl ZhimaTermApp {
         error_banner: self.settings_error.clone(),
         // 目录也是环境事实：打开时解析一次，模态只展示路径
         scrollback_dir: zhimaterm_base::config_paths::scrollback_dir().ok(),
+        diag_dir: zhimaterm_base::config_paths::diagnostics_dir().ok(),
       }),
       window,
       cx,
@@ -452,6 +455,28 @@ impl ZhimaTermApp {
     }
   }
 
+  /// 打开诊断目录（ADR-075 修订段）：应用日志与崩溃报告都在这里，「把日志
+  /// 发出来」从这里开始。目录由诊断初始化创建过；为首次点击也一定能开，
+  /// 照回滚目录同法先建好再开，失败报在表单底部。
+  fn open_diag_dir(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    let dir = match zhimaterm_base::config_paths::diagnostics_dir() {
+      Ok(dir) => dir,
+      Err(error) => return self.fail_settings(format!("无法定位诊断目录：{error:#}"), cx),
+    };
+    if let Err(error) = std::fs::create_dir_all(&dir) {
+      return self.fail_settings(format!("创建诊断目录失败：{error}"), cx);
+    }
+    #[cfg(target_os = "macos")]
+    let program = "open";
+    #[cfg(target_os = "windows")]
+    let program = "explorer";
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let program = "xdg-open";
+    if let Err(error) = std::process::Command::new(program).arg(&dir).spawn() {
+      self.fail_settings(format!("打开诊断目录失败：{error}"), cx);
+    }
+  }
+
   /// 打开快捷键参考模态（只读，Esc 关闭）。
   pub(super) fn open_shortcuts_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
     self.overlay_open(Box::new(shell::ShortcutsModal), window, cx);
@@ -542,6 +567,7 @@ impl ZhimaTermApp {
     let Some(form) = self.settings_form(cx) else {
       return;
     };
+    let _span = trace::span!("apply_settings");
     let edited = match form.update(cx, |form, cx| form.edited_settings(cx)) {
       Ok(edited) => edited,
       Err(error) => return self.fail_settings_validation(error, window, cx),
@@ -576,6 +602,7 @@ impl ZhimaTermApp {
 
     // 冻结与落盘在 Store 域内裁决（GLOSSARY「持久化冻结」）；前缀是本动作
     // 的语境（界面已经换上了）
+    let trace_before = self.trace_log_enabled();
     let applied = self.settings.apply(&edited);
     if let Err(message) = applied {
       return self.fail_settings(format!("已应用，但{message}"), cx);
@@ -592,6 +619,11 @@ impl ZhimaTermApp {
       if !edited.restore_agent_sessions {
         view.update(cx, |view, cx| view.clear_agent_offer(cx));
       }
+    }
+    // 编排追踪通道（ADR-075 §7）：设置应用即运行时生效，不用重启。值没动
+    // 就不碰——每次「应用」都写一行会把排查窗口的起止搅浑
+    if self.trace_log_enabled() != trace_before {
+      trace::set_enabled(edited.trace_log);
     }
     // Agent hook 总开关（ADR-069 修订）：与状态清理共用锁；写失败必须让
     // 用户看见，不能设置显示已关闭而 helper 还能继续写。
@@ -760,6 +792,7 @@ impl ZhimaTermApp {
     let on_answer: dialog::OnAnswer = Rc::new(move |answer, window, cx| {
       if let DialogAnswer::ConfirmedWithInput(password) = answer {
         let saved = saved.clone();
+        trace::event!("dialog_answer", kind = "password");
         update_app(window, cx, |app, window, cx| {
           app.connect_to_saved(index, saved, Some(password), window, cx)
         });
@@ -813,6 +846,7 @@ impl ZhimaTermApp {
       if answer == DialogAnswer::Confirmed {
         // 确认对话框应答前已自行出栈（DialogModal::handling 先关层再回调），
         // 这里先收掉栈顶的编辑模态，再删条目——列表模态在下面立刻见到刷新
+        trace::event!("dialog_answer", kind = "forget");
         update_app(window, cx, |app, window, cx| {
           app.overlay_close_top(window, cx);
           app.forget_saved(index, cx);
@@ -880,6 +914,7 @@ impl ZhimaTermApp {
     .initial_input(&current, cx);
     let on_answer: dialog::OnAnswer = Rc::new(move |answer, window, cx| {
       if let DialogAnswer::ConfirmedWithInput(text) = answer {
+        trace::event!("dialog_answer", kind = "rename");
         update_app(window, cx, |app, _, cx| app.rename_session(index, &text, cx));
       }
     });
@@ -995,6 +1030,7 @@ fn settings_modal_actions(cx: &Context<ZhimaTermApp>) -> ModalActions {
     apply: modal_action(cx, |this, window, cx| this.apply_settings(window, cx)),
     open_file: modal_action(cx, |this, window, cx| this.open_settings_file(window, cx)),
     open_scrollback_dir: modal_action(cx, |this, window, cx| this.open_scrollback_dir(window, cx)),
+    open_diag_dir: modal_action(cx, |this, window, cx| this.open_diag_dir(window, cx)),
     install_agent_hooks: modal_action(cx, |this, window, cx| this.install_agent_hooks(window, cx)),
     uninstall_agent_hooks: modal_action(cx, |this, window, cx| this.uninstall_agent_hooks(window, cx)),
     install_agent_hook: tool_modal_action(cx, |this, tool, window, cx| this.install_agent_hook(tool, window, cx)),

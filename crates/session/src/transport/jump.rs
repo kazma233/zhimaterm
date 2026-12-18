@@ -63,6 +63,7 @@ pub(super) fn open_tunnel(
   asks: &mut dyn ConnectAsks,
   budget: &mut ConnectBudget,
   behavior: &SshBehavior,
+  number: usize,
 ) -> Result<(TcpStream, JumpGuard)> {
   // 跳板的信任与认证复用既有路径：合成一个仅供握手用的目标描述
   let jump_target = jump_target(jump, behavior);
@@ -107,6 +108,8 @@ pub(super) fn open_tunnel(
   let bridge = thread::Builder::new()
     .name("zhimaterm-jump-bridge".into())
     .spawn(move || {
+      // 会话根 span（ADR-075 §8）：桥接线程的出口事件同样带 session{number=N}
+      let _session = zhimaterm_base::span!("zhimaterm_session", "session", number);
       // backlog 里已有预连接，accept 立即返回
       let Ok((peer, _)) = listener.accept() else {
         return;
@@ -157,6 +160,7 @@ fn bridge_loop(
   loop {
     // 1) 宿主收尾：guard 全部丢弃时唤醒写端 EOF，drain 报 false
     if !wakeup_read.drain() {
+      zhimaterm_base::event!("zhimaterm_session", "jump.bridge_exit", reason = "host_closed");
       return;
     }
 
@@ -170,7 +174,10 @@ fn bridge_loop(
         Err(error) if error.kind() == ErrorKind::WouldBlock => {
           pending_out = Some(remaining);
         }
-        Err(_) => return,
+        Err(_) => {
+          zhimaterm_base::event!("zhimaterm_session", "jump.bridge_exit", reason = "channel_write_failed");
+          return;
+        }
       }
     }
     if pending_out.is_none() && !local_eof {
@@ -178,6 +185,7 @@ fn bridge_loop(
         Ok(0) => {
           local_eof = true;
           let _ = channel.send_eof();
+          zhimaterm_base::event!("zhimaterm_session", "jump.bridge_exit", reason = "local_eof");
         }
         Ok(read) => match channel.write(&buffer[..read]) {
           Ok(written) if written < read => {
@@ -187,10 +195,16 @@ fn bridge_loop(
           Err(error) if error.kind() == ErrorKind::WouldBlock => {
             pending_out = Some(buffer[..read].to_vec());
           }
-          Err(_) => return,
+          Err(_) => {
+            zhimaterm_base::event!("zhimaterm_session", "jump.bridge_exit", reason = "channel_write_failed");
+            return;
+          }
         },
         Err(error) if error.kind() == ErrorKind::WouldBlock => {}
-        Err(_) => return,
+        Err(_) => {
+          zhimaterm_base::event!("zhimaterm_session", "jump.bridge_exit", reason = "local_read_failed");
+          return;
+        }
       }
     }
 
@@ -204,7 +218,10 @@ fn bridge_loop(
         Err(error) if error.kind() == ErrorKind::WouldBlock => {
           pending_in = Some(remaining);
         }
-        Err(_) => return,
+        Err(_) => {
+          zhimaterm_base::event!("zhimaterm_session", "jump.bridge_exit", reason = "local_write_failed");
+          return;
+        }
       }
     }
     if pending_in.is_none() {
@@ -212,6 +229,7 @@ fn bridge_loop(
         // 跳板侧 EOF：目标会话那边看到的就是连接断开
         Ok(0) => {
           let _ = peer.shutdown(Shutdown::Write);
+          zhimaterm_base::event!("zhimaterm_session", "jump.bridge_exit", reason = "host_eof");
           return;
         }
         Ok(read) => {
@@ -224,11 +242,17 @@ fn bridge_loop(
             Err(error) if error.kind() == ErrorKind::WouldBlock => {
               pending_in = Some(buffer[..read].to_vec());
             }
-            Err(_) => return,
+            Err(_) => {
+              zhimaterm_base::event!("zhimaterm_session", "jump.bridge_exit", reason = "local_write_failed");
+              return;
+            }
           }
         }
         Err(error) if error.kind() == ErrorKind::WouldBlock => {}
-        Err(_) => return,
+        Err(_) => {
+          zhimaterm_base::event!("zhimaterm_session", "jump.bridge_exit", reason = "host_read_failed");
+          return;
+        }
       }
     }
 
@@ -241,6 +265,7 @@ fn bridge_loop(
         let _ = session.disconnect(None, "跳板连接无响应", None);
         shutdown_socket(socket);
         let _ = peer.shutdown(Shutdown::Both);
+        zhimaterm_base::event!("zhimaterm_session", "jump.bridge_exit", reason = "keepalive_dead");
         return;
       }
       match session.keepalive_send() {
@@ -252,6 +277,11 @@ fn bridge_loop(
         }
         Err(_) => {
           let _ = peer.shutdown(Shutdown::Both);
+          zhimaterm_base::event!(
+            "zhimaterm_session",
+            "jump.bridge_exit",
+            reason = "keepalive_send_failed"
+          );
           return;
         }
       }
@@ -271,6 +301,7 @@ fn bridge_loop(
     }
     fds.push(PollFd::new(wakeup_read.raw_sock(), Events::READ));
     if poll_sockets(&mut fds, timeout).is_err() {
+      zhimaterm_base::event!("zhimaterm_session", "jump.bridge_exit", reason = "poll_failed");
       return;
     }
   }

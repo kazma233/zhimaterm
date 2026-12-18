@@ -14,6 +14,7 @@ use zhimaterm_session::{LocalShell, SessionTarget, file_for};
 use zhimaterm_terminal::DEFAULT_SCROLLING_HISTORY;
 
 use super::modals::modal_action;
+use super::trace;
 use super::{MAX_SESSIONS, SidebarSegment, Tab, ZhimaTermApp};
 
 impl ZhimaTermApp {
@@ -67,6 +68,7 @@ impl ZhimaTermApp {
   /// 常显——零分发版也能在线安装，不再是死按钮。
   #[cfg(windows)]
   pub(super) fn open_wsl_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    trace::event!("wsl_page_open");
     // 开会话是外壳的编排动作，经回调注入页面（ADR-007 修订七）。行内
     // 「连接」按钮 = 开会话并收掉管理模态（需求口径 §3.2）：会话落终端
     // 标签区，模态自动退出，不让用户再按一次 Esc
@@ -89,6 +91,9 @@ impl ZhimaTermApp {
   /// 被 pick 回调收掉，会话直接落标签区。
   #[cfg(windows)]
   pub(crate) fn open_wsl_distro(&mut self, distro: &str, window: &mut Window, cx: &mut Context<Self>) {
+    // 分发版名是本机已登记的组件名，不是用户数据；随后的 open_session span
+    // 只报得了 kind，具体是哪个发行版在这里留一行
+    trace::event!("wsl_distro_open", distro);
     self.open_session_with(
       SessionTarget::Local {
         shell: LocalShell::Wsl {
@@ -106,6 +111,16 @@ impl ZhimaTermApp {
     if self.tabs.len() >= MAX_SESSIONS {
       return;
     }
+    // number 是会话编号：worker 那边的 session.spawn / 日志上下文用同一个值
+    let _span = trace::span!(
+      "open_session",
+      kind = match &target {
+        SessionTarget::Local { .. } => "local",
+        SessionTarget::Ssh(_) => "ssh",
+      },
+      number = self.created + 1,
+      tabs = self.tabs.len()
+    );
 
     let number = self.created + 1;
     self.created = number;
@@ -248,6 +263,7 @@ impl ZhimaTermApp {
     let Some(pane) = tab.tree.split(tab.tree.focused(), axis) else {
       return;
     };
+    let _span = trace::span!("split", tab = self.active, axis, pane, number = self.created + 1);
     let target = focused_view.read(cx).split_target();
     let number = self.created + 1;
     self.created = number;
@@ -267,6 +283,7 @@ impl ZhimaTermApp {
     let Some(tab) = self.tabs.get_mut(tab_index) else {
       return;
     };
+    let _span = trace::span!("close_pane", tab = tab_index, pane, panes = tab.views.len());
     // 关掉的格的目录先取走：树清空后的补开要继承它（ADR-054），而视图
     // 马上要移出映射，事后取不到
     let inherited = tab.views.get(&pane).and_then(|view| view.read(cx).cwd());
@@ -418,6 +435,9 @@ impl ZhimaTermApp {
     if index >= self.tabs.len() {
       return;
     }
+    // 从哪切到哪都记下：这条路上会回头通知外壳（清响铃经钩子回壳重画），
+    // 嵌套更新的 panic 报告靠这个 span 写得出「切标签时出的事」
+    let _span = trace::span!("activate", from = self.active, index, focus_terminal);
     self.active = index;
     self.sync_run_activation(cx);
     if focus_terminal {
@@ -475,6 +495,12 @@ impl ZhimaTermApp {
       }
     }
     // 先收集后关闭：关闭会改动 tabs/views，收集时不能持有借用
+    if ended.is_empty() {
+      return;
+    }
+    // 定时器每 250ms 来一拍，空拍不进日志；有活干才起 span，下面的
+    // close_pane 就带着「是回收触发的」这个祖先
+    let _span = trace::span!("reap", ended = ended.len());
     for (tab_index, pane) in ended {
       self.close_pane(tab_index, pane, window, cx);
     }
@@ -600,6 +626,7 @@ impl ZhimaTermApp {
     if index >= self.tabs.len() {
       return;
     }
+    let _span = trace::span!("close_session", index, tabs = self.tabs.len());
 
     self.tabs.remove(index);
     if self.tabs.is_empty() {
@@ -621,6 +648,8 @@ impl ZhimaTermApp {
     if from == to || from > last {
       return false;
     }
+    // 只在真的换位时留一行：拖拽途中的同位调用不进日志
+    trace::event!("drop_session", from, to);
 
     move_item(&mut self.tabs, from, to);
     self.active = active_after_move(self.active, from, to);

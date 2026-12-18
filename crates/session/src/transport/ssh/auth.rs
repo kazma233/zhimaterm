@@ -23,22 +23,42 @@ pub(in crate::transport) fn trust_host(
   target: &SshTarget,
   ask_trust: &mut dyn FnMut(TrustRequest) -> Result<bool>,
 ) -> Result<()> {
+  let _trust = zhimaterm_base::span!("zhimaterm_session", "trust");
   let (key, key_type) = session.host_key().context("服务端没有提供主机密钥")?;
   let algorithm = algorithm_name(key_type).to_owned();
   let fingerprint = fingerprint(session)?;
 
   let store = Store::open(session)?;
   match store.check(&target.host, target.port, key) {
-    CheckResult::Match => return Ok(()),
+    CheckResult::Match => {
+      zhimaterm_base::event!(
+        "zhimaterm_session",
+        "ssh.host_trust",
+        outcome = "known",
+        algorithm,
+        fingerprint = &fingerprint
+      );
+      return Ok(());
+    }
     CheckResult::Mismatch => {
-      let request = TrustRequest {
+      let accepted = ask_trust(TrustRequest {
         host: target.host.clone(),
         port: target.port,
         algorithm: algorithm.clone(),
         fingerprint: fingerprint.clone(),
         changed: true,
-      };
-      if !ask_trust(request)? {
+      })?;
+      // 算法与指纹是公开标识（ADR-002 要求展示），事件里留下它们才能在
+      // 日志里回答「当时记录的是哪把钥匙」；主机名进错误链（口径允许），
+      // 私钥路径仍不出现
+      zhimaterm_base::event!(
+        "zhimaterm_session",
+        "ssh.host_trust",
+        outcome = if accepted { "changed" } else { "rejected" },
+        algorithm,
+        fingerprint = &fingerprint,
+      );
+      if !accepted {
         bail!(
           "主机 {}:{} 的主机密钥与已记录的不一致（{algorithm} {fingerprint}），已取消连接",
           target.host,
@@ -50,18 +70,34 @@ pub(in crate::transport) fn trust_host(
       store.forget(&target.host, target.port)?;
       return store.record(session, &target.host, target.port, key, key_type);
     }
-    CheckResult::Failure => bail!("主机密钥记录不可读，无法与 {} 比对", target.host),
+    CheckResult::Failure => {
+      zhimaterm_base::event!(
+        "zhimaterm_session",
+        "ssh.host_trust",
+        outcome = "store_error",
+        algorithm,
+        fingerprint = &fingerprint
+      );
+      bail!("主机密钥记录不可读，无法与 {} 比对", target.host);
+    }
     CheckResult::NotFound => {}
   }
 
-  let request = TrustRequest {
+  let accepted = ask_trust(TrustRequest {
     host: target.host.clone(),
     port: target.port,
-    algorithm,
-    fingerprint,
+    algorithm: algorithm.clone(),
+    fingerprint: fingerprint.clone(),
     changed: false,
-  };
-  if !ask_trust(request)? {
+  })?;
+  zhimaterm_base::event!(
+    "zhimaterm_session",
+    "ssh.host_trust",
+    outcome = if accepted { "new" } else { "rejected" },
+    algorithm,
+    fingerprint = &fingerprint,
+  );
+  if !accepted {
     bail!("已取消：未信任主机 {}:{}", target.host, target.port);
   }
 
@@ -84,17 +120,40 @@ pub(in crate::transport) fn authenticate(
   let auth = &target.auth;
   // 没有静态认证素材也放行：走到密码路时向 UI 要临时密码（ADR-048 修订），
   // 取消或全错才失败
+  let _auth = zhimaterm_base::span!("zhimaterm_session", "auth");
   let advertised = advertised_methods(session, socket, budget.deadline(), &target.user);
+  zhimaterm_base::event!(
+    "zhimaterm_session",
+    "ssh.auth_methods",
+    advertised = advertised.to_string()
+  );
   let mut failures = Vec::new();
 
   if auth.use_agent && advertised.allows_publickey() {
     match authenticate_with_agent(session, socket, budget.deadline(), &target.user) {
-      Ok(()) if session.authenticated() => return Ok(()),
-      Ok(()) => failures.push("ssh-agent（服务端未通过）".to_owned()),
-      Err(error) => failures.push(format!(
-        "ssh-agent（{}；请确认本地 agent 在运行且已 ssh-add）",
-        auth_failure_text(&error)
-      )),
+      Ok(()) if session.authenticated() => {
+        zhimaterm_base::event!("zhimaterm_session", "ssh.auth_ok", method = "agent");
+        return Ok(());
+      }
+      Ok(()) => {
+        zhimaterm_base::event!(
+          "zhimaterm_session",
+          "ssh.auth_attempt",
+          method = "agent",
+          reason = "服务端未通过"
+        );
+        failures.push("ssh-agent（服务端未通过）".to_owned());
+      }
+      Err(error) => {
+        let text = auth_failure_text(&error);
+        zhimaterm_base::event!(
+          "zhimaterm_session",
+          "ssh.auth_attempt",
+          method = "agent",
+          reason = &text
+        );
+        failures.push(format!("ssh-agent（{text}；请确认本地 agent 在运行且已 ssh-add）",));
+      }
     }
   }
 
@@ -104,8 +163,21 @@ pub(in crate::transport) fn authenticate(
     match retry(session, socket, budget.deadline(), "使用私钥认证", |session| {
       authenticate_with_key(session, &target.user, &path, passphrase.as_deref())
     }) {
-      Ok(()) if session.authenticated() => return Ok(()),
-      Ok(()) => failures.push(format!("私钥 {}（服务端未通过）", path.display())),
+      Ok(()) if session.authenticated() => {
+        zhimaterm_base::event!("zhimaterm_session", "ssh.auth_ok", method = "key");
+        return Ok(());
+      }
+      Ok(()) => {
+        // 私钥路径不进错误链与日志（ADR-075 修订段）：失败原因只说「私钥」，
+        // 用户只有一份指定私钥，不指路也能对上号
+        zhimaterm_base::event!(
+          "zhimaterm_session",
+          "ssh.auth_attempt",
+          method = "key",
+          reason = "服务端未通过"
+        );
+        failures.push("私钥（服务端未通过）".to_owned());
+      }
       Err(error) => {
         // 私钥口令不落盘、列表直连也没有输入口（ADR-073）：把补法直接写进
         // 失败原因，用户不必猜「认证失败」是钥匙错还是缺口令。
@@ -114,11 +186,9 @@ pub(in crate::transport) fn authenticate(
         } else {
           ""
         };
-        failures.push(format!(
-          "私钥 {}（{}{hint}）",
-          path.display(),
-          auth_failure_text(&error)
-        ));
+        let text = auth_failure_text(&error);
+        zhimaterm_base::event!("zhimaterm_session", "ssh.auth_attempt", method = "key", reason = &text);
+        failures.push(format!("私钥（{text}{hint}）"));
       }
     }
   }
@@ -208,9 +278,24 @@ fn try_password(
 ) -> bool {
   if advertised.allows_keyboard_interactive() {
     match authenticate_keyboard_interactive(session, socket, deadline, user, password) {
-      Ok(()) if session.authenticated() => return true,
-      Ok(()) => failures.push("键盘交互（服务端未通过）".to_owned()),
-      Err(error) => failures.push(format!("键盘交互（{}）", auth_failure_text(&error))),
+      Ok(()) if session.authenticated() => {
+        zhimaterm_base::event!("zhimaterm_session", "ssh.auth_ok", method = "kbd");
+        return true;
+      }
+      Ok(()) => {
+        zhimaterm_base::event!(
+          "zhimaterm_session",
+          "ssh.auth_attempt",
+          method = "kbd",
+          reason = "服务端未通过"
+        );
+        failures.push("键盘交互（服务端未通过）".to_owned());
+      }
+      Err(error) => {
+        let text = auth_failure_text(&error);
+        zhimaterm_base::event!("zhimaterm_session", "ssh.auth_attempt", method = "kbd", reason = &text);
+        failures.push(format!("键盘交互（{text}）"));
+      }
     }
   }
 
@@ -218,9 +303,29 @@ fn try_password(
     match retry(session, socket, deadline, "使用密码认证", |session| {
       session.userauth_password(user, password)
     }) {
-      Ok(()) if session.authenticated() => return true,
-      Ok(()) => failures.push("密码（服务端未通过）".to_owned()),
-      Err(error) => failures.push(format!("密码（{}）", auth_failure_text(&error))),
+      Ok(()) if session.authenticated() => {
+        zhimaterm_base::event!("zhimaterm_session", "ssh.auth_ok", method = "password");
+        return true;
+      }
+      Ok(()) => {
+        zhimaterm_base::event!(
+          "zhimaterm_session",
+          "ssh.auth_attempt",
+          method = "password",
+          reason = "服务端未通过"
+        );
+        failures.push("密码（服务端未通过）".to_owned());
+      }
+      Err(error) => {
+        let text = auth_failure_text(&error);
+        zhimaterm_base::event!(
+          "zhimaterm_session",
+          "ssh.auth_attempt",
+          method = "password",
+          reason = &text
+        );
+        failures.push(format!("密码（{text}）"));
+      }
     }
   }
 
@@ -382,7 +487,16 @@ fn advertised_methods(session: &mut SshSession, socket: RawSock, deadline: Insta
         .map(str::to_owned)
         .collect(),
     },
-    Err(_) => Advertised::default(),
+    Err(error) => {
+      // 查询只是优化：失败降级为「都试一遍」，原因留在诊断日志里，
+      // 让「没走成捷径」可归因而不是无声消失
+      zhimaterm_base::event!(
+        "zhimaterm_session",
+        "ssh.auth_methods_query_failed",
+        reason = format!("{error:#}")
+      );
+      Advertised::default()
+    }
   }
 }
 
@@ -437,15 +551,14 @@ struct HostsLock(std::fs::File);
 
 impl HostsLock {
   fn acquire(data: &std::path::Path) -> Result<Self> {
+    // 路径不进错误链（ADR-075 修订段）：配置目录在 Windows 上含用户名，
+    // 操作名加 io 错误文本已足够定位
     if let Some(parent) = data.parent() {
-      std::fs::create_dir_all(parent).with_context(|| format!("创建配置目录失败：{}", parent.display()))?;
+      std::fs::create_dir_all(parent).context("创建配置目录失败")?;
     }
     let lock_path = data.with_extension("lock");
-    let file =
-      open_lock_handle(&lock_path).with_context(|| format!("打开主机密钥记录锁失败：{}", lock_path.display()))?;
-    file
-      .lock()
-      .with_context(|| format!("获取主机密钥记录锁失败：{}", lock_path.display()))?;
+    let file = open_lock_handle(&lock_path).context("打开主机密钥记录锁失败")?;
+    file.lock().context("获取主机密钥记录锁失败")?;
     Ok(Self(file))
   }
 }
@@ -490,7 +603,7 @@ impl Store {
     if path.exists() {
       known_hosts
         .read_file(path, KnownHostFileKind::OpenSSH)
-        .with_context(|| format!("读取主机密钥记录失败：{}", path.display()))?;
+        .context("读取主机密钥记录失败")?;
     }
     Ok(Self {
       known_hosts,
@@ -512,7 +625,7 @@ impl Store {
     if self.path.exists() {
       known_hosts
         .read_file(&self.path, KnownHostFileKind::OpenSSH)
-        .with_context(|| format!("读取主机密钥记录失败：{}", self.path.display()))?;
+        .context("读取主机密钥记录失败")?;
     }
 
     // 同键已记录（重试、两个连接同时首次信任同一主机）：幂等空操作
@@ -520,6 +633,8 @@ impl Store {
       return Ok(());
     }
 
+    // 主机名（唯一键的名字形式）进错误链（口径允许）：record 失败要说得清
+    // 是哪台主机的钥匙没记上
     let name = record_name(host, port);
     known_hosts
       .add(&name, key, "zhimaterm", key_type.into())
@@ -529,8 +644,8 @@ impl Store {
     let temp = self.path.with_extension("tmp");
     known_hosts
       .write_file(&temp, KnownHostFileKind::OpenSSH)
-      .with_context(|| format!("写入主机密钥记录失败：{}", temp.display()))?;
-    std::fs::rename(&temp, &self.path).with_context(|| format!("替换主机密钥记录失败：{}", self.path.display()))
+      .context("写入主机密钥记录失败")?;
+    std::fs::rename(&temp, &self.path).context("替换主机密钥记录失败")
   }
 
   /// 按唯一键删除记录（信任新密钥时的替换前半步）。libssh2 的内存列表没有
@@ -543,9 +658,7 @@ impl Store {
       Ok(content) => content,
       // 没有文件就没有可删的；其他读错误（权限等）照常报出，不静默
       Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-      Err(error) => {
-        return Err(error).with_context(|| format!("读取主机密钥记录失败：{}", self.path.display()));
-      }
+      Err(error) => return Err(error).context("读取主机密钥记录失败"),
     };
     let name = record_name(host, port);
     let kept: Vec<&str> = content
@@ -558,8 +671,8 @@ impl Store {
       format!("{}\n", kept.join("\n"))
     };
     let temp = self.path.with_extension("tmp");
-    std::fs::write(&temp, &filtered).with_context(|| format!("写入主机密钥记录失败：{}", temp.display()))?;
-    std::fs::rename(&temp, &self.path).with_context(|| format!("替换主机密钥记录失败：{}", self.path.display()))
+    std::fs::write(&temp, &filtered).context("写入主机密钥记录失败")?;
+    std::fs::rename(&temp, &self.path).context("替换主机密钥记录失败")
   }
 }
 

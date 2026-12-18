@@ -54,6 +54,9 @@ pub struct ModalActions {
   /// 点目录路径：用系统文件管理器打开回滚记录目录（ADR-039），
   /// 目录不存在时由外壳先建好再开。
   pub open_scrollback_dir: WindowAction,
+  /// 点目录路径：用系统文件管理器打开诊断目录（ADR-075 修订段），
+  /// 目录不存在时由外壳先建好再开。
+  pub open_diag_dir: WindowAction,
   /// 显式安装全部检测到的 Agent hooks（ADR-069 修订）。
   pub install_agent_hooks: WindowAction,
   /// 显式卸载全部 Agent hooks。
@@ -98,9 +101,11 @@ pub enum SettingsControl {
   RestoreScrollback,
   RestoreAgentSessions,
   PowershellCwd,
+  TraceLog,
   Backend(BackendKind),
   ResetSection,
   ScrollbackDir,
+  DiagnosticsDir,
   InstallAllHooks,
   UninstallAllHooks,
 }
@@ -187,16 +192,18 @@ pub enum SettingsSection {
   NewSession,
   Recording,
   AgentHooks,
+  Diagnostics,
 }
 
 impl SettingsSection {
   /// 左栏行序；各元素在 [`Self::ALL`] 里的位置必须与 [`Self::index`] 一致。
-  pub const ALL: [Self; 5] = [
+  pub const ALL: [Self; 6] = [
     Self::Font,
     Self::Terminal,
     Self::NewSession,
     Self::Recording,
     Self::AgentHooks,
+    Self::Diagnostics,
   ];
 
   /// 左栏与页面标题共用的名字。
@@ -207,6 +214,7 @@ impl SettingsSection {
       Self::NewSession => "新会话",
       Self::Recording => "会话记录",
       Self::AgentHooks => "Agent hooks",
+      Self::Diagnostics => "诊断",
     }
   }
 
@@ -227,6 +235,7 @@ impl SettingsSection {
          安装与卸载立即生效；开关需「应用」\n\
          hook 恢复用的是不带启动参数的基础命令，自定义启动参数可能不保留"
       }
+      Self::Diagnostics => "编排追踪日志的开关\n应用后立即生效，不用重启",
     }
   }
 
@@ -299,6 +308,8 @@ pub struct SettingsForm {
   restore_agent_sessions: bool,
   /// PowerShell cwd 集成（ADR-070）：新开的 PowerShell 会话注入 OSC 7。
   powershell_cwd_integration: bool,
+  /// 编排追踪通道（ADR-075 §7）：编排动作的进出与事件写应用日志，默认关。
+  trace_log: bool,
   /// Agent hooks 页的四个工具行（ADR-071）：打开设置时扫一次，安装/卸载后由
   /// 外壳重扫。存的是折算好的行——探测文件系统不进渲染帧。
   agent_hooks: Vec<HookRow>,
@@ -352,6 +363,10 @@ pub struct SettingsForm {
   restore_scrollback_focus: FocusHandle,
   restore_agent_sessions_focus: FocusHandle,
   powershell_cwd_focus: FocusHandle,
+  /// 诊断页的编排追踪开关
+  trace_log_focus: FocusHandle,
+  /// 诊断页的目录入口（点路径打开诊断目录）
+  diag_dir_focus: FocusHandle,
   alacritty_focus: FocusHandle,
   ghostty_focus: FocusHandle,
   reset_section_focus: FocusHandle,
@@ -440,6 +455,7 @@ impl SettingsForm {
       restore_scrollback: current.restore_scrollback,
       restore_agent_sessions: current.restore_agent_sessions,
       powershell_cwd_integration: current.powershell_cwd_integration,
+      trace_log: current.trace_log,
       agent_hooks: scan_agent_hooks(),
       option_as_alt: current.option_as_alt,
       candidates,
@@ -469,6 +485,8 @@ impl SettingsForm {
       restore_scrollback_focus: cx.focus_handle(),
       restore_agent_sessions_focus: cx.focus_handle(),
       powershell_cwd_focus: cx.focus_handle(),
+      trace_log_focus: cx.focus_handle(),
+      diag_dir_focus: cx.focus_handle(),
       alacritty_focus: cx.focus_handle(),
       ghostty_focus: cx.focus_handle(),
       reset_section_focus: cx.focus_handle(),
@@ -536,6 +554,7 @@ impl SettingsForm {
       restore_scrollback: self.restore_scrollback,
       restore_agent_sessions: self.restore_agent_sessions,
       powershell_cwd_integration: self.powershell_cwd_integration,
+      trace_log: self.trace_log,
     })
   }
 
@@ -609,6 +628,12 @@ impl SettingsForm {
   #[cfg(windows)]
   pub fn toggle_powershell_cwd_integration(&mut self, cx: &mut Context<Self>) {
     self.powershell_cwd_integration = !self.powershell_cwd_integration;
+    cx.notify();
+  }
+
+  /// 切换编排追踪通道（ADR-075 §7）；生效仍由「应用」触发。
+  pub fn toggle_trace_log(&mut self, cx: &mut Context<Self>) {
+    self.trace_log = !self.trace_log;
     cx.notify();
   }
 
@@ -700,6 +725,11 @@ impl SettingsForm {
           }
         }
       }
+      // 诊断页：编排追踪开关与目录入口
+      SettingsSection::Diagnostics => {
+        ring.push(self.trace_log_focus.clone());
+        ring.push(self.diag_dir_focus.clone());
+      }
     }
     ring.push(self.reset_section_focus.clone());
     ring
@@ -734,6 +764,8 @@ impl SettingsForm {
         SettingsControl::RestoreAgentSessions,
       ),
       (&self.powershell_cwd_focus, SettingsControl::PowershellCwd),
+      (&self.trace_log_focus, SettingsControl::TraceLog),
+      (&self.diag_dir_focus, SettingsControl::DiagnosticsDir),
       (&self.alacritty_focus, SettingsControl::Backend(BackendKind::Alacritty)),
       (&self.ghostty_focus, SettingsControl::Backend(BackendKind::Ghostty)),
       (&self.reset_section_focus, SettingsControl::ResetSection),
@@ -969,6 +1001,9 @@ impl SettingsForm {
       }
       SettingsSection::AgentHooks => {
         self.restore_agent_sessions = true;
+      }
+      SettingsSection::Diagnostics => {
+        self.trace_log = false;
       }
     }
     self.error = None;
@@ -1368,7 +1403,9 @@ fn backend_picker(
 ///   「自定义…」切路径输入），工作目录是文本输入（ADR-036）；
 /// - 会话记录：「关闭后恢复会话内容」开关，以及回滚记录目录的只读展示与
 ///   路径可点击打开（ADR-039）；
-/// - Agent hooks：Agent 会话恢复的总开关，与四个工具的安装状态行（ADR-069）。
+/// - Agent hooks：Agent 会话恢复的总开关，与四个工具的安装状态行（ADR-069）；
+/// - 诊断：编排追踪开关（默认关）与诊断目录的只读展示、路径可点击打开
+///   （ADR-075 修订段，「把日志发出来」的入口）。
 pub struct SettingsModal {
   pub form: Entity<SettingsForm>,
   pub actions: ModalActions,
@@ -1377,6 +1414,8 @@ pub struct SettingsModal {
   /// 回滚记录目录（ADR-039）：打开时由外壳解析一次，模态只展示；
   /// 配置目录定位失败时 None，目录行只给原因、不可点击。
   pub scrollback_dir: Option<PathBuf>,
+  /// 诊断目录（ADR-075 修订段）：同上，展示与「发日志」的入口。
+  pub diag_dir: Option<PathBuf>,
 }
 
 /// 设置模态宽（设计单位，随界面字号缩放）：WSL 管理模态同档，左栏之外约 480
@@ -1496,6 +1535,7 @@ impl SettingsModal {
       SettingsSection::NewSession => self.new_session_fields(tokens, cx),
       SettingsSection::Recording => self.recording_fields(tokens, cx),
       SettingsSection::AgentHooks => self.agent_hooks_fields(tokens, cx),
+      SettingsSection::Diagnostics => self.diagnostics_fields(tokens, cx),
     };
     div()
       .id(("settings-pane", section.index()))
@@ -1857,6 +1897,60 @@ impl SettingsModal {
       ));
     }
     fields
+  }
+
+  /// 「诊断」页（ADR-075 §7）：编排追踪通道的开关（默认关），与诊断目录
+  /// 入口——开关的提示让用户「把日志发出来」，目录行就是发日志的起点；
+  /// 目录不存在时由点击路径的动作建好再开。
+  fn diagnostics_fields(&self, tokens: &zhimaterm_ui::theme::UiTokens, cx: &App) -> gpui::Div {
+    let form = self.form.read(cx);
+    div()
+      .flex()
+      .flex_col()
+      .gap(px(8.))
+      .child(checkbox_row(
+        tokens,
+        &form.trace_log_focus,
+        "toggle-trace-log",
+        "编排追踪日志",
+        ToggleHint {
+          summary: "把标签激活、开关会话、浮层开关这些编排动作逐条写进应用日志，供闪退与状态错乱类问题事后分析",
+          on: "编排动作的进出逐条写入诊断目录的应用日志，重现问题后把日志发出来即可定位",
+          off: "不记录编排动作；闪退报告仍会写明崩溃时正在进行的动作",
+        },
+        form.trace_log,
+        {
+          let form = self.form.clone();
+          move |_, _, cx| {
+            form.update(cx, |form, cx| form.toggle_trace_log(cx));
+          }
+        },
+      ))
+      .child(field_column(
+        tokens,
+        "diag-dir",
+        "诊断目录",
+        Some(
+          "应用与崩溃日志保存在哪里；点击路径用系统文件管理器打开\n编排追踪开关写在同一份应用日志里，闪退报告单列一份",
+        ),
+        match &self.diag_dir {
+          Some(dir) => {
+            let open_dir = self.actions.open_diag_dir.clone();
+            div().child(
+              panel::clickable(tokens, "open-diag-dir", move |_, window, cx| open_dir(window, cx))
+                .track_focus(&form.diag_dir_focus)
+                .role(Role::Link)
+                .aria_label("打开诊断目录")
+                .debug_selector(|| "open-diag-dir".into())
+                .text_size(ui_rems(text::META))
+                .text_color(gpui::rgb(tokens.accent))
+                .hover(|style| style.text_color(gpui::rgb(tokens.fg)))
+                .child(dir.display().to_string()),
+            )
+          }
+          None => panel::error_line(tokens, "配置目录不可用，诊断日志没有落点"),
+        },
+      ))
   }
 
   /// 「会话记录」页（ADR-039）：关掉即停记录并清空目录——运行中的本地会话
@@ -2325,6 +2419,7 @@ impl ModalView for SettingsModal {
       let form = self.form.clone();
       let apply = self.actions.apply.clone();
       let open_scrollback_dir = self.actions.open_scrollback_dir.clone();
+      let open_diag_dir = self.actions.open_diag_dir.clone();
       let install_all = self.actions.install_agent_hooks.clone();
       let uninstall_all = self.actions.uninstall_agent_hooks.clone();
       let install_hook = self.actions.install_agent_hook.clone();
@@ -2361,6 +2456,9 @@ impl ModalView for SettingsModal {
             #[cfg(windows)]
             form.update(cx, |form, cx| form.toggle_powershell_cwd_integration(cx));
           }
+          Some(SettingsControl::TraceLog) => {
+            form.update(cx, |form, cx| form.toggle_trace_log(cx));
+          }
           Some(SettingsControl::Backend(backend)) => {
             form.update(cx, |form, cx| form.pick_backend(backend, cx));
           }
@@ -2368,6 +2466,7 @@ impl ModalView for SettingsModal {
             form.update(cx, |form, cx| form.reset_section(cx));
           }
           Some(SettingsControl::ScrollbackDir) => open_scrollback_dir(window, cx),
+          Some(SettingsControl::DiagnosticsDir) => open_diag_dir(window, cx),
           Some(SettingsControl::InstallAllHooks) => install_all(window, cx),
           Some(SettingsControl::UninstallAllHooks) => uninstall_all(window, cx),
           None => apply(window, cx),
@@ -2437,6 +2536,7 @@ mod tests {
       restore_scrollback: true,
       restore_agent_sessions: true,
       powershell_cwd_integration: false,
+      trace_log: true,
     }
   }
 
@@ -2937,9 +3037,11 @@ mod tests {
         form.move_section(1, cx);
         assert_eq!(form.section(), SettingsSection::AgentHooks);
         form.move_section(1, cx);
+        assert_eq!(form.section(), SettingsSection::Diagnostics, "末尾是诊断页");
+        form.move_section(1, cx);
         assert_eq!(form.section(), SettingsSection::Font, "末尾往下绕回第一类");
         form.move_section(-1, cx);
-        assert_eq!(form.section(), SettingsSection::AgentHooks, "第一类往上绕到末尾");
+        assert_eq!(form.section(), SettingsSection::Diagnostics, "第一类往上绕到末尾");
       });
     });
   }
@@ -3050,6 +3152,7 @@ mod tests {
             apply: Rc::new(|_, _| {}),
             open_file: Rc::new(|_, _| {}),
             open_scrollback_dir: Rc::new(|_, _| {}),
+            open_diag_dir: Rc::new(|_, _| {}),
             install_agent_hooks: Rc::new(|_, _| {}),
             uninstall_agent_hooks: Rc::new(|_, _| {}),
             install_agent_hook: Rc::new(|_, _, _| {}),
@@ -3058,6 +3161,7 @@ mod tests {
           },
           error_banner: None,
           scrollback_dir: None,
+          diag_dir: None,
         };
         let mut root = div()
           .id("settings-harness")
@@ -3172,18 +3276,22 @@ mod tests {
       opened: Rc<Cell<usize>>,
       /// 目录路径被点了几次
       opened_dir: Rc<Cell<usize>>,
+      /// 诊断目录路径被点了几次
+      opened_diag_dir: Rc<Cell<usize>>,
     }
 
     impl gpui::Render for Harness {
       fn render(&mut self, window: &mut gpui::Window, cx: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
         let opened = self.opened.clone();
         let opened_dir = self.opened_dir.clone();
+        let opened_diag_dir = self.opened_diag_dir.clone();
         let modal = SettingsModal {
           form: self.form.clone(),
           actions: ModalActions {
             apply: Rc::new(|_, _| {}),
             open_file: Rc::new(move |_, _| opened.set(opened.get() + 1)),
             open_scrollback_dir: Rc::new(move |_, _| opened_dir.set(opened_dir.get() + 1)),
+            open_diag_dir: Rc::new(move |_, _| opened_diag_dir.set(opened_diag_dir.get() + 1)),
             install_agent_hooks: Rc::new(|_, _| {}),
             uninstall_agent_hooks: Rc::new(|_, _| {}),
             install_agent_hook: Rc::new(|_, _, _| {}),
@@ -3192,6 +3300,7 @@ mod tests {
           },
           error_banner: None,
           scrollback_dir: Some(std::env::temp_dir()),
+          diag_dir: Some(std::env::temp_dir()),
         };
         div()
           .id("settings-harness")
@@ -3205,10 +3314,12 @@ mod tests {
     let form = cx.new(|cx| SettingsForm::new(lists(), effective(), cx));
     let opened = Rc::new(Cell::new(0usize));
     let opened_dir = Rc::new(Cell::new(0usize));
+    let opened_diag_dir = Rc::new(Cell::new(0usize));
     let window = cx.add_window(|_, _| Harness {
       form: form.clone(),
       opened: opened.clone(),
       opened_dir: opened_dir.clone(),
+      opened_diag_dir: opened_diag_dir.clone(),
     });
     let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
     // 窗口拉高到能装下最高的一页（Agent hooks：开关 + 四行工具）：被内容区
@@ -3368,6 +3479,32 @@ mod tests {
       assert!(shown(&mut cx, id), "Agent hooks 页的说明按钮 {id} 要渲染出来");
     }
 
+    // 诊断页（ADR-075 修订段）：追踪开关与诊断目录行在场；目录路径点击
+    // 回外壳动作，「发日志」有入口可去。追踪开关不点：toggle 会改日志状态
+    let row = cx.debug_bounds("settings-nav-5").expect("左栏诊断行已渲染");
+    cx.simulate_click(row.center(), gpui::Modifiers::default());
+    assert_eq!(
+      cx.update(|_, cx| form.read(cx).section()),
+      SettingsSection::Diagnostics,
+      "点左栏的一行要切到那一页"
+    );
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+      cx.debug_bounds("toggle-trace-log").is_some(),
+      "编排追踪开关要渲染在诊断页"
+    );
+    assert!(
+      cx.debug_bounds("open-diag-dir").is_some(),
+      "诊断目录路径要渲染出来（可点击打开）"
+    );
+    assert!(
+      cx.debug_bounds("open-scrollback-dir").is_none(),
+      "回滚目录行不该画在诊断页"
+    );
+    let diag_path = cx.debug_bounds("open-diag-dir").expect("诊断目录路径已渲染");
+    cx.simulate_click(diag_path.center(), gpui::Modifiers::default());
+    assert_eq!(opened_diag_dir.get(), 1, "点诊断目录路径应回外壳动作");
+
     // 动作区在每一页都在场：换了页，「打开设置文件」照样回外壳动作
     let button = cx.debug_bounds("settings-open-file").expect("按钮已渲染");
     cx.simulate_click(button.center(), gpui::Modifiers::default());
@@ -3471,6 +3608,7 @@ mod tests {
       apply: Rc::new(|_, _| {}),
       open_file: Rc::new(|_, _| {}),
       open_scrollback_dir: Rc::new(|_, _| {}),
+      open_diag_dir: Rc::new(|_, _| {}),
       install_agent_hooks: Rc::new(|_, _| {}),
       uninstall_agent_hooks: Rc::new(|_, _| {}),
       install_agent_hook: Rc::new(|_, _, _| {}),
@@ -3486,6 +3624,7 @@ mod tests {
       actions: quiet_actions(),
       error_banner: None,
       scrollback_dir: None,
+      diag_dir: None,
     }
   }
 
@@ -3513,6 +3652,7 @@ mod tests {
           },
           error_banner: None,
           scrollback_dir: None,
+          diag_dir: None,
         };
         div()
           .id("settings-harness")
@@ -3632,7 +3772,7 @@ mod tests {
     cx.simulate_keystrokes(window.into(), "up up");
     assert_eq!(section(cx), SettingsSection::Font, "↑ 沿行序往上换页");
     cx.simulate_keystrokes(window.into(), "up");
-    assert_eq!(section(cx), SettingsSection::AgentHooks, "首行再往上绕到末尾");
+    assert_eq!(section(cx), SettingsSection::Diagnostics, "首行再往上绕到末尾");
     assert_eq!(*bubbled.borrow(), Vec::<String>::new(), "上下键被导航接走，不冒泡");
 
     cx.simulate_keystrokes(window.into(), "enter escape");

@@ -15,6 +15,7 @@ mod keys;
 mod modals;
 mod render;
 mod sessions;
+pub(crate) mod trace;
 mod workspace_io;
 
 use std::cell::Cell;
@@ -177,6 +178,9 @@ pub(crate) fn update_app<R>(
   update: impl FnOnce(&mut ZhimaTermApp, &mut Window, &mut Context<ZhimaTermApp>) -> R,
 ) -> R {
   let root = cx.global::<AppRoot>().0.clone();
+  // 进出两行包住整次回壳更新：嵌在里面的动作在日志里自动带上这个祖先，
+  // 重入类 panic 的报告也据此写得出「谁正在更新外壳」
+  let _span = trace::span!("update_app");
   root.update(cx, |app, cx| update(app, window, cx))
 }
 
@@ -274,6 +278,11 @@ impl ZhimaTermApp {
     if let Err(error) = zhimaterm_session::agent_hook::AgentHookStore::set_enabled(app.agent_resume_enabled()) {
       log::warn!(target: "zhimaterm_app", "agent_hook.gate_failed error={error:#}");
     }
+    // 编排追踪通道（ADR-075 §7）：按保存值预置。关着是默认态，不写一行——
+    // 打开过的日志开头有 `trace_log.set_enabled` 就说明这次运行带着追踪
+    if app.trace_log_enabled() {
+      trace::set_enabled(true);
+    }
     // 浮层栈（ADR-044 修订）建在窗口级 Global：任意层经 `ui::overlay` 的
     // 原语呼出，本实体只是栈的消费方（读栈顶、装配渲染）。
     zhimaterm_ui::overlay::overlay_init(cx);
@@ -285,6 +294,7 @@ impl ZhimaTermApp {
     zhimaterm_ui::overlay::overlay_on_open(
       Rc::new(|_window, cx| {
         let root = cx.global::<AppRoot>().0.clone();
+        trace::event!("overlay_on_open_hook");
         root.update(cx, |app, cx| {
           app.dismiss_anchored();
           cx.notify();
@@ -329,6 +339,7 @@ impl ZhimaTermApp {
         cx.background_executor()
           .timer(Duration::from_millis(REAP_INTERVAL_MS))
           .await;
+        // 空拍不打点（ADR-075 §7）：回收自己的 span 在收到结束态时才起
         let alive = app
           .update_in(cx, |app, window, cx| app.reap_ended_sessions(window, cx))
           .is_ok();
@@ -379,6 +390,15 @@ impl ZhimaTermApp {
         .settings()
         .map(|store| store.powershell_cwd_integration_or_default())
         .unwrap_or(true)
+  }
+
+  /// 生效的编排追踪通道开关（ADR-075 §7）：设置未配置或冻结时按默认关。
+  /// 启动预置与设置应用共用这一个投影。
+  fn trace_log_enabled(&self) -> bool {
+    self
+      .settings
+      .settings()
+      .is_some_and(|store| store.trace_log_or_default())
   }
 
   // 收起全部锚定浮层（主题下拉 + 侧栏右键菜单）：锚定物种间的互斥收起

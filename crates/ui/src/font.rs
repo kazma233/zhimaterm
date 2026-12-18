@@ -105,10 +105,8 @@ pub fn resolve_font_family(text_system: &TextSystem) -> String {
     .into_iter()
     .next()
     .unwrap_or_else(|| {
-      log::warn!(
-        target: "zhimaterm_base",
-        "monospace font not found; terminal glyphs may not align"
-      );
+      // target 是通道名（ADR-075 §2）：字体早已从 base 挪到 ui，跟 crate 走
+      log::warn!(target: "zhimaterm_ui", "monospace font not found; terminal glyphs may not align");
       SYSTEM_UI_FONT.to_owned()
     })
 }

@@ -169,7 +169,13 @@ app 另可用全部 crate。SSH 协议本体（libssh2 会话、认证、pump）
 
 ```
 config_paths.rs            应用配置目录（主机密钥记录与保存的连接都在这里）
-diagnostics.rs             进程诊断：按次运行文件日志、panic hook 与崩溃报告（ADR-068）
+diagnostics/                进程诊断（ADR-068，架构口径 ADR-075）：全进程唯一的日志管线
+  mod.rs                    对外入口：init / init_at / set_target_level 与诊断目录句柄
+  filter.rs                 级别 × 通道的过滤：ZHIMATERM_LOG 指令、按 target 前缀匹配、运行时覆盖
+  logger.rs                 落盘与行格式：逐条 flush、大小上限、线程列与 span 链
+  span.rs                   线程本地 span 栈，及 crate 根的 span! / event! 宏
+  panic.rs                  panic hook 与报告：span 快照、backtrace、日志尾部
+  files.rs                  诊断文件的命名与保留
 input.rs                   终端输入语义的纯数据类型：KeyInput、鼠标手势、滚轮方向；
                            gpui 事件桥与快捷键表在 zhimaterm-ui::keys（ADR-007 修订十四）
 wake.rs                    唤醒管道：WakeupHandle/WakeupRead/wakeup_pair 与 WakingSender；
@@ -341,5 +347,20 @@ main.rs                    入口：开窗、应用菜单（⌘Q 退出）与退
 不需要改动会话视图。
 鼠标手势也是"只上报不判定"：UI 送上按下/移动/松开/滚轮与格坐标，由 worker 决定它变成
 程序的上报、本地选区还是滚动。
+
+## 日志约定
+
+日志只走 `log` 门面，全进程唯一的 logger 在 `zhimaterm_base::diagnostics`；级别语义、通道（target）命名、
+过滤指令、span 与隐私边界见 [ADR-075](../decisions/075-logging-architecture-and-trace.md)，排查步骤见
+[runbooks/crash-diagnostics](../runbooks/crash-diagnostics.md)。新增日志时：
+
+- 自有代码写显式 target：`zhimaterm_<域>`；事件名用 `名词.动词`，字段 `key=value` 追加。
+- 结构化事件用 `zhimaterm_base::event!(target, name, 字段…)`；需要「进出成对 + 嵌套上下文」的动作用
+  `zhimaterm_base::span!(target, name, 字段…)`，守卫绑定到变量、不跨 `.await` 持有，只放在人的动作速率的路径上。
+- 外壳与界面层的编排动作走编排追踪通道 `diagnostics::TRACE_TARGET`（app 内经 `app::trace` 的宏）。
+- 不记终端输出、命令、标题、cwd、私钥路径与任何凭据——私钥路径（目标与跳板
+  两份）任何级别不落盘，密码与私钥内容同此；主机名、端口与用户名可以出现，
+  `session.spawn` 带它们做多会话归因（ADR-068 §5 修订、ADR-002 修订、
+  ADR-075 修订段）；周期性路径只在有事可做时打点。
 
 后续实现必须以需求规格和已接受 ADR 为准；与实现不一致时，应先更新对应文档或新增 ADR，再修改行为。

@@ -181,6 +181,7 @@ pub(super) fn open(
 ) -> Result<Transport> {
   match target {
     super::SessionTarget::Local { shell } => local::open(columns, lines, shell, number, cwd_integration),
-    super::SessionTarget::Ssh(target) => ssh::open(target, columns, lines, asks),
+    // 会话编号随装配传进 SSH：pump 与跳板桥线程靠它挂会话根 span（ADR-075 §8）
+    super::SessionTarget::Ssh(target) => ssh::open(target, columns, lines, number, asks),
   }
 }

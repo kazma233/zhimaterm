@@ -7999,6 +7999,7 @@ dependencies = [
  "anyhow",
  "gpui",
  "keyring",
+ "log",
  "serde",
  "serde_json",
  "uuid",

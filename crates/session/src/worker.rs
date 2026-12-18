@@ -984,6 +984,9 @@ struct ScrollbackState {
   saved_generation: u64,
   last_output: Instant,
   cwd: CwdTracking,
+  /// 连续写失败期间只告警一次：回退每个空闲周期都会重试，逐次告警会在
+  /// 磁盘持续不可写的场景里刷屏；写回成功即复位，下次失败重新告警
+  persist_warned: bool,
 }
 
 impl ScrollbackState {
@@ -995,6 +998,7 @@ impl ScrollbackState {
       saved_generation: 0,
       last_output: Instant::now(),
       cwd: CwdTracking::new(shell_pid),
+      persist_warned: false,
     }
   }
 
@@ -1040,11 +1044,24 @@ impl ScrollbackState {
     {
       // 尽力而为的旁路：写失败或门控未开（ADR-049）都保留上一份文件，
       // 退避一个空闲周期再试，避免 next_wakeup 返回 0 空转
-      let wrote = persist_allowed && scrollback::persist(path, terminal, self.max_lines).is_ok();
-      if wrote {
-        self.saved_generation = self.generation;
-      } else {
-        self.last_output = Instant::now();
+      let attempted = persist_allowed.then(|| scrollback::persist(path, terminal, self.max_lines));
+      match attempted {
+        Some(Ok(())) => {
+          self.saved_generation = self.generation;
+          self.persist_warned = false;
+        }
+        // 门控未开不是失败；写失败曾无声退避、回滚丢失无从排查——进入
+        // 失败段只告警一次（见 persist_warned），io 错误文本足以定位，
+        // 路径不进日志（ADR-075 修订段）
+        Some(Err(error)) => {
+          if !self.persist_warned {
+            log::warn!(target: "zhimaterm_session", "scrollback.persist_failed error={error:#}");
+            self.persist_warned = true;
+          }
+          self.last_output = Instant::now();
+        }
+        // 未灌入恢复内容的模型不能覆盖回滚文件（ADR-049）：不写也不告警
+        None => {}
       }
     }
     self.cwd.tick(now, control);
@@ -1483,7 +1500,10 @@ fn finish(
     && allowed
     && let Some(path) = &state.path
   {
-    let _ = scrollback::persist(path, terminal, state.max_lines);
+    // 收尾的最后机会：这写失败，本次会话的回滚就真的丢了，必须留痕
+    if let Err(error) = scrollback::persist(path, terminal, state.max_lines) {
+      log::warn!(target: "zhimaterm_session", "scrollback.persist_failed error={error:#}");
+    }
   }
   shutdown(output_rx, transport, writer, reader_thread)
 }
@@ -1508,6 +1528,8 @@ fn join_with_deadline(handle: thread::JoinHandle<()>, timeout: Duration) {
   let deadline = Instant::now() + timeout;
   while !handle.is_finished() {
     if Instant::now() >= deadline {
+      // 放弃等待 = 让线程游离到进程退出：留下痕迹，收尾方的账才能对上
+      log::warn!(target: "zhimaterm_session", "reader.join_timeout");
       return;
     }
     thread::sleep(Duration::from_millis(10));
@@ -1608,9 +1630,13 @@ fn spawn_reader(mut reader: Box<dyn Read + Send>, output: Sender<ReaderEvent>) -
     .expect("创建 PTY reader 线程失败")
 }
 
-/// 控制事件（启动、退出、失败、复制结果）必须送达。
+/// 控制事件（启动、退出、失败、复制结果）必须送达。送达失败意味着 UI 侧
+/// 已经不在（一次会话的生命周期之外），事件就此消失——这本身要留痕，
+/// 绝不能无声吞掉。
 pub(super) fn emit_control(control: &Sender<ControlEvent>, event: ControlEvent) {
-  let _ = smol::block_on(control.send(event));
+  if smol::block_on(control.send(event)).is_err() {
+    log::warn!(target: "zhimaterm_session", "control.event_dropped");
+  }
 }
 
 #[cfg(test)]

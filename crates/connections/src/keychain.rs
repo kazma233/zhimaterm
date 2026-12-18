@@ -30,9 +30,12 @@ pub fn load(id: &str) -> Result<Option<String>> {
     Ok(password) => Ok(Some(password)),
     Err(keyring::Error::NoEntry) => Ok(None),
     Err(error) => {
-      // 后端不可用（锁定/缺 Secret Service）：与「没记住」同路，
-      // 但原因要进日志口径的上下文里，便于排查
-      Err(anyhow::anyhow!("读取钥匙串失败（{id}）：{error}"))
+      // 后端不可用（锁定/缺 Secret Service）：与「没记住」同路回退手输，
+      // 但必须留痕——调用方把错误折成 None 后，锁定与没存过就不可区分了
+      //（ADR-075 §10 补点）。id 是保存条目的随机键，不含用户内容。
+      let reason = anyhow::anyhow!("读取钥匙串失败（{id}）：{error}");
+      log::warn!(target: "zhimaterm_connections", "keychain.load_failed error={reason:#}");
+      Err(reason)
     }
   }
 }

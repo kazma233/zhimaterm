@@ -11,6 +11,7 @@ use crate::workspace;
 use zhimaterm_session::agent_hook::{AgentHookStore, AgentHookTool};
 use zhimaterm_session::{AgentSessionRecord, LocalShell, SessionTarget, session_number_of};
 
+use super::trace;
 use super::{MAX_SESSIONS, Tab, ZhimaTermApp};
 
 impl ZhimaTermApp {
@@ -23,6 +24,8 @@ impl ZhimaTermApp {
     window: &mut Window,
     cx: &mut Context<Self>,
   ) -> bool {
+    // 启动恢复是外壳的第一段编排：里面的开格都带着这个祖先
+    let _span = trace::span!("restore_workspace", tabs = saved.tabs.len(), created = saved.created);
     let mut restored = 0;
     // 持久化编号接着上次的计数走，新格不会与恢复的格重号
     self.created = saved.created;
@@ -137,7 +140,11 @@ impl ZhimaTermApp {
   pub(super) fn persist_workspace(&mut self, cx: &App) {
     match self.workspace_snapshot(cx).save() {
       Ok(()) => self.workspace_error = None,
-      Err(error) => self.workspace_error = Some(format!("保存工作区失败：{error:#}")),
+      Err(error) => {
+        // 侧栏亮错误之外留一条日志：布局与打开的标签没存上，重启会丢
+        log::warn!(target: "zhimaterm_app", "workspace.save_failed error={error:#}");
+        self.workspace_error = Some(format!("保存工作区失败：{error:#}"));
+      }
     }
   }
 

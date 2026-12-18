@@ -6,6 +6,8 @@
 
 use std::time::{Duration, Instant};
 
+use zhimaterm_base::diagnostics::TRACE_TARGET;
+
 use crate::ExitReason;
 
 /// 连接看门狗：传输层两段预算（45s×2）+ TCP 余量之后，界面必须给出明确失败。
@@ -93,6 +95,8 @@ impl ReconnectPlanner {
 
   /// 认证成功（会话 Started）：这是断线自动重连的资格；同时给新一轮满额尝试。
   pub fn started(&mut self) {
+    // 资格事实进追踪日志（ADR-075 §10）：事后能回答「为什么这时排了/没排计划」
+    zhimaterm_base::event!(TRACE_TARGET, "reconnect_eligible");
     self.ever_authenticated = true;
     self.attempts = 0;
     self.plan = None;
@@ -132,6 +136,7 @@ impl ReconnectPlanner {
       && !facts.trust_pending
       && now.duration_since(facts.started_at) > CONNECT_WATCHDOG
     {
+      zhimaterm_base::event!(TRACE_TARGET, "reconnect_watchdog");
       return TickOutcome::WatchdogFired(self.schedule(now));
     }
     TickOutcome::Idle
@@ -140,12 +145,17 @@ impl ReconnectPlanner {
   /// 用户按 Esc：取消自动重连计划（手动 R 与关闭不受影响）。返回是否确有
   /// 计划被取消——取消要有反馈。
   pub fn user_cancel(&mut self) -> bool {
-    self.plan.take().is_some()
+    let cancelled = self.plan.take().is_some();
+    if cancelled {
+      zhimaterm_base::event!(TRACE_TARGET, "reconnect_cancelled");
+    }
+    cancelled
   }
 
   /// 用户按 R：取消自动计划并把尝试计数归零，给全新的满额额度；
   /// 本次发起由调用方立即执行。
   pub fn user_manual(&mut self) {
+    zhimaterm_base::event!(TRACE_TARGET, "reconnect_manual");
     self.attempts = 0;
     self.plan = None;
   }
@@ -173,15 +183,38 @@ impl ReconnectPlanner {
   fn schedule(&mut self, now: Instant) -> ScheduleOutcome {
     if !self.ever_authenticated || !self.reconnectable {
       self.plan = None;
+      zhimaterm_base::event!(
+        TRACE_TARGET,
+        "reconnect_ineligible",
+        reason = if self.ever_authenticated {
+          "not_reconnectable"
+        } else {
+          "not_authenticated"
+        },
+      );
       return ScheduleOutcome::Ineligible;
     }
     if self.attempts >= self.max_attempts {
       self.plan = None;
+      zhimaterm_base::event!(
+        TRACE_TARGET,
+        "reconnect_exhausted",
+        attempts = self.attempts,
+        max_attempts = self.max_attempts,
+      );
       return ScheduleOutcome::Exhausted;
     }
     // 1/2/4/8/16 秒：尝试次数越多退避越长
     let delay = BASE_DELAY * (1u32 << self.attempts);
     self.plan = Some(now + delay);
+    // 排定的退避决策全量留痕：等到第几次、等多久、上限是多少
+    zhimaterm_base::event!(
+      TRACE_TARGET,
+      "reconnect_scheduled",
+      attempt = self.attempts + 1,
+      delay_ms = delay.as_millis() as u64,
+      max_attempts = self.max_attempts,
+    );
     ScheduleOutcome::Planned
   }
 }

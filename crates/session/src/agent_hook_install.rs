@@ -148,21 +148,40 @@ pub fn uninstall_all() -> Vec<InstallOutcome> {
 
 pub fn install_one(tool: AgentHookTool) -> InstallOutcome {
   match install(tool) {
-    Ok(path) => InstallOutcome::Installed { tool, path },
-    Err(error) => InstallOutcome::Failed {
-      tool,
-      error: format!("{error:#}"),
-    },
+    Ok(path) => {
+      // 人的动作速率：装没装上、落在哪个配置文件，各留一行
+      log::info!(target: "zhimaterm_session", "agent_hooks.installed tool={} path={}", tool.id(), path.display());
+      InstallOutcome::Installed { tool, path }
+    }
+    Err(error) => {
+      log::warn!(target: "zhimaterm_session", "agent_hooks.install_failed tool={} error={error:#}", tool.id());
+      InstallOutcome::Failed {
+        tool,
+        error: format!("{error:#}"),
+      }
+    }
   }
 }
 
 pub fn uninstall_one(tool: AgentHookTool) -> InstallOutcome {
   match uninstall(tool) {
-    Ok((path, changed)) => InstallOutcome::Uninstalled { tool, path, changed },
-    Err(error) => InstallOutcome::Failed {
-      tool,
-      error: format!("{error:#}"),
-    },
+    Ok((path, changed)) => {
+      log::info!(
+        target: "zhimaterm_session",
+        "agent_hooks.uninstalled tool={} path={} changed={}",
+        tool.id(),
+        path.display(),
+        changed
+      );
+      InstallOutcome::Uninstalled { tool, path, changed }
+    }
+    Err(error) => {
+      log::warn!(target: "zhimaterm_session", "agent_hooks.uninstall_failed tool={} error={error:#}", tool.id());
+      InstallOutcome::Failed {
+        tool,
+        error: format!("{error:#}"),
+      }
+    }
   }
 }
 

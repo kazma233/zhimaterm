@@ -82,6 +82,10 @@ pub struct Settings {
   /// PowerShell cwd 集成（ADR-070）：None = 默认开。只影响新开的
   /// PowerShell 本地会话；开启时用 OSC 7 代替 PEB 采集 cd 后的目录。
   pub powershell_cwd_integration: Option<bool>,
+  /// 编排追踪通道（ADR-075 §7）：None = 默认关。开 = 外壳与界面层的编排
+  /// 动作（回壳更新、激活、开关会话、浮层栈）的进出与事件逐条写进应用
+  /// 日志的 `zhimaterm_trace` 通道，供闪退与状态错乱类问题事后分析。
+  pub trace_log: Option<bool>,
 }
 
 /// 设置表单的值：打开时的生效快照与「应用」出口共用一份字段。
@@ -116,6 +120,8 @@ pub struct SettingsValues {
   /// PowerShell cwd 集成（ADR-070）：新开的 PowerShell 会话注入 OSC 7
   /// prompt 包装（仅 Windows 有可见入口）。
   pub powershell_cwd_integration: bool,
+  /// 编排追踪通道（ADR-075 §7）：编排动作的进出与事件写应用日志。
+  pub trace_log: bool,
 }
 
 impl SettingsValues {
@@ -140,6 +146,7 @@ impl SettingsValues {
       restore_scrollback: Some(self.restore_scrollback),
       restore_agent_sessions: Some(self.restore_agent_sessions),
       powershell_cwd_integration: Some(self.powershell_cwd_integration),
+      trace_log: Some(self.trace_log),
     }
   }
 
@@ -151,6 +158,11 @@ impl SettingsValues {
 }
 
 impl Settings {
+  /// 编排追踪通道：未配置 = 关（ADR-075 §7）。
+  pub fn trace_log_or_default(&self) -> bool {
+    self.trace_log.unwrap_or(false)
+  }
+
   /// 生效终端后端：未配置或名字不存在都回落默认。
   pub fn terminal_backend_or_default(&self) -> zhimaterm_terminal::backend::BackendKind {
     self
@@ -259,9 +271,17 @@ impl Settings {
 
   /// 写到指定路径（配置目录的路径由 [`Store`] 持有）。
   pub fn save_at(&self, path: PathBuf) -> Result<()> {
-    let json = serde_json::to_vec_pretty(self).context("序列化设置失败")?;
-    zhimaterm_base::config_paths::write_atomic(&path, &json)
-      .with_context(|| format!("保存设置失败：{}", path.display()))
+    let result = serde_json::to_vec_pretty(self)
+      .context("序列化设置失败")
+      .and_then(|json| {
+        zhimaterm_base::config_paths::write_atomic(&path, &json)
+          .with_context(|| format!("保存设置失败：{}", path.display()))
+      });
+    if let Err(error) = &result {
+      // 应用已生效但没存上：重启就丢。UI 只显示一次，日志里要留得住事后对账
+      log::warn!(target: "zhimaterm_app", "settings.save_failed error={error:#}");
+    }
+    result
   }
 }
 
@@ -663,6 +683,7 @@ mod tests {
       restore_scrollback: false,
       restore_agent_sessions: true,
       powershell_cwd_integration: false,
+      trace_log: true,
     };
     assert_eq!(
       values.to_settings(&existing),
@@ -683,6 +704,7 @@ mod tests {
         restore_scrollback: Some(false),
         restore_agent_sessions: Some(true),
         powershell_cwd_integration: Some(false),
+        trace_log: Some(true),
       },
       "15 个编辑字段全部落盘，theme 从现有设置抄回；特性串裁剪存储"
     );
@@ -711,6 +733,7 @@ mod tests {
       restore_scrollback: true,
       restore_agent_sessions: true,
       powershell_cwd_integration: false,
+      trace_log: false,
     };
     assert_eq!(values.to_settings(&existing).ui_font_family, None);
     assert_eq!(
@@ -740,6 +763,7 @@ mod tests {
       restore_scrollback: Some(false),
       restore_agent_sessions: Some(true),
       powershell_cwd_integration: Some(false),
+      trace_log: Some(true),
     };
     settings.save_at(path.clone()).expect("保存应成功");
 
@@ -943,6 +967,7 @@ mod tests {
       restore_scrollback: true,
       restore_agent_sessions: true,
       powershell_cwd_integration: false,
+      trace_log: false,
     };
     assert_eq!(
       store.apply(&edited).unwrap_err(),
@@ -989,6 +1014,7 @@ mod tests {
       restore_scrollback: false,
       restore_agent_sessions: true,
       powershell_cwd_integration: false,
+      trace_log: true,
     };
     store.apply(&edited).expect("可写时应用应成功");
     let saved = Settings::load_at(path.clone()).expect("落盘应可读回");

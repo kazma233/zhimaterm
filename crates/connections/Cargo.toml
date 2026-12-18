@@ -13,6 +13,7 @@ zhimaterm-ui = { path = "../ui" }
 anyhow = "1"
 gpui = { version = "=0.3.0" }
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service"] }
+log = "0.4"
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.151"
 uuid = { version = "1", features = ["v4"] }
