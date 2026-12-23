@@ -7,6 +7,8 @@ use gpui::{AppContext as _, Keystroke};
 use super::auth::SavePlan;
 use super::forward::ForwardEdit;
 use super::parse::{Destination, MergeOutcome, merge_field, parse_target, split_destination};
+use zhimaterm_session::ForwardRule;
+
 use super::{
   ConnectEditModal, ConnectForm, ConnectModal, ConnectPreset, ConnectTab, ConnectToggle, EditActions, Field, FormError,
   ModalActions, target_of_saved,
@@ -82,24 +84,6 @@ fn field_errors_live_on_inputs_and_revalidate_on_edit(cx: &mut gpui::TestAppCont
       form.toggle(ConnectToggle::UseAgent, cx);
     });
 
-    // 跳板开着但目标空：错误落跳板目标框
-    form.update(cx, |form, cx| {
-      form.toggle(ConnectToggle::JumpEnabled, cx);
-      let error = form.saved_entry(cx).unwrap_err();
-      assert_eq!(error.field, Some(Field::JumpTarget));
-      form.fail(error, cx);
-      assert_eq!(form.jump.target.read(cx).error(), Some("请填写主机"));
-    });
-    form.update(cx, |form, cx| {
-      form.jump.target.update(cx, |input, cx| input.set_text("bastion", cx));
-    });
-    form.update(cx, |form, cx| {
-      assert_eq!(form.jump.target.read(cx).error(), None);
-      assert_eq!(form.saved_entry(cx).unwrap_err().field, Some(Field::JumpUser));
-      form.jump.user.update(cx, |input, cx| input.set_text("ops", cx));
-      form.toggle(ConnectToggle::JumpEnabled, cx);
-    });
-
     // 转发草稿：没动笔不预报错；提交报在草稿上；编辑即重算
     form.update(cx, |form, cx| {
       form.edit_forward(ForwardEdit::Add, cx);
@@ -148,7 +132,7 @@ fn field_errors_live_on_inputs_and_revalidate_on_edit(cx: &mut gpui::TestAppCont
 /// 结论不能被 `load_saved` 的清空/掩码刷新当场撤掉（2026-11-10 手工验收回归）。
 #[gpui::test]
 fn loaded_entry_keeps_errors_written_after_load(cx: &mut gpui::TestAppContext) {
-  use crate::connections::{SavedConnection, SavedCredentials, SavedJump};
+  use crate::connections::{SavedConnection, SavedCredentials};
 
   let font = zhimaterm_ui::font::terminal_font("monospace");
   let form = cx.new(|cx| ConnectForm::new(font, cx));
@@ -162,18 +146,8 @@ fn loaded_entry_keeps_errors_written_after_load(cx: &mut gpui::TestAppContext) {
       use_agent: true,
       key_path: None,
     },
-    forward_agent: false,
     forwards: Vec::new(),
     remember_password: false,
-    jump: Some(SavedJump {
-      host: "bastion.example.com".into(),
-      port: 22,
-      user: "ops".into(),
-      credentials: SavedCredentials {
-        use_agent: false,
-        key_path: None,
-      },
-    }),
     behavior: crate::connections::SavedBehavior::default(),
   };
 
@@ -201,73 +175,6 @@ fn loaded_entry_keeps_errors_written_after_load(cx: &mut gpui::TestAppContext) {
   });
 }
 
-/// 跳板字段的提交错误不被自身的通知清掉（错误状态变化不是编辑）；用户改值才
-/// 重算，且跳板目标的 `user@` 禁令与提交共用同一规则——改端口不丢禁令。
-#[gpui::test]
-fn jump_field_errors_survive_their_own_notifications(cx: &mut gpui::TestAppContext) {
-  let font = zhimaterm_ui::font::terminal_font("monospace");
-  let form = cx.new(|cx| ConnectForm::new(font, cx));
-
-  form.update(cx, |form, cx| {
-    form.toggle(ConnectToggle::JumpEnabled, cx);
-    form.fail(
-      FormError::at(
-        Field::JumpPassword,
-        "跳板机只有密码认证：填好跳板密码后用「保存并连接」",
-      ),
-      cx,
-    );
-  });
-  form.update(cx, |form, cx| {
-    assert!(
-      form.jump.password.read(cx).error().is_some(),
-      "错误状态自身的通知不能把刚写入的结论清掉"
-    );
-    form.jump.password.update(cx, |input, cx| input.set_text("secret", cx));
-  });
-  form.update(cx, |form, cx| {
-    assert_eq!(
-      form.jump.password.read(cx).error(),
-      None,
-      "用户改跳板密码后错误才算过时"
-    );
-    form.jump.user.update(cx, |input, cx| input.set_text("ops", cx));
-  });
-
-  // 主目标先补齐，校验才会走到跳板段
-  form.update(cx, |form, cx| {
-    form.host.update(cx, |input, cx| input.set_text("a.example.com", cx));
-    form.user.update(cx, |input, cx| input.set_text("root", cx));
-    form
-      .jump
-      .target
-      .update(cx, |input, cx| input.set_text("root@bastion:2222", cx));
-    let error = form.saved_entry(cx).unwrap_err();
-    assert_eq!(error.field, Some(Field::JumpTarget));
-    form.fail(error, cx);
-  });
-  form.update(cx, |form, cx| {
-    let message = form.jump.target.read(cx).error().unwrap_or_default();
-    assert!(message.contains("跳板用户"), "{message}");
-    // 仍带用户名的另一端口：错误按同一规则重算，不能消失
-    form
-      .jump
-      .target
-      .update(cx, |input, cx| input.set_text("root@bastion:2223", cx));
-  });
-  form.update(cx, |form, cx| {
-    let message = form.jump.target.read(cx).error().unwrap_or_default();
-    assert!(message.contains("跳板用户"), "仍带用户名时错误不能丢：{message}");
-    form
-      .jump
-      .target
-      .update(cx, |input, cx| input.set_text("bastion:2223", cx));
-  });
-  form.update(cx, |form, cx| {
-    assert_eq!(form.jump.target.read(cx).error(), None);
-  });
-}
-
 /// 回到新建态是程序化清空，不是用户编辑：空表单不预报必填错误。
 #[gpui::test]
 fn reset_new_does_not_pre_report_required_fields(cx: &mut gpui::TestAppContext) {
@@ -291,13 +198,12 @@ fn reset_new_does_not_pre_report_required_fields(cx: &mut gpui::TestAppContext) 
   });
 }
 
-/// 列表上直接连（ADR-048）：已保存的条目不经表单装配成会话目标。素材不够
-/// 时报错而不是装出一个连不上的目标——仅密码的条目要交进密码，跳板只有
-/// 密码认证时没有输入口，直接报错让人去编辑视图。
+/// 列表上直接连（ADR-048）：已保存的条目不经表单装配成会话目标。没有静态素材
+/// 时在连接前报错；仅密码的条目要把密码交进来（ADR-076：密码只在连接前提供，
+/// 不再有连接期临时密码询问）。
 #[test]
 fn target_of_saved_requires_enough_credentials() {
-  use crate::connections::{SavedConnection, SavedCredentials, SavedForward, SavedJump};
-  use zhimaterm_session::ForwardFlow;
+  use crate::connections::{SavedConnection, SavedCredentials, SavedForward};
 
   let mut saved = SavedConnection {
     id: crate::connections::new_id(),
@@ -309,13 +215,13 @@ fn target_of_saved_requires_enough_credentials() {
       use_agent: false,
       key_path: None,
     },
-    forward_agent: true,
-    forwards: vec![SavedForward::Socks {
+    forwards: vec![SavedForward::Local {
       bind_addr: "127.0.0.1".into(),
-      bind_port: 1080,
+      bind_port: 8080,
+      target_host: "db".into(),
+      target_port: 5432,
     }],
     remember_password: false,
-    jump: None,
     behavior: crate::connections::SavedBehavior::default(),
   };
   assert_eq!(
@@ -330,13 +236,17 @@ fn target_of_saved_requires_enough_credentials() {
   );
   let target = target_of_saved(&saved, Some("secret".into())).unwrap();
   assert_eq!(target.auth.password.as_deref(), Some("secret"));
-  assert!(target.forward_agent);
   assert_eq!(target.forwards.len(), 1);
-  assert!(matches!(
-    target.forwards[0].flow,
-    ForwardFlow::Socks { bind_port: 1080, .. }
-  ));
-  assert!(target.jump.is_none());
+  assert_eq!(
+    target.forwards[0],
+    ForwardRule {
+      id: 0,
+      bind_addr: "127.0.0.1".into(),
+      bind_port: 8080,
+      target_host: "db".into(),
+      target_port: 5432,
+    }
+  );
 
   // agent 开着就不缺素材；私钥路径的 ~ 展开与表单同一规则
   saved.credentials = SavedCredentials {
@@ -347,117 +257,6 @@ fn target_of_saved_requires_enough_credentials() {
   assert!(target.auth.use_agent);
   assert!(target.auth.key_path.ends_with(".ssh/id_ed25519"));
   assert!(!target.auth.key_path.starts_with("~"));
-
-  // 跳板只有密码认证：列表直连不再本地拦截（ADR-073），空口令留到会话内询问
-  saved.jump = Some(SavedJump {
-    host: "bastion.example.com".into(),
-    port: 22,
-    user: "ops".into(),
-    credentials: SavedCredentials {
-      use_agent: false,
-      key_path: None,
-    },
-  });
-  let target = target_of_saved(&saved, None).unwrap();
-  let jump = target.jump.expect("跳板配置随目标带出");
-  assert!(jump.auth.is_empty(), "跳板密码不落盘，等连接期询问");
-  assert_eq!(jump.host, "bastion.example.com");
-  saved.jump.as_mut().unwrap().credentials.use_agent = true;
-  let target = target_of_saved(&saved, None).unwrap();
-  assert_eq!(target.jump.unwrap().host, "bastion.example.com");
-}
-
-/// 跳板目标框的契约是「主机[:端口]」（ADR-020）：保存时拆开端口而不是把整串
-/// 当主机名（此前 `bastion:2222` 会存成主机 `bastion:2222`、端口 22，而载入又
-/// 拼回 `host:port`，往返不一致）。端口缺省 22、IPv6 方括号同主表单；连接路径
-/// 走同一份解析；`user@` 不静默并入，指到「跳板用户」；空目标/空用户各落各家。
-#[gpui::test]
-fn jump_target_splits_host_and_port(cx: &mut gpui::TestAppContext) {
-  use crate::connections::{SavedConnection, SavedCredentials, SavedJump};
-  cx.update(|cx| {
-    let font = zhimaterm_ui::font::terminal_font("monospace");
-    let form = cx.new(|cx| ConnectForm::new(font, cx));
-    form.update(cx, |form, cx| {
-      form
-        .host
-        .update(cx, |input, cx| input.set_text("inner.example.com", cx));
-      form.user.update(cx, |input, cx| input.set_text("deploy", cx));
-      form.toggle(ConnectToggle::JumpEnabled, cx);
-      form.jump.user.update(cx, |input, cx| input.set_text("ops", cx));
-
-      form
-        .jump
-        .target
-        .update(cx, |input, cx| input.set_text("bastion.example.com:2222", cx));
-      let jump = form.saved_entry(cx).unwrap().jump.unwrap();
-      assert_eq!((jump.host.as_str(), jump.port), ("bastion.example.com", 2222));
-
-      form
-        .jump
-        .target
-        .update(cx, |input, cx| input.set_text("bastion.example.com", cx));
-      let jump = form.saved_entry(cx).unwrap().jump.unwrap();
-      assert_eq!(
-        (jump.host.as_str(), jump.port),
-        ("bastion.example.com", 22),
-        "端口缺省 22"
-      );
-
-      form
-        .jump
-        .target
-        .update(cx, |input, cx| input.set_text("[::1]:2200", cx));
-      let jump = form.saved_entry(cx).unwrap().jump.unwrap();
-      assert_eq!((jump.host.as_str(), jump.port), ("::1", 2200));
-      let jump = form.connect_target(cx).unwrap().jump.unwrap();
-      assert_eq!((jump.host.as_str(), jump.port), ("::1", 2200), "连接路径同一份解析");
-
-      form
-        .jump
-        .target
-        .update(cx, |input, cx| input.set_text("root@bastion:2222", cx));
-      let error = form.saved_entry(cx).unwrap_err();
-      assert_eq!(error.field, Some(Field::JumpTarget));
-      assert!(error.message.contains("跳板用户"), "{}", error.message);
-
-      form.jump.target.update(cx, |input, cx| input.clear(cx));
-      assert_eq!(form.saved_entry(cx).unwrap_err().field, Some(Field::JumpTarget));
-      form.jump.target.update(cx, |input, cx| input.set_text("bastion", cx));
-      form.jump.user.update(cx, |input, cx| input.clear(cx));
-      assert_eq!(form.saved_entry(cx).unwrap_err().field, Some(Field::JumpUser));
-    });
-
-    // 载入非 22 端口的跳板：目标框回填 host:port，再保存得到同一条
-    let saved = SavedConnection {
-      id: crate::connections::new_id(),
-      note: None,
-      host: "inner.example.com".into(),
-      port: 22,
-      user: "deploy".into(),
-      credentials: SavedCredentials {
-        use_agent: true,
-        key_path: None,
-      },
-      forward_agent: false,
-      forwards: Vec::new(),
-      remember_password: false,
-      jump: Some(SavedJump {
-        host: "bastion.example.com".into(),
-        port: 2222,
-        user: "ops".into(),
-        credentials: SavedCredentials {
-          use_agent: true,
-          key_path: None,
-        },
-      }),
-      behavior: crate::connections::SavedBehavior::default(),
-    };
-    form.update(cx, |form, cx| {
-      form.load_saved(&saved, cx);
-      assert_eq!(form.jump.target.read(cx).text(), "bastion.example.com:2222");
-      assert_eq!(form.saved_entry(cx).unwrap(), saved);
-    });
-  });
 }
 
 /// 粘贴 `[user@]host[:port]` 的拆分：三段各自出来，主机只留主机。
@@ -558,12 +357,12 @@ fn target_parsing_uses_the_fields_as_is() {
   assert!(parse_target("a.example.com", "22", "").is_err());
 }
 
-/// 载入 ↔ 保存往返：引用字段（含备注、转发与跳板草稿的重建）原样回得去；
+/// 载入 ↔ 保存往返：引用字段（含备注与转发草稿的重建）原样回得去；
 /// 口令类字段不落盘、不参与。remember_password 刻意保持关闭，
 /// 避免测试触碰真实钥匙串。
 #[gpui::test]
 fn saved_entry_round_trips_through_load_saved(cx: &mut gpui::TestAppContext) {
-  use crate::connections::{SavedConnection, SavedCredentials, SavedForward, SavedJump};
+  use crate::connections::{SavedConnection, SavedCredentials, SavedForward};
   cx.update(|cx| {
     let font = zhimaterm_ui::font::terminal_font("monospace");
     let form = cx.new(|cx| ConnectForm::new(font, cx));
@@ -577,30 +376,13 @@ fn saved_entry_round_trips_through_load_saved(cx: &mut gpui::TestAppContext) {
         use_agent: false,
         key_path: Some("~/.ssh/key_a".into()),
       },
-      forward_agent: true,
-      forwards: vec![
-        SavedForward::Local {
-          bind_addr: "0.0.0.0".into(),
-          bind_port: 8080,
-          target_host: "web".into(),
-          target_port: 80,
-        },
-        SavedForward::Remote {
-          remote_port: 9090,
-          target_host: "db".into(),
-          target_port: 5432,
-        },
-      ],
+      forwards: vec![SavedForward::Local {
+        bind_addr: "0.0.0.0".into(),
+        bind_port: 8080,
+        target_host: "web".into(),
+        target_port: 80,
+      }],
       remember_password: false,
-      jump: Some(SavedJump {
-        host: "bastion.example.com".into(),
-        port: 22,
-        user: "jump".into(),
-        credentials: SavedCredentials {
-          use_agent: true,
-          key_path: None,
-        },
-      }),
       behavior: crate::connections::SavedBehavior::default(),
     };
     form.update(cx, |form, cx| form.load_saved(&saved, cx));
@@ -618,7 +400,7 @@ fn remembered_entry_saves_without_retyped_password_and_reveal_only_unmasks(cx: &
   cx.update(|cx| {
     let font = zhimaterm_ui::font::terminal_font("monospace");
     let form = cx.new(|cx| ConnectForm::new(font, cx));
-    // 新建态：认证素材可以为空（ADR-048 修订，连接期问密码）；
+    // 新建态：认证素材可以为空保存，连接前再拦截缺素材（ADR-076）；
     // remember 标记由保存折算派生，表单不再自持开关
     form.update(cx, |form, cx| {
       form.host.update(cx, |input, cx| input.set_text("a.example.com", cx));
@@ -638,10 +420,8 @@ fn remembered_entry_saves_without_retyped_password_and_reveal_only_unmasks(cx: &
         use_agent: false,
         key_path: None,
       },
-      forward_agent: false,
       forwards: Vec::new(),
       remember_password: true,
-      jump: None,
       behavior: crate::connections::SavedBehavior::default(),
     };
     form.update(cx, |form, cx| {
@@ -671,10 +451,10 @@ fn remembered_entry_saves_without_retyped_password_and_reveal_only_unmasks(cx: &
 }
 
 /// 分页焦点环（ADR-073）：打开/载入恒落认证页，环里只有 tab bar + 当前页
-/// 控件；切到跳板/转发/高级才带上各自字段——Tab 不再一次穿过全部页。
+/// 控件；切到转发/高级才带上各自字段——Tab 不再一次穿过全部页。
 #[gpui::test]
 fn tabs_narrow_the_focus_ring_to_the_current_page(cx: &mut gpui::TestAppContext) {
-  use crate::connections::{SavedConnection, SavedCredentials, SavedForward, SavedJump};
+  use crate::connections::{SavedConnection, SavedCredentials, SavedForward};
 
   cx.update(|cx| {
     let font = zhimaterm_ui::font::terminal_font("monospace");
@@ -682,9 +462,9 @@ fn tabs_narrow_the_focus_ring_to_the_current_page(cx: &mut gpui::TestAppContext)
     // 新建态：tab bar + 认证页 3 个框（主机/端口/用户）+ 认证控件 + 备注框
     let form = cx.new(|cx| ConnectForm::new(font.clone(), cx));
     assert_eq!(form.read(cx).tab(), ConnectTab::Auth);
-    assert_eq!(form.read(cx).focus_ring(cx).len(), 11);
+    assert_eq!(form.read(cx).focus_ring(cx).len(), 10);
 
-    // 载入有货的连接：仍在认证页；切到跳板/转发才带出对应输入框
+    // 载入有货的连接：仍在认证页；切到转发/高级才带出对应输入框
     let loaded = cx.new(|cx| ConnectForm::new(font.clone(), cx));
     let full = SavedConnection {
       id: crate::connections::new_id(),
@@ -696,41 +476,27 @@ fn tabs_narrow_the_focus_ring_to_the_current_page(cx: &mut gpui::TestAppContext)
         use_agent: false,
         key_path: Some("~/.ssh/id_ed25519".into()),
       },
-      forward_agent: true,
-      forwards: vec![SavedForward::Remote {
-        remote_port: 9090,
+      forwards: vec![SavedForward::Local {
+        bind_addr: "127.0.0.1".into(),
+        bind_port: 8080,
         target_host: "db".into(),
         target_port: 5432,
       }],
       remember_password: false,
-      jump: Some(SavedJump {
-        host: "bastion.example.com".into(),
-        port: 22,
-        user: "jump".into(),
-        credentials: SavedCredentials {
-          use_agent: true,
-          key_path: None,
-        },
-      }),
       behavior: crate::connections::SavedBehavior::default(),
     };
     loaded.update(cx, |form, cx| {
       form.load_saved(&full, cx);
-      assert!(form.forward_agent, "agent 转发随条目载入");
       assert_eq!(form.tab(), ConnectTab::Auth);
-      assert_eq!(form.focus_ring(cx).len(), 12, "编辑态额外带标题菜单");
-
-      form.select_tab(ConnectTab::Jump, cx);
-      // tab + 跳板开关 + 目标/用户 + 跳板 agent + 三个口令/私钥框 + 标题菜单
-      assert_eq!(form.focus_ring(cx).len(), 9);
+      assert_eq!(form.focus_ring(cx).len(), 11, "编辑态额外带标题菜单");
 
       form.select_tab(ConnectTab::Forward, cx);
       // tab + 一条规则三框 + 添加按钮 + 标题菜单
       assert_eq!(form.focus_ring(cx).len(), 6);
 
       form.select_tab(ConnectTab::Advanced, cx);
-      // tab + 三个档位组 + TERM + 压缩 + 标题菜单
-      assert_eq!(form.focus_ring(cx).len(), 7);
+      // tab + 两个档位组 + TERM + 压缩 + 标题菜单
+      assert_eq!(form.focus_ring(cx).len(), 6);
     });
 
     // 回到新建态 / 重新载入都落认证页
@@ -878,10 +644,8 @@ fn remembered_entry(host: &str, remember: bool) -> crate::connections::SavedConn
       use_agent: true,
       key_path: None,
     },
-    forward_agent: false,
     forwards: Vec::new(),
     remember_password: remember,
-    jump: None,
     behavior: crate::connections::SavedBehavior::default(),
   }
 }
@@ -1033,10 +797,6 @@ fn fail_marks_the_owning_tab_without_switching(cx: &mut gpui::TestAppContext) {
   let form = cx.new(|cx| ConnectForm::new(font, cx));
   form.update(cx, |form, cx| {
     assert_eq!(form.tab(), ConnectTab::Auth);
-    form.fail(FormError::at(Field::JumpPassword, "跳板密码"), cx);
-    assert_eq!(form.tab(), ConnectTab::Auth, "跳板错误不切页");
-    assert!(form.tab_has_error(ConnectTab::Jump, cx), "跳板 tab 红点");
-
     form.fail(FormError::global("保存失败"), cx);
     assert_eq!(form.tab(), ConnectTab::Auth, "全局错误不切页");
     assert!(!form.tab_has_error(ConnectTab::Advanced, cx));
@@ -1065,7 +825,6 @@ fn presets_pick_and_step_within_bounds(cx: &mut gpui::TestAppContext) {
   let form = cx.new(|cx| ConnectForm::new(font, cx));
   form.update(cx, |form, cx| {
     assert_eq!(form.preset_value(ConnectPreset::Keepalive), 30);
-    assert_eq!(form.preset_value(ConnectPreset::Reconnect), 5);
     assert_eq!(form.preset_value(ConnectPreset::Timeout), 45);
 
     form.pick_preset(ConnectPreset::Keepalive, 0, cx);
@@ -1073,8 +832,6 @@ fn presets_pick_and_step_within_bounds(cx: &mut gpui::TestAppContext) {
     form.move_preset(ConnectPreset::Keepalive, -1, cx);
     assert_eq!(form.keepalive_secs, 120, "从首档向左循环到末档");
 
-    form.pick_preset(ConnectPreset::Reconnect, 4, cx);
-    assert_eq!(form.reconnect_attempts, 10);
     form.pick_preset(ConnectPreset::Timeout, 1, cx);
     assert_eq!(form.connect_timeout_secs, 30);
 
@@ -1083,7 +840,6 @@ fn presets_pick_and_step_within_bounds(cx: &mut gpui::TestAppContext) {
     form.user.update(cx, |input, cx| input.set_text("root", cx));
     let saved = form.saved_entry(cx).expect("补齐目标后可保存计划");
     assert_eq!(saved.behavior.keepalive_secs, 120);
-    assert_eq!(saved.behavior.reconnect_attempts, 10);
     assert_eq!(saved.behavior.connect_timeout_secs, 30);
   });
 }
@@ -1105,13 +861,10 @@ fn behavior_and_note_round_trip_through_load_saved(cx: &mut gpui::TestAppContext
       use_agent: true,
       key_path: None,
     },
-    forward_agent: false,
     forwards: Vec::new(),
     remember_password: false,
-    jump: None,
     behavior: SavedBehavior {
       keepalive_secs: 0,
-      reconnect_attempts: 0,
       connect_timeout_secs: 120,
       term: Some("screen-256color".into()),
       compression: true,
@@ -1121,7 +874,6 @@ fn behavior_and_note_round_trip_through_load_saved(cx: &mut gpui::TestAppContext
     form.load_saved(&saved, cx);
     assert_eq!(form.note_text(cx).as_deref(), Some("生产"));
     assert_eq!(form.keepalive_secs, 0);
-    assert_eq!(form.reconnect_attempts, 0);
     assert_eq!(form.connect_timeout_secs, 120);
     assert!(form.compression);
     assert_eq!(form.term.read(cx).text(), "screen-256color");
@@ -1173,13 +925,10 @@ fn form_and_list_paths_share_the_behavior_mapping(cx: &mut gpui::TestAppContext)
       use_agent: true,
       key_path: None,
     },
-    forward_agent: false,
     forwards: Vec::new(),
     remember_password: false,
-    jump: None,
     behavior: SavedBehavior {
       keepalive_secs: 0,
-      reconnect_attempts: 10,
       connect_timeout_secs: 15,
       term: Some("screen-256color".into()),
       compression: true,

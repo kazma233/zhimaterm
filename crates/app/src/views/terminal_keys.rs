@@ -18,7 +18,6 @@ use zhimaterm_ui::overlay::bare_key;
 pub(crate) enum DeadSessionKey {
   None,
   Reconnect,
-  CancelAutoReconnect,
   CloseFocusedPane,
 }
 
@@ -30,15 +29,13 @@ pub(crate) fn dead_session_key(can_reconnect: bool, keystroke: &Keystroke) -> De
   let key = keystroke.key.to_lowercase();
   match (can_reconnect, key.as_str()) {
     (true, "r") => DeadSessionKey::Reconnect,
-    (_, "escape") => DeadSessionKey::CancelAutoReconnect,
     (_, "enter") => DeadSessionKey::CloseFocusedPane,
     _ => DeadSessionKey::None,
   }
 }
 
-/// IME 文本管道只能看到提交的文本：只有 R 重连在这里有意义——取消自动
-/// 重连与关格的动作需要应用层的上下文，由根节点接。判定与 keydown 同一
-/// 策略，避免两条管道分叉。
+/// IME 文本管道只能看到提交的文本：只有 R 重连在这里有意义——关格的
+/// 动作需要应用层的上下文，由根节点接。判定与 keydown 同一策略。
 pub(crate) fn dead_session_text(can_reconnect: bool, text: &str) -> DeadSessionKey {
   if can_reconnect && text == "r" {
     DeadSessionKey::Reconnect
@@ -154,10 +151,7 @@ mod tests {
       port: 22,
       user: "deploy".into(),
       auth: zhimaterm_session::SshAuth::agent_only(),
-      forward_agent: false,
       forwards: Vec::new(),
-      jump: None,
-      credential_id: None,
       behavior: Default::default(),
     }))
   }
@@ -166,10 +160,9 @@ mod tests {
   fn dead_session_keys_follow_reconnect_eligibility() {
     use DeadSessionKey as K;
     assert_eq!(dead_session_key(true, &plain("r")), K::Reconnect);
-    assert_eq!(dead_session_key(true, &plain("escape")), K::CancelAutoReconnect);
     assert_eq!(dead_session_key(true, &plain("enter")), K::CloseFocusedPane);
     assert_eq!(dead_session_key(false, &plain("r")), K::None);
-    assert_eq!(dead_session_key(false, &plain("escape")), K::CancelAutoReconnect);
+    assert_eq!(dead_session_key(false, &plain("escape")), K::None);
   }
 
   /// 裸键动作不与 platform/function/control/alt 修饰组合；shift 放行。

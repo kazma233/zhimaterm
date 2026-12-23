@@ -33,7 +33,7 @@ app 日志里 target 为 `ghostty` 的记录来自 libghostty-vt 核心；原生
 2026-12-18T10:01:03.500+08:00 ERROR [zhimaterm-session   ] zhimaterm_session: session{number=7}: session.failed error=…
 ```
 
-- 线程：`main` 是界面线程；`zhimaterm-session` 是会话 worker，`zhimaterm-pty-reader` / `zhimaterm-ssh-pump` / `zhimaterm-jump-bridge` 是它们的子线程；`#<序号>` 是无名线程。
+- 线程：`main` 是界面线程；`zhimaterm-session` 是会话 worker，`zhimaterm-pty-reader` / `zhimaterm-ssh-pump` 是它们的子线程；`#<序号>` 是无名线程。
 - span 链：当前线程在途的动作，自外向内用 ` › ` 连接，没有在途动作时省略。每一行自带上下文，不必回翻。
 - 会话归因：会话 worker 线程上的行都带 `session{number=N}`，`session.spawn` / `session.exit` 两行也带 `number=N`；N 是会话编号，重连沿用，界面侧的 `open_session` / `split` / `reconnect_start` 报的是同一个值。
 
@@ -92,11 +92,11 @@ zhimaterm_trace: ← activate elapsed=1.8ms
 
 `→` 与 `←` 成对出现；`elapsed` 异常大的 span 是卡顿的嫌疑点，带 `(panicking)` 的 `←` 说明是在展开中退出的。事件只记结构值（下标、计数、布尔、会话编号），不含标题、目录、主机与终端内容。定时回收只在真有会话结束时才打点（`reap{ended=N}`），空拍不写。
 
-会话侧的决策与阶段也在日志里各有落点（ADR-075 修订段）：自动重连的裁决与
-编排追踪同一通道（`reconnect_scheduled` / `reconnect_watchdog` / `reconnect_exhausted` /
-`reconnect_cancelled` / `reconnect_manual`）；SSH 连接分阶段、跳板桥出口与转发事件走
+会话侧的决策与阶段也在日志里各有落点（ADR-075 修订段；自动重连与跳板桥已随
+ADR-076 退役，相关事件不再产生）：手动重连与界面编排动作走 `zhimaterm_trace` 通道
+（如 `reconnect_start`）；SSH 连接分阶段与本地转发事件走
 `zhimaterm_session` 通道（`ssh_open` / `tcp` / `trust` / `auth` 四个 span 与 `ssh.*`、
-`jump.bridge_exit`、`forward.report` 事件），按连接全程 span 的退出行可回答「时间
+`forward.report` 事件），按连接全程 span 的退出行可回答「时间
 花在哪个阶段」。它们是 debug 级，默认不落盘；要时连 `zhimaterm_session=debug` 一起放行。
 
 ## 原生崩溃工件

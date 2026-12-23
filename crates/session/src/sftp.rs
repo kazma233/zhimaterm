@@ -56,7 +56,8 @@ type Reply<T> = Sender<Result<T, String>>;
 pub type TaskId = u64;
 
 /// UI -> pump。目录操作是一次网络往返量级的请求-响应；
-/// 任务型操作（上传/下载/递归删除）注册后经事件流报告进度与终态。
+/// 任务型操作（单文件上传/下载）注册后经事件流报告进度与终态；目录树传输与
+/// 递归删除已随 ADR-076 退役。
 pub(crate) enum SftpCommand {
   Realpath {
     path: PathBuf,
@@ -80,7 +81,7 @@ pub(crate) enum SftpCommand {
     path: PathBuf,
     reply: Reply<()>,
   },
-  /// 删除空目录；非空时报错，递归删除用任务型操作（ADR-002）
+  /// 删除空目录；非空时由服务端报错（ADR-002/076）
   RemoveDir {
     path: PathBuf,
     reply: Reply<()>,
@@ -101,24 +102,6 @@ pub(crate) enum SftpCommand {
   },
   /// 下载远端文件到本地。提交规则与上传对称。
   StartDownload {
-    remote: PathBuf,
-    local: PathBuf,
-    overwrite: bool,
-    reply: Reply<TaskId>,
-  },
-  /// 递归删除远端目录树（非空目录需 UI 先行确认，ADR-002）。
-  StartDeleteTree {
-    remote: PathBuf,
-    reply: Reply<TaskId>,
-  },
-  /// 递归上传本地目录树：远端逐级建目录，文件走临时文件 + rename 提交。
-  StartUploadTree {
-    local: PathBuf,
-    remote: PathBuf,
-    reply: Reply<TaskId>,
-  },
-  /// 递归下载远端目录树：本地逐级建目录，文件走本地临时文件 + 原子替换。
-  StartDownloadTree {
     remote: PathBuf,
     local: PathBuf,
     overwrite: bool,
@@ -164,15 +147,6 @@ impl SftpCommand {
       SftpCommand::StartDownload { reply, .. } => {
         let _ = reply.send_blocking(Err(message));
       }
-      SftpCommand::StartDeleteTree { reply, .. } => {
-        let _ = reply.send_blocking(Err(message));
-      }
-      SftpCommand::StartUploadTree { reply, .. } => {
-        let _ = reply.send_blocking(Err(message));
-      }
-      SftpCommand::StartDownloadTree { reply, .. } => {
-        let _ = reply.send_blocking(Err(message));
-      }
       // 取消是单向通知，没有回执可失败
       SftpCommand::Cancel { .. } => {}
     }
@@ -184,13 +158,10 @@ impl SftpCommand {
 #[derive(Clone, Debug)]
 pub struct TaskProgress {
   pub task: TaskId,
-  /// 上传/下载是字节，递归删除是已删除条目数
+  /// 已传输字节数
   pub done: u64,
-  /// 上传/下载是总字节；递归删除事先不知道总量，为 None
+  /// 总字节数（探测成功后给出）
   pub total: Option<u64>,
-  /// 树传输正在处理的文件名：pump 从任务状态查询后随进度发出，UI 进度行
-  /// 显示「正在传哪个」。单文件传输与删除没有这个概念，为 None。
-  pub current: Option<String>,
 }
 
 /// 任务的终态。消息是给用户看的文本；临时文件清理失败时终态里必须带路径（ADR-002）。
@@ -361,54 +332,6 @@ impl SftpHandle {
     let (reply, receiver) = bounded(1);
     self
       .send(SftpCommand::StartDownload {
-        remote: remote.into(),
-        local: local.into(),
-        overwrite,
-        reply,
-      })
-      .await?;
-    self.receive(receiver).await
-  }
-
-  /// 开始递归删除远端目录树。UI 必须先取得用户确认再调用（ADR-002）。
-  pub async fn start_delete_tree(&self, remote: impl Into<PathBuf>) -> Result<TaskId, String> {
-    let (reply, receiver) = bounded(1);
-    self
-      .send(SftpCommand::StartDeleteTree {
-        remote: remote.into(),
-        reply,
-      })
-      .await?;
-    self.receive(receiver).await
-  }
-
-  /// 开始递归上传本地目录树到远端目录（远端根以当前任务 id 命名前不存在时创建）。
-  pub async fn start_upload_tree(
-    &self,
-    local: impl Into<PathBuf>,
-    remote: impl Into<PathBuf>,
-  ) -> Result<TaskId, String> {
-    let (reply, receiver) = bounded(1);
-    self
-      .send(SftpCommand::StartUploadTree {
-        local: local.into(),
-        remote: remote.into(),
-        reply,
-      })
-      .await?;
-    self.receive(receiver).await
-  }
-
-  /// 开始递归下载远端目录树。覆盖已确认的本地目标必须传 `overwrite = true`。
-  pub async fn start_download_tree(
-    &self,
-    remote: impl Into<PathBuf>,
-    local: impl Into<PathBuf>,
-    overwrite: bool,
-  ) -> Result<TaskId, String> {
-    let (reply, receiver) = bounded(1);
-    self
-      .send(SftpCommand::StartDownloadTree {
         remote: remote.into(),
         local: local.into(),
         overwrite,

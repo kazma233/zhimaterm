@@ -192,7 +192,6 @@ mod tests {
       unit: zhimaterm_recording::history::ProgressUnit::Bytes,
       done: 1,
       total: Some(1),
-      current: None,
       state: TaskState::Completed("已上传 3 字节到 /tmp/a".into()),
       finished_at: None,
     }

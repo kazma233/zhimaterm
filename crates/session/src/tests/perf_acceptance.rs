@@ -26,7 +26,7 @@ use super::support::{
 };
 use crate::sftp::{SftpEvent, SftpEvents, TaskOutcome, TaskProgress};
 use crate::{
-  CommandError, ControlEvent, ExitReason, LocalShell, Session, SessionConfig, SessionEvents, SessionTarget, StartupSize,
+  CommandError, ControlEvent, LocalShell, Session, SessionConfig, SessionEvents, SessionTarget, StartupSize,
 };
 use zhimaterm_terminal::TerminalModel;
 
@@ -40,8 +40,8 @@ const INPUT_P95_LIMIT: Duration = Duration::from_millis(50);
 const TRANSFER_ECHO_LIMIT: Duration = Duration::from_millis(50);
 /// 取消请求到终态的上限。
 const CANCEL_LIMIT: Duration = Duration::from_millis(2000);
-/// 僵死检测的容忍上限（判定值是 2 秒，测试容忍计时与调度误差到 5 秒）。
-const STALL_LIMIT: Duration = Duration::from_millis(5000);
+/// 传输超时的容忍上限（ADR-076 放宽为 10 秒单任务超时，容忍计时与调度误差到 15 秒）。
+const STALL_LIMIT: Duration = Duration::from_millis(15000);
 /// 会话数与资源残留容差（§8：100 会话后不遗留）。
 const SESSION_CHURN: usize = 100;
 const LEAK_TOLERANCE: i64 = 5;
@@ -513,7 +513,7 @@ fn perf_gib_transfer_keeps_sessions_interactive() {
 }
 
 /// 进程内 TCP 黑洞代理：正常时双向转发；`forward` 复位后停止读取与转发
-/// （连接保持 ESTABLISHED），客户端侧的发送缓冲被内核塞满，模拟连接僵死。
+/// （连接保持 ESTABLISHED），客户端侧的发送缓冲被内核塞满，模拟连接无响应。
 struct BlackHoleProxy {
   port: u16,
   forward: Arc<AtomicBool>,
@@ -620,10 +620,11 @@ impl BlackHoleProxy {
   }
 }
 
-/// §8-4b：连接无响应（黑洞）时，2 秒判定 + 传输失败 + 会话强制关闭。
+/// §8-4b（ADR-076 修订）：连接无响应（黑洞）时，任务约 10 秒超时失败，
+/// 只让该传输进入失败终态，不强制关闭 SSH 会话。
 #[test]
 #[ignore = "阶段4 性能验收，见 docs/runbooks/perf-acceptance.md"]
-fn perf_stalled_connection_force_closes_within_2s() {
+fn perf_stalled_connection_fails_transfer_within_timeout() {
   let Some(setup) = ssh_setup("perf-stall") else {
     eprintln!("跳过：需要 ZHIMATERM_SSH_* 环境变量");
     return;
@@ -653,64 +654,44 @@ fn perf_stalled_connection_force_closes_within_2s() {
   proxy.black_out();
   eprintln!("数据已开始流动（{} 字节），切断转发、保持 TCP 连接", first.done);
 
-  let finished = wait_for_task(&task_events, task, Duration::from_secs(10));
-  let mut closed: Option<(Duration, String)> = None;
-  if finished.is_some() {
-    // 正常路径：任务失败后等会话本体被强制关闭。等待上限由外层窗口控制，
-    // 单次 200ms 空档不代表失败（终态事件要先经过 pump 收尾与 worker 轮询）。
-    while Instant::now() < blackhole_at + Duration::from_secs(5) {
-      match wait_for_control(&events, Duration::from_millis(200)) {
-        Some(ControlEvent::Exited(exit)) => {
-          assert_eq!(
-            exit.reason,
-            ExitReason::ConnectionLost,
-            "僵死强制关闭应归类为断线（自动重连资格）：{}",
-            exit.description
-          );
-          closed = Some((blackhole_at.elapsed(), exit.description));
-          break;
-        }
-        Some(ControlEvent::Failed(reason)) => {
-          closed = Some((blackhole_at.elapsed(), reason));
-          break;
-        }
-        Some(_) => {}
-        None => continue,
-      }
-    }
-  }
-
-  // 先收尾再断言。pump 卡死时 close 会挂在 shutdown 的 pump.join() 上：
-  // 必须先由代理侧断开连接，让写入以 socket 错误失败、传输步进从内部
-  // 轮询里退出，会话才能被回收。
-  let _ = std::fs::remove_file(&local);
-  proxy.shutdown();
-  session.close();
-
+  let finished = wait_for_task(&task_events, task, Duration::from_secs(20));
   let Some((_, outcome, failed_at)) = finished else {
-    panic!(
-      "黑洞后 10 秒内任务没有失败终态、会话未强制关闭。\
-             requirements §8「连接无响应 2 秒后关闭该 SSH 会话」未生效。\
-             怀疑点：SshRemoteFs::write/read 遇 WouldBlock 在函数内部以 1ms 轮询重试、\
-             从不向 pump 返回 Blocked，blocked_since 永远不会被置位，\
-             ssh.rs 的 STALL_TIMEOUT 检测等不到输入；pump 线程卡死在传输步进里，\
-             取消与关闭命令同样无法处理。详见 perf-acceptance.md「发现的问题」。"
-    );
+    let _ = std::fs::remove_file(&local);
+    proxy.shutdown();
+    session.close();
+    panic!("黑洞后 20 秒内任务没有失败终态");
   };
   let stall_to_failed = failed_at.duration_since(blackhole_at);
-  eprintln!("僵死判定到任务失败终态：{stall_to_failed:?}，结果 {outcome:?}");
+  eprintln!("传输超时到任务失败终态：{stall_to_failed:?}，结果 {outcome:?}");
   assert!(
     matches!(outcome, TaskOutcome::Failed(_)),
     "黑洞后任务应进入失败终态，实际 {outcome:?}"
   );
   assert!(
     stall_to_failed <= STALL_LIMIT,
-    "任务失败终态应在 5 秒内（判定值 2 秒），实测 {stall_to_failed:?}"
+    "任务失败终态应在 15 秒内（超时值 10 秒），实测 {stall_to_failed:?}"
   );
 
-  let (elapsed, reason) = closed.expect("黑洞后会话应被强制关闭并收到终态事件");
-  eprintln!("会话强制关闭（{reason}）：{elapsed:?}");
-  assert!(elapsed <= STALL_LIMIT, "会话强制关闭应在 5 秒内，实测 {elapsed:?}");
+  // 会话不再被强制关闭：短窗内不应收到 Exited/Failed 终态
+  if let Some(event) = wait_for_control(&events, Duration::from_millis(200)) {
+    match event {
+      ControlEvent::Exited(exit) => {
+        let _ = std::fs::remove_file(&local);
+        proxy.shutdown();
+        panic!("传输超时不应强制关闭会话：{}", exit.description);
+      }
+      ControlEvent::Failed(reason) => {
+        let _ = std::fs::remove_file(&local);
+        proxy.shutdown();
+        panic!("传输超时不应把会话判为失败：{reason}");
+      }
+      _ => {}
+    }
+  }
+
+  let _ = std::fs::remove_file(&local);
+  proxy.shutdown();
+  session.close();
 }
 
 /// §8-5：连续创建销毁 100 个会话后，不遗留子进程与文件描述符。

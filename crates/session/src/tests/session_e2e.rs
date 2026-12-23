@@ -14,8 +14,8 @@ use super::support::{
   spawn, spawn_local, type_line, wait_for_control, wait_for_exit, wait_for_frame, wait_session_event,
 };
 use crate::{
-  ControlEvent, ExitReason, ForwardEvent, ForwardFlow, ForwardRule, LocalShell, PointerShape, SessionConfig,
-  SessionEvent, SessionEvents, SessionTarget, SshAuth, SshTarget, StartupSize,
+  ControlEvent, ExitReason, LocalShell, PointerShape, SessionConfig, SessionEvent, SessionEvents, SessionTarget,
+  SshAuth, SshTarget, StartupSize,
 };
 use zhimaterm_base::input::{
   CellSide, GestureModifiers, KeyInput, MouseAction, MouseButton, MouseGesture, WheelDirection,
@@ -86,9 +86,13 @@ fn locate_in_snapshot(snapshot: &TerminalSnapshot, needle: &str) -> Option<(usiz
 /// 收帧直到 quiet 窗口内不再有新帧：ConPTY 在提示符输出时会整帧重绘
 /// （2026-12 实测：ESC[2J 清屏会被随后一帧回滚成回显内容），对着定位帧
 /// 立刻点击会点在重绘前的坐标上。等画面静默后拿最新帧再定位。
-fn wait_for_settled_frame(events: &SessionEvents, timeout: Duration) -> Option<TerminalSnapshot> {
+fn wait_for_settled_frame(
+  events: &SessionEvents,
+  timeout: Duration,
+  fallback: Option<TerminalSnapshot>,
+) -> Option<TerminalSnapshot> {
   let deadline = Instant::now() + timeout;
-  let mut latest = None;
+  let mut latest = fallback;
   loop {
     match wait_session_event(events, Duration::from_millis(300), |event| match event {
       SessionEvent::Frame(snapshot) => Some(snapshot),
@@ -532,57 +536,6 @@ fn local_cwd_changes_are_reported_for_workspace_persistence() {
   session.close();
 }
 
-/// 本地会话没有端口转发的对端：运行中加规则必须显式失败，不能返回成功假象，
-/// 也不能让一条规则杀死会话（ADR-038「不静默丢弃」）。
-#[test]
-fn local_sessions_reject_runtime_forward_rules_without_dying() {
-  let (session, events) = spawn(80, 24);
-  session
-    .add_forward(ForwardRule {
-      id: 1,
-      flow: ForwardFlow::Socks {
-        bind_addr: "127.0.0.1".into(),
-        bind_port: 0,
-      },
-    })
-    .expect("命令应入队");
-
-  // 失败经转发事件流回报：等一次性 ForwardReady，读第一条事件
-  let deadline = Instant::now() + Duration::from_secs(5);
-  let forward = loop {
-    let Some(ControlEvent::ForwardReady(stream)) = wait_for_control(&events, Duration::from_millis(200)) else {
-      assert!(Instant::now() < deadline, "5 秒内应收到转发事件流");
-      continue;
-    };
-    break stream;
-  };
-  match smol::block_on(forward.recv()).expect("应收到转发失败事件") {
-    ForwardEvent::ListenFailed { rule: 1, reason } => assert!(
-      reason.contains("本地会话不支持端口转发"),
-      "失败原因应说明本地会话：{reason}"
-    ),
-    other => panic!("应是 ListenFailed，实际 {other:?}"),
-  }
-
-  // 一条规则的失败不能波及会话本身
-  // Windows 本地 Shell 是 PowerShell，没有 PATH printf；探针换成内建输出。
-  #[cfg(windows)]
-  type_line(&session, "Write-Output 'still-alive'");
-  #[cfg(not(windows))]
-  type_line(&session, "printf 'still-alive\\n'");
-  assert!(
-    wait_for_frame(&events, Duration::from_secs(5), |snapshot| {
-      snapshot.rendered_text().contains("still-alive")
-    })
-    .is_some(),
-    "会话应继续可用"
-  );
-
-  session.close();
-  let exit = wait_for_exit(&events, Duration::from_secs(5)).expect("应正常退出");
-  assert_eq!(exit.reason, ExitReason::Closed);
-}
-
 #[test]
 fn local_session_accepts_input_and_reports_shell_output() {
   let (session, events) = spawn(80, 24);
@@ -691,7 +644,7 @@ fn search_reaches_scrollback_and_reports_highlight_in_frames() {
   // PS 提示符与 ConPTY 重绘在 flood 之后仍有尾流；带着运动中的视口搜索，
   // 高亮坐标会被 follow_output 的回底帧冲掉（实测高亮行与内容错位）。
   // 等画面静默再搜，高亮帧才稳定。
-  wait_for_settled_frame(&events, Duration::from_secs(3));
+  wait_for_settled_frame(&events, Duration::from_secs(3), None);
 
   session
     .search("line-3", false, SearchDirection::Forward)
@@ -813,10 +766,7 @@ fn failed_connection_reports_the_reason_instead_of_hanging() {
       port: 1,
       user: "nobody".into(),
       auth: SshAuth::agent_only(),
-      forward_agent: false,
       forwards: Vec::new(),
-      jump: None,
-      credential_id: None,
       behavior: Default::default(),
     }),
     backend: zhimaterm_terminal::backend::BackendKind::Alacritty,
@@ -868,7 +818,7 @@ fn exiting_the_shell_reports_a_clean_exit() {
     match event {
       ControlEvent::Exited(exit) => {
         assert!(!exit.description.is_empty(), "结束事件应带上给用户看的说明");
-        // 用户 exit 不属于断线：归类错了 UI 会自动重连，会话就结束不了
+        // 用户 exit 不属于断线：归类错了结束文案与关闭确认分类都会失真
         assert_eq!(exit.reason, ExitReason::ShellExit, "shell 正常退出应归类为 ShellExit");
         break;
       }
@@ -940,14 +890,11 @@ fn double_click_selects_the_word_under_the_pointer() {
   type_line(&session, "Write-Output 'alpha beta gamma'");
   #[cfg(not(windows))]
   type_line(&session, r#"printf '\033[2J\033[Halpha beta %s\n' gamma"#);
-  assert!(
-    wait_for_frame(&events, Duration::from_secs(5), |snapshot| {
-      snapshot.rendered_text().contains("alpha beta gamma")
-    })
-    .is_some(),
-    "应有可点击的文本"
-  );
-  let frame = wait_for_settled_frame(&events, Duration::from_secs(3)).expect("应等到静默帧");
+  let first = wait_for_frame(&events, Duration::from_secs(5), |snapshot| {
+    snapshot.rendered_text().contains("alpha beta gamma")
+  })
+  .expect("应有可点击的文本");
+  let frame = wait_for_settled_frame(&events, Duration::from_secs(3), Some(first)).expect("应等到静默帧");
   let (row, column) = locate_in_snapshot(&frame, "alpha beta gamma").expect("静默帧里应有探针文本");
 
   // "beta" 从探针文本起始列 +6 起（alpha 5 字符 + 1 空格）
@@ -1286,7 +1233,7 @@ mod ssh {
   };
   use crate::{
     ControlEvent, ExitReason, ForwardEvent, ForwardEvents, ForwardRule, Session, SessionConfig, SessionEvent,
-    SessionEvents, SessionTarget, SshAuth, SshTarget, StartupSize, client_lang, spawn,
+    SessionEvents, SessionTarget, SshAuth, SshTarget, StartupSize, spawn,
   };
 
   /// 支持密码与键盘交互的服务端（`ZHIMATERM_SSH_PASSWORD_*`，容器里那台）。
@@ -1385,355 +1332,6 @@ mod ssh {
     session.close();
   }
 
-  /// 连接期密码回退（ADR-048 修订）：一条没有任何静态素材的连接，认证走到
-  /// 密码路时向 UI 要临时密码——答复只用于本次认证（不落盘），答对即通。
-  #[test]
-  #[ignore = "需要外部 sshd，见 docs/runbooks/ssh-e2e.md"]
-  fn password_prompt_falls_back_when_no_static_auth() {
-    let Some(setup) = password_setup("prompt-fallback") else {
-      eprintln!("缺少 ZHIMATERM_SSH_PASSWORD_* 环境变量，跳过");
-      return;
-    };
-
-    // 没开 agent、没有私钥、没有密码：保存侧已不拦，连接全靠现场询问
-    let auth = SshAuth {
-      use_agent: false,
-      key_path: PathBuf::new(),
-      key_passphrase: None,
-      password: None,
-    };
-    let (session, events) = ssh_session_with(&setup.base, auth, 80, 24);
-    loop {
-      match wait_for_control(&events, Duration::from_secs(30)) {
-        Some(ControlEvent::TrustRequired(_)) => session.trust_host(true),
-        Some(ControlEvent::PasswordRequired(_)) => session.answer_password(Some(setup.password.clone())),
-        Some(ControlEvent::Started) => break,
-        _ => panic!("期望经密码询问连上，实际收到其它控制事件或超时"),
-      }
-    }
-    remote_marker(&session, &events, "PROMPT-OK");
-    session.close();
-  }
-
-  /// 密码回退的尝试上限（ADR-048 修订）：连续答错三次后按普通认证失败收尾，
-  /// 不再发第四次询问——防爆破策略下不给无限重试。
-  #[test]
-  #[ignore = "需要外部 sshd，见 docs/runbooks/ssh-e2e.md"]
-  fn password_prompt_gives_up_after_three_wrong_answers() {
-    let Some(setup) = password_setup("prompt-limit") else {
-      eprintln!("缺少 ZHIMATERM_SSH_PASSWORD_* 环境变量，跳过");
-      return;
-    };
-
-    let auth = SshAuth {
-      use_agent: false,
-      key_path: PathBuf::new(),
-      key_passphrase: None,
-      password: None,
-    };
-    let (session, events) = ssh_session_with(&setup.base, auth, 80, 24);
-    let mut prompts = 0;
-    let message = loop {
-      match wait_for_control(&events, Duration::from_secs(30)) {
-        Some(ControlEvent::TrustRequired(_)) => session.trust_host(true),
-        Some(ControlEvent::PasswordRequired(_)) => {
-          prompts += 1;
-          session.answer_password(Some("still-not-the-password".to_owned()));
-        }
-        Some(ControlEvent::Failed(message)) => break message,
-        Some(ControlEvent::Started) => panic!("错误口令不应连接成功"),
-        _ => panic!("期望认证失败，实际收到其它控制事件或超时"),
-      }
-    };
-    assert_eq!(prompts, 3, "恰好询问三次：{message}");
-    assert!(
-      message.contains("SSH 认证未通过"),
-      "失败信息应说明是认证问题：{message}"
-    );
-    session.close();
-  }
-
-  /// agent 被拒后的密码回退：agent 里有一把钥匙但服务器一把都不认
-  /// （密码容器的 authorized_keys 为空），认证仍要逐层走到密码路、向 UI
-  /// 要临时密码——不是 agent 一失败就整单收尾。用例现生成一次性钥匙装进
-  /// `SSH_AUTH_SOCK` 指向的 agent（跑法见 runbook/ssh-e2e：临时空 agent），
-  /// 结束撤下，不对常驻 agent 留副作用。
-  #[test]
-  #[ignore = "需要密码认证的 sshd 与本地 ssh-agent，见 docs/runbooks/ssh-e2e.md"]
-  fn password_prompt_after_agent_keys_are_rejected() {
-    let Some(setup) = password_setup("agent-fallback") else {
-      eprintln!("缺少 ZHIMATERM_SSH_PASSWORD_* 环境变量，跳过");
-      return;
-    };
-    if std::env::var("SSH_AUTH_SOCK").is_err() {
-      eprintln!("SSH_AUTH_SOCK 未设置，跳过（跑法见 runbook/ssh-e2e.md）");
-      return;
-    }
-
-    // 一次性钥匙：装进 agent 后必然被 2223 拒绝（authorized_keys 为空）
-    let scratch = std::env::temp_dir().join(format!("zhimaterm-agent-fallback-{}", std::process::id()));
-    let generated = std::process::Command::new("ssh-keygen")
-      .args(["-q", "-t", "ed25519", "-N", ""])
-      .arg("-f")
-      .arg(&scratch)
-      .status()
-      .map(|status| status.success())
-      .unwrap_or(false);
-    if !generated {
-      eprintln!("无法生成一次性测试钥匙，跳过");
-      return;
-    }
-    let key = scratch.to_string_lossy().into_owned();
-    let _ = std::process::Command::new("ssh-add").arg(&key).status();
-
-    let (session, events) = ssh_session_with(&setup.base, SshAuth::agent_only(), 80, 24);
-    loop {
-      match wait_for_control(&events, Duration::from_secs(30)) {
-        Some(ControlEvent::TrustRequired(_)) => session.trust_host(true),
-        Some(ControlEvent::PasswordRequired(_)) => session.answer_password(Some(setup.password.clone())),
-        Some(ControlEvent::Started) => break,
-        Some(ControlEvent::Failed(message)) => {
-          let _ = std::process::Command::new("ssh-add").args(["-d", &key]).status();
-          panic!("agent 被拒后应走到密码询问再连上：{message}");
-        }
-        _ => panic!("期望经密码询问连上，实际收到其它控制事件或超时"),
-      }
-    }
-    let _ = std::process::Command::new("ssh-add").args(["-d", &key]).status();
-    let _ = std::fs::remove_file(&scratch);
-    let _ = std::fs::remove_file(scratch.with_extension("pub"));
-    remote_marker(&session, &events, "AGENT-FALLBACK-OK");
-    session.close();
-  }
-
-  /// 跳板机全链路（ADR-020）：2222（公钥）当跳板，目标 2223（密码）的 SSH
-  /// 字节流经跳板的 direct-tcpip 通道。跳板与目标各自要过一次主机信任，
-  /// 目标 shell 可用即证明桥接双向都通。
-  #[test]
-  #[ignore = "需要外部 sshd，见 docs/runbooks/ssh-e2e.md"]
-  fn jump_host_session_reaches_the_target_shell() {
-    let Some(setup) = ssh_setup("jump") else {
-      eprintln!("缺少 ZHIMATERM_SSH_* 环境变量，跳过");
-      return;
-    };
-    let Some(password_setup) = password_setup("jump") else {
-      eprintln!("缺少 ZHIMATERM_SSH_PASSWORD_* 环境变量，跳过");
-      return;
-    };
-
-    let target = SessionTarget::Ssh(SshTarget {
-      host: password_setup.base.host.clone(),
-      port: password_setup.base.port,
-      user: password_setup.base.user.clone(),
-      auth: SshAuth::password_only(password_setup.password.clone()),
-      forward_agent: false,
-      forwards: Vec::new(),
-      jump: Some(Box::new(crate::SshJump {
-        host: setup.host.clone(),
-        port: setup.port,
-        user: setup.user.clone(),
-        auth: SshAuth::private_key(setup.key.clone(), None),
-      })),
-      credential_id: None,
-      behavior: Default::default(),
-    });
-    let (session, events) = crate::spawn(crate::SessionConfig {
-      size: StartupSize::Fixed(80, 24),
-      target: target.clone(),
-      backend: zhimaterm_terminal::backend::BackendKind::Alacritty,
-      history: 10_000,
-      scrollback: None,
-      number: 0,
-      agent_record: None,
-      cwd_integration: false,
-    });
-
-    // 两次主机信任：先跳板（2222），后目标（2223）
-    for expected_host in [setup.host.clone(), password_setup.base.host.clone()] {
-      match wait_for_control(&events, Duration::from_secs(20)) {
-        Some(ControlEvent::TrustRequired(request)) => {
-          assert_eq!(request.host, expected_host);
-          session.trust_host(true);
-        }
-        Some(ControlEvent::Failed(reason)) => panic!("连接失败：{reason}"),
-        _ => panic!("期望 {expected_host} 的主机密钥确认，实际收到其它控制事件或超时"),
-      }
-    }
-
-    // 目标 shell 真的打通：经跳板执行远端命令
-    remote_marker(&session, &events, "JUMP-OK");
-    session.close();
-  }
-
-  /// 跳板 + 端口转发组合（ADR-020 × ADR-011）：转发规则挂在目标会话上，
-  /// direct-tcpip 由**目标机**发起——语义同 `ssh -J jump target -L …`。
-  /// 经跳板连 2223 后，本地转发指向容器自己的 22 端口，应能拿到它的 banner。
-  #[test]
-  #[ignore = "需要外部 sshd，见 docs/runbooks/ssh-e2e.md"]
-  fn jump_session_carries_local_forward_rules() {
-    let Some(setup) = ssh_setup("jump-fwd") else {
-      eprintln!("缺少 ZHIMATERM_SSH_* 环境变量，跳过");
-      return;
-    };
-    let Some(password_setup) = password_setup("jump-fwd") else {
-      eprintln!("缺少 ZHIMATERM_SSH_PASSWORD_* 环境变量，跳过");
-      return;
-    };
-    let local_port = free_local_port();
-
-    let (session, events) = crate::spawn(crate::SessionConfig {
-      size: StartupSize::Fixed(80, 24),
-      target: SessionTarget::Ssh(SshTarget {
-        host: password_setup.base.host.clone(),
-        port: password_setup.base.port,
-        user: password_setup.base.user.clone(),
-        auth: SshAuth::password_only(password_setup.password.clone()),
-        forward_agent: false,
-        forwards: vec![ForwardRule {
-          id: 0,
-          flow: crate::ForwardFlow::Local {
-            bind_addr: "127.0.0.1".into(),
-            bind_port: local_port,
-            // 目标从容器内连自己的 sshd：证明 direct-tcpip 由目标机发起
-            target_host: "127.0.0.1".into(),
-            target_port: 22,
-          },
-        }],
-        jump: Some(Box::new(crate::SshJump {
-          host: setup.host.clone(),
-          port: setup.port,
-          user: setup.user.clone(),
-          auth: SshAuth::private_key(setup.key.clone(), None),
-        })),
-        credential_id: None,
-        behavior: Default::default(),
-      }),
-      backend: zhimaterm_terminal::backend::BackendKind::Alacritty,
-      history: 10_000,
-      scrollback: None,
-      number: 0,
-      agent_record: None,
-      cwd_integration: false,
-    });
-    for _ in [setup.host.clone(), password_setup.base.host.clone()] {
-      match wait_for_control(&events, Duration::from_secs(20)) {
-        Some(ControlEvent::TrustRequired(_)) => session.trust_host(true),
-        Some(ControlEvent::Failed(reason)) => panic!("连接失败：{reason}"),
-        _ => panic!("期望主机密钥确认，实际收到其它控制事件或超时"),
-      }
-    }
-    let forward = wait_for_forward_ready(&events, Duration::from_secs(20)).expect("应收到转发状态流");
-    let port = wait_forward_event(&forward, Duration::from_secs(20), |event| {
-      matches!(event, ForwardEvent::Listening { .. })
-    })
-    .and_then(|event| match event {
-      ForwardEvent::Listening { port, .. } => Some(port),
-      _ => None,
-    })
-    .expect("跳板会话上的转发规则应进入监听");
-
-    // 经本地转发端口连容器自己的 sshd：写一条 banner、读它回的 banner
-    let mut tunnel = std::net::TcpStream::connect(("127.0.0.1", port)).expect("本地转发端口应可连");
-    tunnel.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-    use std::io::{Read, Write};
-    tunnel
-      .write_all(b"SSH-2.0-zhimaterm-e2e\r\n")
-      .expect("经转发通道写入失败");
-    let mut banner = Vec::new();
-    let mut byte = [0u8; 1];
-    while banner.len() < 256 {
-      match tunnel.read(&mut byte) {
-        Ok(0) => break,
-        Ok(_) => {
-          banner.push(byte[0]);
-          if byte[0] == b'\n' {
-            break;
-          }
-        }
-        Err(_) => break,
-      }
-    }
-    let banner = String::from_utf8_lossy(&banner);
-    assert!(
-      banner.starts_with("SSH-2.0"),
-      "经跳板+转发应拿到目标侧 sshd 的 banner，实际：{banner}"
-    );
-
-    // 组合不挤占 shell：经跳板的目标会话照常可交互
-    remote_marker(&session, &events, "JUMP-FWD-OK");
-    session.close();
-  }
-
-  /// 客户端 LANG 随 shell 会话下发（ADR-019）：配了 AcceptEnv 的服务器应收到
-  /// 推导出的客户端 locale，状态事件报告已接受；客户端推不出 LANG 时本用例跳过。
-  /// 未配 AcceptEnv 的「拒绝上报」由 `lang_status_reports_rejection_without_acceptenv` 覆盖。
-  #[test]
-  #[ignore = "需要密码认证的 sshd，见 docs/runbooks/ssh-e2e.md"]
-  fn shell_session_delivers_client_lang() {
-    let Some(setup) = password_setup("lang") else {
-      eprintln!("缺少 ZHIMATERM_SSH_PASSWORD_* 环境变量，跳过");
-      return;
-    };
-    let Some(lang) = client_lang() else {
-      eprintln!("客户端推不出 LANG，跳过");
-      return;
-    };
-
-    let (session, events) = ssh_session_with(&setup.base, SshAuth::password_only(setup.password.clone()), 80, 24);
-    trust_and_start(&session, &events);
-
-    // LANG 状态事件（底栏角标的数据源）：Started 之后送达且报告已接受
-    let status = loop {
-      match wait_for_control(&events, Duration::from_secs(20)) {
-        Some(ControlEvent::Started) => continue,
-        Some(ControlEvent::LangStatus(status)) => break status,
-        Some(ControlEvent::Failed(reason)) => panic!("连接失败：{reason}"),
-        _ => panic!("期望 LANG 状态事件，实际收到其它控制事件或超时"),
-      }
-    };
-    assert_eq!(status.lang, lang);
-    assert!(status.applied, "AcceptEnv 服务器应接受 LANG：{status:?}");
-
-    type_line(&session, "printf 'LANG=%s\\n' \"$LANG\"");
-    let expected = format!("LANG={lang}");
-    let frame = wait_for_frame(&events, Duration::from_secs(20), |snapshot| {
-      snapshot.rendered_text().contains(&expected)
-    });
-    assert!(frame.is_some(), "远端应收到客户端 LANG：{expected}");
-    session.close();
-  }
-
-  /// LANG 状态事件（ADR-019）：未配 AcceptEnv 的服务器拒绝 env 请求，
-  /// 事件照常送达且 applied=false，连接与 shell 不受影响。
-  #[test]
-  #[ignore = "需要外部 sshd，见 docs/runbooks/ssh-e2e.md"]
-  fn lang_status_reports_rejection_without_acceptenv() {
-    let Some(setup) = ssh_setup("lang-reject") else {
-      eprintln!("缺少 ZHIMATERM_SSH_* 环境变量，跳过");
-      return;
-    };
-    if client_lang().is_none() {
-      eprintln!("客户端推不出 LANG，跳过");
-      return;
-    }
-
-    let (session, events) = ssh_session(&setup, 80, 24);
-    trust_and_start(&session, &events);
-    let status = loop {
-      match wait_for_control(&events, Duration::from_secs(20)) {
-        Some(ControlEvent::Started) => continue,
-        Some(ControlEvent::LangStatus(status)) => break status,
-        Some(ControlEvent::Failed(reason)) => panic!("连接失败：{reason}"),
-        _ => panic!("期望 LANG 状态事件，实际收到其它控制事件或超时"),
-      }
-    };
-    assert!(!status.applied, "无 AcceptEnv 的服务器应拒绝：{status:?}");
-
-    // 拒绝只是损失 locale 下发，连接照常可用
-    remote_marker(&session, &events, "LANG-REJECTED-OK");
-    session.close();
-  }
-
   /// 素材叠加（ADR-010）：agent 参与但钥匙不在 agent 里、密码故意给错，
   /// 应按顺序落到私钥素材并连上——每种素材各自尝试、互不挡道。
   #[test]
@@ -1776,8 +1374,7 @@ mod ssh {
       return;
     };
 
-    // 这把私钥对 2223 未授权，密码也是错的：两种素材都要失败。认证的
-    // 密码回退会询问临时密码（ADR-048 修订），取消即按失败收尾
+    // 这把私钥对 2223 未授权，密码也是错的：两种素材都要失败并逐项报因
     let auth = SshAuth {
       use_agent: false,
       key_path: setup.base.key.clone(),
@@ -1787,7 +1384,6 @@ mod ssh {
     let (session, events) = ssh_session_with(&setup.base, auth, 80, 24);
     match wait_for_control(&events, Duration::from_secs(20)) {
       Some(ControlEvent::TrustRequired(_)) => session.trust_host(true),
-      Some(ControlEvent::PasswordRequired(_)) => session.answer_password(None),
       Some(ControlEvent::Failed(message)) => {
         assert!(message.contains("私钥"), "失败原因应提到私钥：{message}");
         assert!(
@@ -1815,12 +1411,10 @@ mod ssh {
       &setup,
       vec![ForwardRule {
         id: 0,
-        flow: crate::ForwardFlow::Local {
-          bind_addr: "127.0.0.1".into(),
-          bind_port: local_port,
-          target_host: "127.0.0.1".into(),
-          target_port: setup.port,
-        },
+        bind_addr: "127.0.0.1".into(),
+        bind_port: local_port,
+        target_host: "127.0.0.1".into(),
+        target_port: setup.port,
       }],
       80,
       24,
@@ -1869,277 +1463,6 @@ mod ssh {
     session.close();
   }
 
-  /// 远程端口转发（ADR-011）：sshd 在远端监听，连入的流量由本机转发到
-  /// 测试里起的 echo 服务——发什么应原样回什么。
-  #[test]
-  #[ignore = "需要外部 sshd，见 docs/runbooks/ssh-e2e.md"]
-  fn remote_forward_carries_the_payload_back() {
-    let Some(setup) = ssh_setup("fwd-remote") else {
-      eprintln!("缺少 ZHIMATERM_SSH_* 环境变量，跳过");
-      return;
-    };
-    let echo_port = spawn_echo_server();
-    let remote_port = free_local_port();
-
-    let (session, events) = ssh_session_with_forwards(
-      &setup,
-      vec![ForwardRule {
-        id: 0,
-        flow: crate::ForwardFlow::Remote {
-          remote_port,
-          target_host: "127.0.0.1".into(),
-          target_port: echo_port,
-        },
-      }],
-      80,
-      24,
-    );
-    match wait_for_control(&events, Duration::from_secs(20)) {
-      Some(ControlEvent::TrustRequired(_)) => session.trust_host(true),
-      Some(ControlEvent::Failed(message)) => panic!("连接失败：{message}"),
-      _ => panic!("期望主机密钥确认，实际收到其它控制事件或超时"),
-    }
-    let forward = wait_for_forward_ready(&events, Duration::from_secs(20)).expect("应收到转发状态流");
-    wait_forward_event(&forward, Duration::from_secs(20), |event| {
-      matches!(event, ForwardEvent::Listening { .. })
-    })
-    .expect("远端监听应建立");
-
-    // sshd（127.0.0.1）上开的监听：从本机连它，数据应经 SSH 回到本地 echo 服务
-    use std::io::{Read, Write};
-    let mut tunnel = std::net::TcpStream::connect((setup.host.as_str(), remote_port)).expect("远端转发端口应可连");
-    let payload = b"ping-through-remote-forward\n";
-    tunnel.write_all(payload).expect("经远端转发写入失败");
-    let mut echoed = vec![0u8; payload.len()];
-    tunnel.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-    tunnel.read_exact(&mut echoed).expect("应收到 echo 回包");
-    assert_eq!(echoed, payload, "远端转发应把数据原样送回");
-    session.close();
-  }
-
-  /// 运行中增删转发（ADR-038）：连接后添加一条本地转发应立即监听并能承载
-  /// 流量；删除后端口立即不可连，会话与 shell 不受影响。
-  #[test]
-  #[ignore = "需要外部 sshd，见 docs/runbooks/ssh-e2e.md"]
-  fn forwards_can_be_added_and_removed_while_running() {
-    let Some(setup) = ssh_setup("fwd-dynamic") else {
-      eprintln!("缺少 ZHIMATERM_SSH_* 环境变量，跳过");
-      return;
-    };
-    let (session, events) = ssh_session_with_forwards(&setup, Vec::new(), 80, 24);
-    match wait_for_control(&events, Duration::from_secs(20)) {
-      Some(ControlEvent::TrustRequired(_)) => session.trust_host(true),
-      Some(ControlEvent::Failed(message)) => panic!("连接失败：{message}"),
-      _ => panic!("期望主机密钥确认，实际收到其它控制事件或超时"),
-    }
-    let forward = wait_for_forward_ready(&events, Duration::from_secs(20)).expect("应收到转发状态流");
-
-    let port = free_local_port();
-    session
-      .add_forward(ForwardRule {
-        id: 7,
-        flow: crate::ForwardFlow::Local {
-          bind_addr: "127.0.0.1".into(),
-          bind_port: port,
-          target_host: "127.0.0.1".into(),
-          target_port: setup.port,
-        },
-      })
-      .expect("运行中应能添加规则");
-    let listening = wait_forward_event(
-      &forward,
-      Duration::from_secs(20),
-      |event| matches!(event, ForwardEvent::Listening { rule, .. } if *rule == 7),
-    );
-    let actual = match listening {
-      Some(ForwardEvent::Listening { port, .. }) => port,
-      _ => panic!("运行中新增的规则应进入监听"),
-    };
-
-    use std::io::{Read, Write};
-    let mut tunnel = std::net::TcpStream::connect(("127.0.0.1", actual)).expect("新增的转发端口应可连");
-    tunnel
-      .write_all(b"SSH-2.0-zhimaterm-dynamic\r\n")
-      .expect("经新规则写入失败");
-    let mut banner = Vec::new();
-    let mut byte = [0u8; 1];
-    while banner.len() < 256 {
-      match tunnel.read(&mut byte) {
-        Ok(0) | Err(_) => break,
-        Ok(_) => {
-          banner.push(byte[0]);
-          if byte[0] == b'\n' {
-            break;
-          }
-        }
-      }
-    }
-    assert!(
-      String::from_utf8_lossy(&banner).starts_with("SSH-2.0-"),
-      "新规则应承载真实流量"
-    );
-
-    session.remove_forward(7).expect("运行中应能移除规则");
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    loop {
-      match std::net::TcpStream::connect(("127.0.0.1", actual)) {
-        Err(_) => break,
-        Ok(_) if std::time::Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
-        Ok(_) => panic!("移除规则后端口应关闭"),
-      }
-    }
-    session.close();
-  }
-
-  /// SOCKS5 动态转发（ADR-038）：经本地 SOCKS 端口请求 sshd，应拿到 banner。
-  /// 同时覆盖成功应答先于数据到达客户端的顺序要求。
-  #[test]
-  #[ignore = "需要外部 sshd，见 docs/runbooks/ssh-e2e.md"]
-  fn socks_forward_carries_the_remote_banner() {
-    let Some(setup) = ssh_setup("fwd-socks") else {
-      eprintln!("缺少 ZHIMATERM_SSH_* 环境变量，跳过");
-      return;
-    };
-    let (session, events) = ssh_session_with_forwards(
-      &setup,
-      vec![ForwardRule {
-        id: 0,
-        flow: crate::ForwardFlow::Socks {
-          bind_addr: "127.0.0.1".into(),
-          bind_port: 0,
-        },
-      }],
-      80,
-      24,
-    );
-    match wait_for_control(&events, Duration::from_secs(20)) {
-      Some(ControlEvent::TrustRequired(_)) => session.trust_host(true),
-      Some(ControlEvent::Failed(message)) => panic!("连接失败：{message}"),
-      _ => panic!("期望主机密钥确认，实际收到其它控制事件或超时"),
-    }
-    let forward = wait_for_forward_ready(&events, Duration::from_secs(20)).expect("应收到转发状态流");
-    let port = wait_forward_event(&forward, Duration::from_secs(20), |event| {
-      matches!(event, ForwardEvent::Listening { .. })
-    })
-    .and_then(|event| match event {
-      ForwardEvent::Listening { port, .. } => Some(port),
-      _ => None,
-    })
-    .expect("SOCKS 规则应进入监听");
-
-    use std::io::{Read, Write};
-    let mut client = std::net::TcpStream::connect(("127.0.0.1", port)).expect("SOCKS 端口应可连");
-    client.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-    // 方法协商：无认证
-    client.write_all(&[5, 1, 0]).expect("写问候失败");
-    let mut method = [0u8; 2];
-    client.read_exact(&mut method).expect("读方法选择失败");
-    assert_eq!(method, [5, 0]);
-    // CONNECT 127.0.0.1:setup.port
-    let mut request = vec![5, 1, 0, 1, 127, 0, 0, 1];
-    request.extend_from_slice(&setup.port.to_be_bytes());
-    client.write_all(&request).expect("写 CONNECT 失败");
-    let mut reply = [0u8; 10];
-    client.read_exact(&mut reply).expect("读 CONNECT 应答失败");
-    assert_eq!(reply[1], 0, "SOCKS 应答应为成功：{reply:?}");
-
-    client
-      .write_all(b"SSH-2.0-zhimaterm-socks\r\n")
-      .expect("经 SOCKS 写入失败");
-    let mut banner = Vec::new();
-    let mut byte = [0u8; 1];
-    while banner.len() < 256 {
-      match client.read(&mut byte) {
-        Ok(0) | Err(_) => break,
-        Ok(_) => {
-          banner.push(byte[0]);
-          if byte[0] == b'\n' {
-            break;
-          }
-        }
-      }
-    }
-    assert!(
-      String::from_utf8_lossy(&banner).starts_with("SSH-2.0-"),
-      "经 SOCKS 应拿到 sshd 的 banner"
-    );
-    session.close();
-  }
-
-  /// agent 转发（ADR-012）：用 agent 素材认证并开启转发，远端 `ssh-add -l`
-  /// 应能列出本地 agent 里的钥匙——签名请求经 SSH 连接传回本地完成。
-  /// 跑法：起一个临时 agent 并把 `SSH_AUTH_SOCK` 指给它（见 runbook/ssh-e2e），
-  /// 用例自己装卸测试钥匙，不对常驻 agent 留副作用。
-  #[test]
-  #[ignore = "需要外部 sshd 与本地 ssh-agent，见 docs/runbooks/ssh-e2e.md"]
-  fn agent_forward_lets_the_remote_side_list_local_keys() {
-    let Some(setup) = ssh_setup("agent-fwd") else {
-      eprintln!("缺少 ZHIMATERM_SSH_* 环境变量，跳过");
-      return;
-    };
-    if std::env::var("SSH_AUTH_SOCK").is_err() {
-      eprintln!("SSH_AUTH_SOCK 未设置，跳过（跑法见 runbook/ssh-e2e.md）");
-      return;
-    }
-
-    // 测试钥匙装进 SSH_AUTH_SOCK 指向的 agent；结束时移除
-    let add = |args: &[&str]| {
-      let _ = std::process::Command::new("ssh-add")
-        .args(args)
-        .status()
-        .map(|status| status.success());
-    };
-    let key = setup.key.to_string_lossy().into_owned();
-    add(&[&key]);
-
-    let (session, events) = spawn(SessionConfig {
-      size: StartupSize::Fixed(80, 24),
-      target: SessionTarget::Ssh(SshTarget {
-        host: setup.host.clone(),
-        port: setup.port,
-        user: setup.user.clone(),
-        auth: SshAuth::agent_only(),
-        forward_agent: true,
-        forwards: Vec::new(),
-        jump: None,
-        credential_id: None,
-        behavior: Default::default(),
-      }),
-      backend: zhimaterm_terminal::backend::BackendKind::Alacritty,
-      history: 10_000,
-      scrollback: None,
-      number: 0,
-      agent_record: None,
-      cwd_integration: false,
-    });
-    match wait_for_control(&events, Duration::from_secs(20)) {
-      Some(ControlEvent::TrustRequired(_)) => session.trust_host(true),
-      Some(ControlEvent::Failed(message)) => {
-        add(&["-d", &key]);
-        panic!("agent 认证失败（agent 里应有测试钥匙）：{message}");
-      }
-      _ => panic!("期望主机密钥确认，实际收到其它控制事件或超时"),
-    }
-
-    type_line(&session, "ssh-add -l");
-    // 两种终局都等：列出钥匙（转发生效）或明确报"连不上 agent"（未生效），
-    // 后者立即失败并带上屏幕内容，不必耗满超时
-    let frame = wait_for_frame(&events, Duration::from_secs(20), |snapshot| {
-      let screen = snapshot.rendered_text();
-      screen.contains("SHA256") || screen.contains("Could not open a connection to your authentication agent")
-    });
-    // 无论成败都把钥匙从 agent 撤下
-    add(&["-d", &key]);
-    let screen = frame
-      .map(|snapshot| snapshot.rendered_text())
-      .unwrap_or_else(|| "<没有收到画面帧>".to_owned());
-    assert!(
-      screen.contains("SHA256"),
-      "远端 ssh-add -l 应列出本地 agent 的钥匙（指纹含 SHA256）。屏幕内容：{screen}"
-    );
-    session.close();
-  }
-
   /// 找一个空闲的本地高位端口（分配后立即释放，存在被抢占的极小竞态）。
   fn free_local_port() -> u16 {
     std::net::TcpListener::bind("127.0.0.1:0")
@@ -2147,32 +1470,6 @@ mod ssh {
       .local_addr()
       .expect("读取端口失败")
       .port()
-  }
-
-  /// 起一个 echo 服务（每连接一个线程，读到什么回什么），返回端口。
-  /// 线程随测试进程回收。
-  fn spawn_echo_server() -> u16 {
-    use std::io::{Read, Write};
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("echo 绑定失败");
-    let port = listener.local_addr().expect("echo 端口").port();
-    std::thread::spawn(move || {
-      while let Ok((mut stream, _)) = listener.accept() {
-        std::thread::spawn(move || {
-          let mut buffer = [0u8; 1024];
-          loop {
-            match stream.read(&mut buffer) {
-              Ok(0) | Err(_) => break,
-              Ok(read) => {
-                if stream.write_all(&buffer[..read]).is_err() {
-                  break;
-                }
-              }
-            }
-          }
-        });
-      }
-    });
-    port
   }
 
   /// ssh_session_with 的转发版：会话带上一次性建立的转发规则（ADR-011）。
@@ -2189,10 +1486,7 @@ mod ssh {
         port: setup.port,
         user: setup.user.clone(),
         auth: SshAuth::private_key(setup.key.clone(), None),
-        forward_agent: false,
         forwards,
-        jump: None,
-        credential_id: None,
         behavior: Default::default(),
       }),
       backend: zhimaterm_terminal::backend::BackendKind::Alacritty,
@@ -2265,12 +1559,11 @@ mod ssh {
       24,
     );
 
-    // 不能用 trust_and_start：口令是错的，认证产生的 Failed 要留给本用例
-    // 断言，trust_and_start 会先把它变成 panic。密码回退的询问一律取消。
+    // 不能用 trust_and_start：口令是错的，认证产生的 Failed 要留给本用例断言，
+    // trust_and_start 会先把它变成 panic。
     let message = loop {
       match wait_for_control(&events, Duration::from_secs(30)) {
         Some(ControlEvent::TrustRequired(_)) => session.trust_host(true),
-        Some(ControlEvent::PasswordRequired(_)) => session.answer_password(None),
         Some(ControlEvent::Failed(message)) => break message,
         Some(ControlEvent::Started) => panic!("错误口令不应连接成功"),
         _ => panic!("期望认证失败，实际收到其它控制事件或超时"),
@@ -2472,7 +1765,7 @@ mod ssh {
     assert_eq!(
       exit.reason,
       ExitReason::ShellExit,
-      "远端 shell 正常退出不得归类为断线，否则 UI 会自动重连"
+      "远端 shell 正常退出不得归类为断线（ADR-005/076）"
     );
 
     // 会话已结束：SFTP 句柄随即失效。收尾在 worker 侧异步完成，短暂轮询等待。
@@ -2544,7 +1837,7 @@ mod ssh {
       "{outcome:?}"
     );
 
-    // 确认覆盖：服务端拒绝覆盖 rename 时按 ADR-005 回退直写，终态都是完成
+    // 确认覆盖：按 ADR-076 直接截断写目标，不再尝试覆盖 rename
     let task = smol::block_on(sftp.start_upload(&local, &remote, true)).expect("启动上传");
     let (_, outcome, _) = wait_for_task(&task_events, task, Duration::from_secs(60)).expect("等不到任务终态");
     assert!(matches!(outcome, crate::sftp::TaskOutcome::Completed(_)), "{outcome:?}");
@@ -2573,52 +1866,6 @@ mod ssh {
     let _ = smol::block_on(sftp.remove_file(&remote));
     let _ = std::fs::remove_file(&local);
     let _ = std::fs::remove_file(&downloaded);
-    session.close();
-  }
-
-  /// 递归删除：嵌套目录、文件与符号链接全部移除；进度事件带删除计数。
-  #[test]
-  #[ignore = "需要外部 sshd，见 docs/runbooks/ssh-e2e.md"]
-  fn sftp_delete_tree_removes_nested_directories() {
-    let Some(setup) = ssh_setup("sftp-tree") else {
-      eprintln!("缺少 ZHIMATERM_SSH_* 环境变量，跳过");
-      return;
-    };
-    let (session, events) = ssh_session(&setup, 80, 24);
-    trust_and_start(&session, &events);
-    let (sftp, task_events) = wait_for_sftp(&events, Duration::from_secs(20));
-
-    let base = format!("/tmp/zhimaterm-sftp-tree-{}", std::process::id());
-    type_line(
-      &session,
-      &format!(
-        "mkdir -p {base}/a/b && printf x > {base}/f1 && printf y > {base}/a/f2 && printf z > {base}/a/b/f3 && ln -s /tmp {base}/lnk"
-      ),
-    );
-    let deadline = Instant::now() + Duration::from_secs(20);
-    loop {
-      match smol::block_on(sftp.stat(&format!("{base}/a/b/f3"))) {
-        Ok(_) => break,
-        Err(_) => assert!(Instant::now() < deadline, "远端测试树迟迟未建好"),
-      }
-      std::thread::sleep(Duration::from_millis(100));
-    }
-
-    let task = smol::block_on(sftp.start_delete_tree(&base)).expect("启动递归删除");
-    let (progress, outcome, _) = wait_for_task(&task_events, task, Duration::from_secs(60)).expect("等不到任务终态");
-    assert!(
-      matches!(&outcome, crate::sftp::TaskOutcome::Completed(text) if text.contains('7')),
-      "4 个文件/链接 + 3 个目录 = 7 个条目，实际 {outcome:?}"
-    );
-    // 小树可能一步删完：进度事件只需存在且单调，计数以终态文本为准
-    assert!(
-      progress.iter().all(|p| p.total.is_none() && p.done <= 7),
-      "进度事件应为累计删除数：{progress:?}"
-    );
-    // 目录已不存在；链接目标 /tmp 完好
-    assert!(smol::block_on(sftp.stat(&base)).is_err(), "树根应已删除");
-    assert!(smol::block_on(sftp.stat("/tmp")).is_ok(), "符号链接目标不应被删除");
-
     session.close();
   }
 
@@ -2651,73 +1898,6 @@ mod ssh {
     assert!(smol::block_on(sftp.stat(&remote)).is_err(), "取消后不应留下目标文件");
 
     let _ = std::fs::remove_file(&local);
-    session.close();
-  }
-
-  /// 目录上传/下载往返：本地建一棵嵌套目录，上传后远端结构一致，下载回本地
-  /// 逐字节比对（ADR-005 的树形任务）。
-  #[test]
-  #[ignore = "需要外部 sshd，见 docs/runbooks/ssh-e2e.md"]
-  fn sftp_tree_upload_and_download_round_trip() {
-    let Some(setup) = ssh_setup("sftp-tree-transfer") else {
-      eprintln!("缺少 ZHIMATERM_SSH_* 环境变量，跳过");
-      return;
-    };
-    let (session, events) = ssh_session(&setup, 80, 24);
-    trust_and_start(&session, &events);
-    let (sftp, task_events) = wait_for_sftp(&events, Duration::from_secs(20));
-
-    // 本地测试树：跨分块的大文件 + 嵌套目录 + 空目录
-    let local_root = std::env::temp_dir().join(format!("zhimaterm-tree-src-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&local_root);
-    std::fs::create_dir_all(local_root.join("sub/deep")).expect("建本地测试树");
-    let top: Vec<u8> = (0..300_000u32).map(|i| (i % 199) as u8).collect();
-    std::fs::write(local_root.join("top.bin"), &top).expect("写 top");
-    std::fs::write(local_root.join("sub/mid.txt"), b"mid-content").expect("写 mid");
-    std::fs::write(local_root.join("sub/deep/leaf.bin"), b"leaf").expect("写 leaf");
-    std::fs::create_dir(local_root.join("empty")).expect("建空目录");
-
-    let remote_root = format!("/tmp/zhimaterm-sftp-tree-{}", std::process::id());
-    let task = smol::block_on(sftp.start_upload_tree(&local_root, &remote_root)).expect("启动目录上传");
-    let (progress, outcome, _) = wait_for_task(&task_events, task, Duration::from_secs(60)).expect("等不到任务终态");
-    assert!(
-      matches!(&outcome, crate::sftp::TaskOutcome::Completed(text) if text.contains('3')),
-      "应完成 3 个文件，实际 {outcome:?}"
-    );
-    assert!(
-      progress.iter().any(|p| p.done >= top.len() as u64),
-      "进度应推进到字节级"
-    );
-
-    // 远端结构与内容抽查
-    let listing = smol::block_on(sftp.list(&format!("{remote_root}/sub/deep"))).expect("列远端嵌套目录");
-    assert!(
-      listing.iter().any(|entry| entry.name == "leaf.bin"),
-      "嵌套文件应在远端：{listing:?}"
-    );
-    let leaf = smol::block_on(sftp.stat(&format!("{remote_root}/sub/deep/leaf.bin"))).expect("stat 远端叶子文件");
-    assert_eq!(leaf.size, Some(4));
-
-    // 下载回另一个本地目录，逐字节比对
-    let download_root = std::env::temp_dir().join(format!("zhimaterm-tree-dst-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&download_root);
-    let task = smol::block_on(sftp.start_download_tree(&remote_root, &download_root, false)).expect("启动目录下载");
-    let (_, outcome, _) = wait_for_task(&task_events, task, Duration::from_secs(60)).expect("等不到任务终态");
-    assert!(matches!(outcome, crate::sftp::TaskOutcome::Completed(_)), "{outcome:?}");
-    assert_eq!(
-      std::fs::read(download_root.join("top.bin")).expect("读下载的 top"),
-      top,
-      "大文件内容应逐字节一致"
-    );
-    assert_eq!(
-      std::fs::read(download_root.join("sub/deep/leaf.bin")).expect("读下载的 leaf"),
-      b"leaf"
-    );
-    assert!(download_root.join("empty").is_dir(), "空目录应被重建");
-
-    let _ = smol::block_on(sftp.start_delete_tree(&remote_root)).expect("清理远端树");
-    let _ = std::fs::remove_dir_all(&local_root);
-    let _ = std::fs::remove_dir_all(&download_root);
     session.close();
   }
 }

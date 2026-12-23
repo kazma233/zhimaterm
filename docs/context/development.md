@@ -82,8 +82,8 @@ manifest 保持纯声明，不写选型说明；新增或更换依赖时同步�
     `log`：会话生命周期与 worker panic 的进程日志（ADR-068）；`base64`/`hex`/
     `sha2`/`getrandom`：Agent 会话记录的 token 与 MAC（ADR-069）；`fs2`：hook
     状态文件锁。
-  - Unix `libc`：`poll.rs` 的多路等待；`socket2`：监听 socket 在 bind 前设
-    `SO_REUSEADDR`（ADR-038，运行中删规则后同端口重建不被 TIME_WAIT 挡住；
+  - Unix `libc`：`poll.rs` 的多路等待；`socket2`：本地转发监听 socket 在 bind 前设
+    `SO_REUSEADDR`（手动重连/下次连接同端口重建不被 TIME_WAIT 挡住；
     Windows 不设，避免端口劫持）。
   - `src/bin/ssh_sftp_probe.rs` 探针归本 crate，按 `#[path]` 复用
     `poll.rs` 并直接链接 `ssh2`/`libssh2-sys`。
@@ -261,16 +261,14 @@ record_file.rs             编号记录文件的公共读写：命名契约、BO
 program_resume.rs          OSC 7577 程序恢复报告：接线扫描骨架，MAC/时间/argv/cwd 校验（ADR-069）
 osc.rs                     OSC 增量扫描骨架：按前缀剥序列、跨分片保留半截前缀、超长丢弃（7577 与 7 共用）
 osc7.rs                    OSC 7 cwd 上报：接线扫描骨架，file URI 解析为绝对目录（ADR-070）
-reconnect.rs               重连计划（ADR-013 修订）的纯状态机
 scrollback.rs              本地格回滚持久化：版本化 JSONL 与旧格式回退、文件命名契约（ADR-039/040）
 sftp.rs                    SFTP 契约：SftpHandle 命令句柄、任务事件流、远端条目模型
-transport/                 传输后端：本地 PTY、SSH 多路复用 pump、跳板桥、端口转发、agent 转发、远端监控
-transport/ssh/             SSH 传输（libssh2，ADR-004 修订拆分）：连接装配、认证、pump
+transport/                 传输后端：本地 PTY、SSH 多路复用 pump、本地端口转发、远端监控
+transport/ssh/             SSH 传输（libssh2，ADR-004 修订拆分）：连接装配、两段式主机信任与认证、pump
 transport/local.rs         本地 PTY 传输（默认/用户指定 Shell 与 WSL 分发版的子进程命令）
-transport/jump.rs          跳板机回环桥（ADR-020）
-transport/sftp_task.rs     SFTP 任务引擎（上传/下载/递归删除状态机 + RemoteFs 抽象）
-transport/forward.rs       端口转发：非阻塞监听、SOCKS5 握手、通道↔socket 桥接（ADR-011/038）
-transport/agent_forward.rs agent 转发：libssh2 回调的 FFI 与裸通道包装（ADR-012）
+transport/sftp_task.rs     SFTP 任务引擎（单文件上传/下载状态机 + RemoteFs 抽象，ADR-076）
+transport/sftp_temp.rs     传输临时文件策略（新文件上传/本地下载的提交与清理）
+transport/forward.rs       本地端口转发：非阻塞监听、通道↔socket 桥接（ADR-011/076）
 transport/monitor.rs       远端监控采集：exec 通道脚本、计数器差值（CPU/内存/磁盘/网速）
 transport/poll.rs          SSH 跨平台等待原语：fd+poll（Unix）/ RawSocket+WSAPoll（Windows）；
                            保持 std+libc 自包含，探针二进制按 `#[path]` 复用
@@ -287,14 +285,12 @@ connect/                   SSH 连接表单与列表弹窗（ADR-026/048），�
   mod.rs                   表单状态机与共享类型（ConnectForm、开关/段枚举、Field、FormError）
   parse.rs                 文本解析：端口、目标串 `[user@]host[:port]`、字段合并、`~` 展开
   target.rs                保存的连接 → 会话目标（列表直连路径）
-  auth.rs                  认证装配（form_auth/form_jump）与保存计划 SavePlan
-  forward.rs               转发规则草稿、编辑动作与规则行渲染（ADR-011）
-  view.rs                  连接弹窗：列表模态与编辑模态（浮层栈两层、顶部 5 tab、标题行删除菜单）渲染与 ModalView 接入（ADR-073）
+  auth.rs                  认证装配（form_auth）与保存计划 SavePlan
+  forward.rs               本地转发规则草稿、编辑动作与规则行渲染（ADR-011/076）
+  view.rs                  连接弹窗：列表模态与编辑模态（浮层栈两层、顶部 3 tab、标题行删除菜单）渲染与 ModalView 接入（ADR-073/076）
   tests.rs                 单元测试与夹具
 connections.rs             保存的连接与每条连接的行为设置：按条目 id 读写与原子落盘（不含口令，ADR-048 修订/073）
 keychain.rs                OS 安全凭据存储：凭据按条目 id 挂钥匙串（ADR-018 修订）
-forward_form.rs            运行中新增转发规则的小表单（ADR-038）；规则落点经 ForwardTarget
-                           能力接口注入，域不依赖会话视图类型（ADR-007 修订六）
 lib.rs                     crate 根：模块声明与对外 re-export
 ```
 
@@ -314,7 +310,7 @@ views/panes.rs             标签内分屏（ADR-014）：二分嵌套布局树�
 views/sftp_panel.rs        SFTP 段内容：目录浏览、操作与确认弹窗、进行中任务区与历史入口（ADR-005/067）
 views/run_panel.rs         左栏运行段：SSH 指标竖向排列、迷你曲线、转发摘要（ADR-067）
 views/probe_panel.rs       本地进程探针面板（ADR-028/067）：运行段的进程树与 LISTEN 端口
-views/session_notice.rs    网格下方阻塞提示块：连接/密码/信任/结束/自动重连/Agent 恢复（ADR-067/069）
+views/session_notice.rs    网格下方阻塞提示块：连接/信任/结束/Agent 恢复（ADR-067/069/076）
 views/history.rs           操作记录模态（ADR-044/066）：只读渲染 zhimaterm-recording 的模型
 views/gallery.rs           调试构建的界面组件 gallery（ADR-072）：按钮/图标/状态集中展示
 views/wsl_page.rs          WSL 管理页与模态（ADR-056，仅 Windows）：分发版列表、行操作、
@@ -327,7 +323,7 @@ app/                       应用外壳（ADR-007 修订八按变更轴拆目录
   mod.rs                   状态结构、构造、Tab/拖拽类型、浮层薄转发与共享小工具
   sessions.rs              会话/标签/格的创建、分割、激活、关闭、回收与拖拽排序
   workspace_io.rs          工作区快照、恢复、防抖落盘与孤儿回滚/Agent 记录清理
-  modals.rs                连接/设置/转发/快捷键/重命名/口令对话框与动作回调装配
+  modals.rs                连接/设置/快捷键/重命名/连接前口令对话框与动作回调装配
   keys.rs                  裸键分发与侧栏菜单的捕获阶段按键
   render.rs                Render 实现、侧栏行/入口、格区域与锚定浮层渲染装配
 main.rs                    入口：开窗、应用菜单（⌘Q 退出）与退出策略
@@ -358,8 +354,8 @@ main.rs                    入口：开窗、应用菜单（⌘Q 退出）与退
 - 结构化事件用 `zhimaterm_base::event!(target, name, 字段…)`；需要「进出成对 + 嵌套上下文」的动作用
   `zhimaterm_base::span!(target, name, 字段…)`，守卫绑定到变量、不跨 `.await` 持有，只放在人的动作速率的路径上。
 - 外壳与界面层的编排动作走编排追踪通道 `diagnostics::TRACE_TARGET`（app 内经 `app::trace` 的宏）。
-- 不记终端输出、命令、标题、cwd、私钥路径与任何凭据——私钥路径（目标与跳板
-  两份）任何级别不落盘，密码与私钥内容同此；主机名、端口与用户名可以出现，
+- 不记终端输出、命令、标题、cwd、私钥路径与任何凭据——私钥路径任何级别不落盘，
+  密码与私钥内容同此；主机名、端口与用户名可以出现，
   `session.spawn` 带它们做多会话归因（ADR-068 §5 修订、ADR-002 修订、
   ADR-075 修订段）；周期性路径只在有事可做时打点。
 

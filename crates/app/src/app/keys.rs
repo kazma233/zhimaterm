@@ -53,10 +53,6 @@ impl ZhimaTermApp {
         focused.update(cx, |view, cx| view.reconnect(cx));
         cx.stop_propagation();
       }
-      DeadSessionKey::CancelAutoReconnect => {
-        focused.update(cx, |view, cx| view.cancel_auto_reconnect(cx));
-        cx.stop_propagation();
-      }
       DeadSessionKey::CloseFocusedPane => {
         let pane = self.tabs[self.active].tree.focused();
         self.close_pane(self.active, pane, window, cx);

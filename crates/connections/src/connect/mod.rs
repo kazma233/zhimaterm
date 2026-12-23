@@ -6,7 +6,7 @@
 //! （见 ADR-002）：密码与私钥口令随会话配置一次性交给会话线程，只活在
 //! 内存里；路径与口令都不写进任何配置。
 //! 认证信息可叠加（ADR-010）：agent 开关、私钥文件、密码互不排斥；
-//! 转发规则（ADR-011）与 agent 转发开关（ADR-012）随连接配置编辑。
+//! 本地转发规则（ADR-011/076）随连接配置编辑，仅连接时生效。
 //! 渲染层通过 [`ModalActions`] 回调改应用状态，不接触应用实体。
 //!
 //! 按变更轴拆子模块（ADR-007 修订四）：本文件只放表单状态机与共享类型；
@@ -30,15 +30,15 @@ use std::rc::Rc;
 
 use gpui::{App, AppContext as _, Context, Entity, FocusHandle, Font};
 
-use crate::connections::{SavedConnection, SavedForward, SavedJump};
+use crate::connections::{SavedConnection, SavedForward};
 use zhimaterm_session::SshTarget;
 use zhimaterm_ui::input::TextInput;
 
-use crate::forward_draft::{ForwardKind, ForwardRuleDraft, parse_port};
+use crate::forward_draft::{ForwardRuleDraft, parse_port};
 
-use auth::{form_auth, form_jump};
+use auth::form_auth;
 use forward::form_forwards;
-use parse::{MergeOutcome, merge_field, parse_target, split_destination, split_jump_target};
+use parse::{MergeOutcome, merge_field, parse_target, split_destination};
 
 /// 观察输入框的「上一次已知文字」：只有文字真的变了才算用户编辑。
 ///
@@ -49,9 +49,6 @@ struct EditBaseline {
   host: String,
   port: String,
   user: String,
-  jump_target: String,
-  jump_user: String,
-  jump_password: String,
   password: String,
   key_path: String,
   term: String,
@@ -68,27 +65,11 @@ fn input_edited(input: &Entity<TextInput>, baseline: &mut String, cx: &App) -> b
   true
 }
 
-/// 跳板区的输入框集合（ADR-020）：由表单在构造时自建。
-struct JumpInputs {
-  /// 跳板 `主机[:端口]`，端口缺省 22
-  target: Entity<TextInput>,
-  user: Entity<TextInput>,
-  key_path: Entity<TextInput>,
-  key_passphrase: Entity<TextInput>,
-  password: Entity<TextInput>,
-}
-
 /// 表单里的开关（连接模态）：一个枚举驱动全部开关的翻转，新开关只加变体。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ConnectToggle {
   /// 本地 ssh-agent 是否参与认证（ADR-010）
   UseAgent,
-  /// agent 转发开关（ADR-012）
-  ForwardAgent,
-  /// 跳板区开关（ADR-020）
-  JumpEnabled,
-  /// 跳板的本地 ssh-agent 开关
-  JumpUseAgent,
   /// SSH 压缩（ADR-073）
   Compression,
 }
@@ -98,18 +79,16 @@ pub enum ConnectToggle {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ConnectTab {
   Auth,
-  Jump,
   Forward,
   Advanced,
 }
 
 impl ConnectTab {
-  pub const ALL: [Self; 4] = [Self::Auth, Self::Jump, Self::Forward, Self::Advanced];
+  pub const ALL: [Self; 3] = [Self::Auth, Self::Forward, Self::Advanced];
 
   pub fn title(self) -> &'static str {
     match self {
       Self::Auth => "认证",
-      Self::Jump => "跳板",
       Self::Forward => "转发",
       Self::Advanced => "高级",
     }
@@ -125,8 +104,6 @@ impl ConnectTab {
 /// 下标选中。旧档 / 手改文件落在档位之外时回落到默认值的下标。
 pub const KEEPALIVE_VALUES: [u32; 5] = [0, 15, 30, 60, 120];
 pub const KEEPALIVE_LABELS: [&str; 5] = ["关", "15 秒", "30 秒", "60 秒", "120 秒"];
-pub const RECONNECT_VALUES: [u32; 5] = [0, 1, 3, 5, 10];
-pub const RECONNECT_LABELS: [&str; 5] = ["关", "1 次", "3 次", "5 次", "10 次"];
 pub const TIMEOUT_VALUES: [u32; 5] = [15, 30, 45, 60, 120];
 pub const TIMEOUT_LABELS: [&str; 5] = ["15 秒", "30 秒", "45 秒", "60 秒", "120 秒"];
 
@@ -142,7 +119,6 @@ fn preset_index(values: &[u32], value: u32, fallback: usize) -> usize {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ConnectPreset {
   Keepalive,
-  Reconnect,
   Timeout,
 }
 
@@ -171,14 +147,6 @@ fn preset_spec(preset: ConnectPreset) -> PresetSpec {
       set: |form, value| form.keepalive_secs = value,
       focus: |form| form.keepalive_focus.clone(),
     },
-    ConnectPreset::Reconnect => PresetSpec {
-      values: &RECONNECT_VALUES,
-      labels: &RECONNECT_LABELS,
-      default: crate::connections::DEFAULT_RECONNECT_ATTEMPTS,
-      get: |form| form.reconnect_attempts,
-      set: |form, value| form.reconnect_attempts = value,
-      focus: |form| form.reconnect_focus.clone(),
-    },
     ConnectPreset::Timeout => PresetSpec {
       values: &TIMEOUT_VALUES,
       labels: &TIMEOUT_LABELS,
@@ -196,9 +164,6 @@ fn preset_spec(preset: ConnectPreset) -> PresetSpec {
 pub enum ConnectControl {
   Compression,
   UseAgent,
-  ForwardAgent,
-  JumpEnabled,
-  JumpUseAgent,
   DeleteMenu,
   PickKeyFile,
   AddForward,
@@ -211,9 +176,6 @@ impl ConnectControl {
     match self {
       Self::Compression => Some(ConnectToggle::Compression),
       Self::UseAgent => Some(ConnectToggle::UseAgent),
-      Self::ForwardAgent => Some(ConnectToggle::ForwardAgent),
-      Self::JumpEnabled => Some(ConnectToggle::JumpEnabled),
-      Self::JumpUseAgent => Some(ConnectToggle::JumpUseAgent),
       Self::DeleteMenu | Self::PickKeyFile | Self::AddForward => None,
     }
   }
@@ -230,10 +192,6 @@ pub enum Field {
   /// 认证信息段的组合结论（列表直连素材不够等）：不属于单个输入框，进底栏，
   /// 跟随这些字段的编辑消除
   Auth,
-  /// 跳板 `主机[:端口]` 合在一个框里，主机与端口的错误都落这里
-  JumpTarget,
-  JumpUser,
-  JumpPassword,
   /// 远端 TERM（ADR-073）：空值回退默认
   Term,
   /// 第几条转发规则草稿：规则行没有标签，错误画在规则盒子里
@@ -241,7 +199,6 @@ pub enum Field {
 }
 
 /// 主表单的目标三字段里哪一个没过校验，由 [`Field::of_target`] 映射到字段。
-/// 跳板目标是合并的一个框，不走它（见 `ConnectForm::parse_jump_target`）。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum TargetPart {
   Host,
@@ -302,33 +259,21 @@ pub struct ConnectForm {
   tab_focus: FocusHandle,
   /// 本地 ssh-agent 是否参与认证（ADR-010，默认开）
   use_agent: bool,
-  /// agent 转发开关（ADR-012，默认关）
-  forward_agent: bool,
   /// 编辑中的这条在钥匙串里有凭据（ADR-018 修订：勾选框已移除，输入密码
   /// 即保存；此字段由载入的条目带出，供「显示」取回与保存折算沿用）
   remember_password: bool,
-  /// 跳板区（ADR-020，默认关）：开关 + 独立的目标与认证信息
-  jump_enabled: bool,
-  /// 跳板的本地 ssh-agent 开关（默认开，与主表单一致）
-  jump_use_agent: bool,
-  jump: JumpInputs,
   /// 转发规则草稿（ADR-011）
   forwards: Vec<ForwardRuleDraft>,
   /// 行为设置（ADR-073）：只影响下次连接
   keepalive_secs: u32,
-  reconnect_attempts: u32,
   connect_timeout_secs: u32,
   compression: bool,
   /// 非文本控件的焦点：预设档位组、复选框、选择文件与标题菜单。
   /// 文本输入的句柄由各自实体持有。
   keepalive_focus: FocusHandle,
-  reconnect_focus: FocusHandle,
   timeout_focus: FocusHandle,
   compression_focus: FocusHandle,
   use_agent_focus: FocusHandle,
-  forward_agent_focus: FocusHandle,
-  jump_enabled_focus: FocusHandle,
-  jump_use_agent_focus: FocusHandle,
   pick_key_focus: FocusHandle,
   add_forward_focus: FocusHandle,
   menu_focus: FocusHandle,
@@ -381,30 +326,15 @@ impl ConnectForm {
       tab: ConnectTab::Auth,
       tab_focus: cx.focus_handle(),
       use_agent: true,
-      forward_agent: false,
       remember_password: false,
-      jump_enabled: false,
-      jump_use_agent: true,
-      jump: JumpInputs {
-        target: make("跳板主机[:端口]", "bastion.example.com:22", false, cx),
-        user: make("跳板用户", "跳板用户名", false, cx),
-        key_path: make("跳板私钥文件", "~/.ssh/id_ed25519", false, cx),
-        key_passphrase: make("跳板私钥口令", "跳板私钥口令", true, cx),
-        password: make("跳板密码", "跳板密码", true, cx),
-      },
       forwards: Vec::new(),
       keepalive_secs: crate::connections::DEFAULT_KEEPALIVE_SECS,
-      reconnect_attempts: crate::connections::DEFAULT_RECONNECT_ATTEMPTS,
       connect_timeout_secs: crate::connections::DEFAULT_CONNECT_TIMEOUT_SECS,
       compression: false,
       keepalive_focus: cx.focus_handle(),
-      reconnect_focus: cx.focus_handle(),
       timeout_focus: cx.focus_handle(),
       compression_focus: cx.focus_handle(),
       use_agent_focus: cx.focus_handle(),
-      forward_agent_focus: cx.focus_handle(),
-      jump_enabled_focus: cx.focus_handle(),
-      jump_use_agent_focus: cx.focus_handle(),
       pick_key_focus: cx.focus_handle(),
       add_forward_focus: cx.focus_handle(),
       menu_focus: cx.focus_handle(),
@@ -438,9 +368,6 @@ impl ConnectForm {
       (self.host.clone(), Field::Host),
       (self.port.clone(), Field::Port),
       (self.user.clone(), Field::User),
-      (self.jump.target.clone(), Field::JumpTarget),
-      (self.jump.user.clone(), Field::JumpUser),
-      (self.jump.password.clone(), Field::JumpPassword),
     ];
     for (input, field) in fields {
       cx.observe(&input, move |this, _, cx| {
@@ -480,9 +407,6 @@ impl ConnectForm {
       host: text(&self.host),
       port: text(&self.port),
       user: text(&self.user),
-      jump_target: text(&self.jump.target),
-      jump_user: text(&self.jump.user),
-      jump_password: text(&self.jump.password),
       password: text(&self.password),
       key_path: text(&self.key_path),
       term: text(&self.term),
@@ -495,18 +419,12 @@ impl ConnectForm {
       Field::Host => input_edited(&self.host, &mut self.edit_baseline.host, cx),
       Field::Port => input_edited(&self.port, &mut self.edit_baseline.port, cx),
       Field::User => input_edited(&self.user, &mut self.edit_baseline.user, cx),
-      Field::JumpTarget => input_edited(&self.jump.target, &mut self.edit_baseline.jump_target, cx),
-      Field::JumpUser => input_edited(&self.jump.user, &mut self.edit_baseline.jump_user, cx),
-      Field::JumpPassword => input_edited(&self.jump.password, &mut self.edit_baseline.jump_password, cx),
       Field::Term => input_edited(&self.term, &mut self.edit_baseline.term, cx),
       Field::Auth | Field::Forward(_) => false,
     }
   }
 
-  /// 编辑了某个字段：重跑它自己的校验，错误随值即时消长。提交时用什么规则，
-  /// 这里就用什么规则——跳板目标的 `user@` 禁令与提交共用
-  /// [`split_jump_target`]，不另写近似。expand_host 的拆分回填也会触发：
-  /// 回填的值是完整的，重算结果为无错；冲突时没有回填、随后才报新错误。
+  /// 编辑了某个字段：重跑它自己的校验，错误随值即时消长。
   fn revalidate_field(&mut self, field: &Field, cx: &mut Context<Self>) {
     let message = match field {
       Field::Host => self
@@ -527,22 +445,8 @@ impl ConnectForm {
         .trim()
         .is_empty()
         .then(|| "请填写用户名".to_owned()),
-      Field::JumpTarget => {
-        if !self.jump_enabled {
-          None
-        } else {
-          split_jump_target(self.jump.target.read(cx).text().trim()).err()
-        }
-      }
-      Field::JumpUser => {
-        if self.jump_enabled && self.jump.user.read(cx).text().trim().is_empty() {
-          Some("请填写用户名".to_owned())
-        } else {
-          None
-        }
-      }
       // 密码本身没有单字段校验（组合校验在底栏）；TERM 允许为空并回退默认
-      Field::Term | Field::JumpPassword | Field::Auth | Field::Forward(_) => None,
+      Field::Term | Field::Auth | Field::Forward(_) => None,
     };
     self.set_field_error(*field, message, cx);
   }
@@ -553,9 +457,6 @@ impl ConnectForm {
       Field::Host => &self.host,
       Field::Port => &self.port,
       Field::User => &self.user,
-      Field::JumpTarget => &self.jump.target,
-      Field::JumpUser => &self.jump.user,
-      Field::JumpPassword => &self.jump.password,
       Field::Term => &self.term,
       Field::Auth | Field::Forward(_) => return,
     };
@@ -574,15 +475,7 @@ impl ConnectForm {
   /// 提交前清掉上一轮的错误：单字段的、草稿的、底栏的——每轮提交从干净
   /// 状态重算，错误只反映最后一次提交。
   pub fn clear_errors(&mut self, cx: &mut Context<Self>) {
-    for input in [
-      &self.host,
-      &self.port,
-      &self.user,
-      &self.jump.target,
-      &self.jump.user,
-      &self.jump.password,
-      &self.term,
-    ] {
+    for input in [&self.host, &self.port, &self.user, &self.term] {
       input.update(cx, |input, cx| input.set_error(None, cx));
     }
     for draft in &mut self.forwards {
@@ -597,9 +490,6 @@ impl ConnectForm {
   pub fn toggle(&mut self, field: ConnectToggle, cx: &mut Context<Self>) {
     match field {
       ConnectToggle::UseAgent => self.use_agent = !self.use_agent,
-      ConnectToggle::ForwardAgent => self.forward_agent = !self.forward_agent,
-      ConnectToggle::JumpEnabled => self.jump_enabled = !self.jump_enabled,
-      ConnectToggle::JumpUseAgent => self.jump_use_agent = !self.jump_use_agent,
       ConnectToggle::Compression => self.compression = !self.compression,
     }
     if matches!(field, ConnectToggle::UseAgent) {
@@ -731,11 +621,6 @@ impl ConnectForm {
           || self.user.read(cx).error().is_some()
           || self.error_field == Some(Field::Auth)
       }
-      ConnectTab::Jump => {
-        self.jump.target.read(cx).error().is_some()
-          || self.jump.user.read(cx).error().is_some()
-          || self.jump.password.read(cx).error().is_some()
-      }
       ConnectTab::Forward => self.forwards.iter().any(|draft| draft.error.is_some()),
       ConnectTab::Advanced => self.term.read(cx).error().is_some(),
     }
@@ -811,15 +696,6 @@ impl ConnectForm {
     if self.use_agent_focus.is_focused(window) {
       return Some(ConnectControl::UseAgent);
     }
-    if self.forward_agent_focus.is_focused(window) {
-      return Some(ConnectControl::ForwardAgent);
-    }
-    if self.jump_enabled_focus.is_focused(window) {
-      return Some(ConnectControl::JumpEnabled);
-    }
-    if self.jump_use_agent_focus.is_focused(window) {
-      return Some(ConnectControl::JumpUseAgent);
-    }
     if self.menu_focus.is_focused(window) {
       return Some(ConnectControl::DeleteMenu);
     }
@@ -842,21 +718,11 @@ impl ConnectForm {
         ring.push(self.port.read(cx).focus_handle());
         ring.push(self.user.read(cx).focus_handle());
         ring.push(self.use_agent_focus.clone());
-        ring.push(self.forward_agent_focus.clone());
         ring.push(self.key_path.read(cx).focus_handle());
         ring.push(self.pick_key_focus.clone());
         ring.push(self.key_passphrase.read(cx).focus_handle());
         ring.push(self.password.read(cx).focus_handle());
         ring.push(self.note.read(cx).focus_handle());
-      }
-      ConnectTab::Jump => {
-        ring.push(self.jump_enabled_focus.clone());
-        ring.push(self.jump.target.read(cx).focus_handle());
-        ring.push(self.jump.user.read(cx).focus_handle());
-        ring.push(self.jump_use_agent_focus.clone());
-        ring.push(self.jump.key_path.read(cx).focus_handle());
-        ring.push(self.jump.key_passphrase.read(cx).focus_handle());
-        ring.push(self.jump.password.read(cx).focus_handle());
       }
       ConnectTab::Forward => {
         for draft in &self.forwards {
@@ -868,7 +734,6 @@ impl ConnectForm {
       }
       ConnectTab::Advanced => {
         ring.push(self.keepalive_focus.clone());
-        ring.push(self.reconnect_focus.clone());
         ring.push(self.timeout_focus.clone());
         ring.push(self.term.read(cx).focus_handle());
         ring.push(self.compression_focus.clone());
@@ -944,10 +809,8 @@ impl ConnectForm {
     self.tab = ConnectTab::Auth;
     self.delete_menu_open = false;
     self.use_agent = saved.credentials.use_agent;
-    self.forward_agent = saved.forward_agent;
     self.remember_password = saved.remember_password;
     self.keepalive_secs = saved.behavior.keepalive_secs;
-    self.reconnect_attempts = saved.behavior.reconnect_attempts;
     self.connect_timeout_secs = saved.behavior.connect_timeout_secs;
     self.compression = saved.behavior.compression;
 
@@ -964,32 +827,6 @@ impl ConnectForm {
     match &saved.credentials.key_path {
       Some(path) => set(&self.key_path, path, cx),
       None => clear(&self.key_path, cx),
-    }
-    // 跳板区（ADR-020）：引用字段回填，口令类每次重输
-    self.jump_enabled = saved.jump.is_some();
-    self.jump_use_agent = saved.jump.as_ref().is_none_or(|jump| jump.credentials.use_agent);
-    match &saved.jump {
-      Some(jump) => {
-        let target = if jump.port == 22 {
-          jump.host.clone()
-        } else {
-          format!("{}:{}", jump.host, jump.port)
-        };
-        set(&self.jump.target, &target, cx);
-        set(&self.jump.user, &jump.user, cx);
-        match &jump.credentials.key_path {
-          Some(path) => set(&self.jump.key_path, path, cx),
-          None => clear(&self.jump.key_path, cx),
-        }
-      }
-      None => {
-        for input in [&self.jump.target, &self.jump.user, &self.jump.key_path] {
-          clear(input, cx);
-        }
-      }
-    }
-    for input in [&self.jump.password, &self.jump.key_passphrase] {
-      clear(input, cx);
     }
     // 切连接不带上一条的口令输入。记住密码的条目也不从钥匙串回填（ADR-018
     // 修订）：钥匙串只在密码框的「显示」和连接确需密码时读，点「编辑」不碰
@@ -1008,44 +845,20 @@ impl ConnectForm {
     self.forwards.clear();
     let font = self.font.clone();
     for forward in &saved.forwards {
-      let draft = match forward {
-        SavedForward::Local {
-          bind_addr,
-          bind_port,
-          target_host,
-          target_port,
-        } => Self::forward_draft(
-          &font,
-          ForwardKind::Local,
-          bind_addr == "0.0.0.0",
-          &bind_port.to_string(),
-          target_host,
-          &target_port.to_string(),
-          cx,
-        ),
-        SavedForward::Remote {
-          remote_port,
-          target_host,
-          target_port,
-        } => Self::forward_draft(
-          &font,
-          ForwardKind::Remote,
-          false,
-          &remote_port.to_string(),
-          target_host,
-          &target_port.to_string(),
-          cx,
-        ),
-        SavedForward::Socks { bind_addr, bind_port } => Self::forward_draft(
-          &font,
-          ForwardKind::Socks,
-          bind_addr == "0.0.0.0",
-          &bind_port.to_string(),
-          "",
-          "",
-          cx,
-        ),
-      };
+      let SavedForward::Local {
+        bind_addr,
+        bind_port,
+        target_host,
+        target_port,
+      } = forward;
+      let draft = Self::forward_draft(
+        &font,
+        bind_addr == "0.0.0.0",
+        &bind_port.to_string(),
+        target_host,
+        &target_port.to_string(),
+        cx,
+      );
       self.forwards.push(draft);
     }
 
@@ -1061,12 +874,8 @@ impl ConnectForm {
     self.tab = ConnectTab::Auth;
     self.delete_menu_open = false;
     self.use_agent = true;
-    self.forward_agent = false;
     self.remember_password = false;
-    self.jump_enabled = false;
-    self.jump_use_agent = true;
     self.keepalive_secs = crate::connections::DEFAULT_KEEPALIVE_SECS;
-    self.reconnect_attempts = crate::connections::DEFAULT_RECONNECT_ATTEMPTS;
     self.connect_timeout_secs = crate::connections::DEFAULT_CONNECT_TIMEOUT_SECS;
     self.compression = false;
     self.forwards.clear();
@@ -1079,11 +888,6 @@ impl ConnectForm {
       &self.key_path,
       &self.key_passphrase,
       &self.term,
-      &self.jump.target,
-      &self.jump.user,
-      &self.jump.key_path,
-      &self.jump.key_passphrase,
-      &self.jump.password,
     ] {
       input.clone().update(cx, |input, cx| input.clear(cx));
     }
@@ -1097,63 +901,24 @@ impl ConnectForm {
   }
 
   /// 表单 → 要保存的那条连接。只含能重建连接的字段，任何口令都不在内。
-  /// 认证素材可以为空（ADR-048 修订）：连接时认证会向 UI 要临时密码，
-  /// 保存不再拦「没有认证信息」。
+  /// 认证素材可以为空时仍可保存；连接前会拦截并提示补齐（ADR-076）。
   fn saved_entry(&self, cx: &App) -> Result<SavedConnection, FormError> {
     let (host, port, user) = self.parse_main_target(cx)?;
     let key_path = self.key_path.read(cx).text().trim().to_owned();
-
-    // 跳板区（ADR-020）：开启时保存引用字段（口令不落盘）；关闭时不保存，
-    // 载入侧同样以 jump 是否存在为准。空口令不拦保存——列表直连会在跳板
-    // 认证时向用户询问（ADR-073），也避免编辑别的字段时被迫重输跳板密码。
-    let jump = if self.jump_enabled {
-      let key_path = self.jump.key_path.read(cx).text().trim().to_owned();
-      let (host, port, user) = self.parse_jump_target(cx)?;
-      Some(SavedJump {
-        host,
-        port,
-        user,
-        credentials: crate::connections::SavedCredentials {
-          use_agent: self.jump_use_agent,
-          key_path: (!key_path.is_empty()).then_some(key_path),
-        },
-      })
-    } else {
-      None
-    };
 
     let mut forwards = Vec::new();
     for (index, draft) in self.forwards.iter().enumerate() {
       let rule = draft
         .rule(index as zhimaterm_session::ForwardId, cx)
         .map_err(|message| FormError::at(Field::Forward(index), message))?;
-      forwards.push(match rule.flow {
-        zhimaterm_session::ForwardFlow::Local {
-          bind_addr,
-          bind_port,
-          target_host,
-          target_port,
-        } => SavedForward::Local {
-          bind_addr,
-          bind_port,
-          target_host,
-          target_port,
-        },
-        zhimaterm_session::ForwardFlow::Remote {
-          remote_port,
-          target_host,
-          target_port,
-        } => SavedForward::Remote {
-          remote_port,
-          target_host,
-          target_port,
-        },
-        zhimaterm_session::ForwardFlow::Socks { bind_addr, bind_port } => SavedForward::Socks { bind_addr, bind_port },
+      forwards.push(SavedForward::Local {
+        bind_addr: rule.bind_addr,
+        bind_port: rule.bind_port,
+        target_host: rule.target_host,
+        target_port: rule.target_port,
       });
     }
 
-    // 跳板区（ADR-020）：开启时保存引用字段（口令不落盘）；关闭时不保存，
-    // 载入侧同样以 jump 是否存在为准
     Ok(SavedConnection {
       // 编辑保存沿用旧条目的 id（原位替换）；新建保存新发一个。
       // 保存成功后表单转入「正在编辑这条」：再存不会重复追加
@@ -1166,34 +931,28 @@ impl ConnectForm {
         use_agent: self.use_agent,
         key_path: (!key_path.is_empty()).then_some(key_path),
       },
-      forward_agent: self.forward_agent,
       forwards,
       remember_password: self.remember_password,
-      jump,
       behavior: self.saved_behavior(cx),
     })
   }
 
-  /// 表单 → 会话目标（连接路径的类型化出口）：目标、认证、转发、跳板一次装配，
-  /// 任一不完整就报错。凭据只随目标交出去一次，调用方不留副本。`credential_id`
-  /// 带上编辑条目的 id（记住了密码才有）：连接期密码路可按它自动取已存凭据。
+  /// 表单 → 会话目标（连接路径的类型化出口）：目标、认证、本地转发一次装配，
+  /// 任一不完整就报错。凭据只随目标交出去一次，调用方不留副本。
   pub fn connect_target(&self, cx: &App) -> Result<SshTarget, FormError> {
     let (host, port, user) = self.parse_main_target(cx)?;
     let auth = form_auth(self, cx)?;
-    let jump = form_jump(self, cx)?;
+    if auth.is_empty() {
+      return Err(FormError::at(Field::Auth, "请启用 ssh-agent、填写私钥文件或密码"));
+    }
     let forwards = form_forwards(self, cx)?;
     Ok(SshTarget {
       host,
       port,
       user,
       auth,
-      forward_agent: self.forward_agent,
       forwards,
-      jump: jump.map(Box::new),
       behavior: self.saved_behavior(cx).to_ssh(),
-      credential_id: self
-        .has_stored_password()
-        .then(|| self.editing_id.clone().expect("has_stored_password 保证有 id")),
     })
   }
   /// 主表单的目标三字段：错误落到各自的字段上。
@@ -1202,21 +961,6 @@ impl ConnectForm {
     let port = self.port_or_default(cx);
     let user = self.user.read(cx).text().to_owned();
     parse_target(&host, &port, &user).map_err(|(part, message)| FormError::at(Field::of_target(part), message))
-  }
-
-  /// 跳板的目标（`主机[:端口]`，ADR-020 的字段契约）+ 用户。
-  ///
-  /// 主表单的主机字段有失焦展开这一步，跳板目标没有——拆分就在这里做：
-  /// 端口缺省 22，IPv6 的方括号写法与主表单同一套解析。`user@` 不静默并入
-  /// 「跳板用户」，指过去让用户自己定。
-  fn parse_jump_target(&self, cx: &App) -> Result<(String, u16, String), FormError> {
-    let target = self.jump.target.read(cx).text().trim().to_owned();
-    let user = self.jump.user.read(cx).text().trim().to_owned();
-    let destination = split_jump_target(&target).map_err(|message| FormError::at(Field::JumpTarget, message))?;
-    if user.is_empty() {
-      return Err(FormError::at(Field::JumpUser, "请填写用户名"));
-    }
-    Ok((destination.host, destination.port.unwrap_or(22), user))
   }
 
   /// 默认端口：留空时按 22 处理。
@@ -1237,7 +981,6 @@ impl ConnectForm {
     let term = crate::connections::term_or_default(Some(self.term.read(cx).text()));
     crate::connections::SavedBehavior {
       keepalive_secs: self.keepalive_secs,
-      reconnect_attempts: self.reconnect_attempts,
       connect_timeout_secs: self.connect_timeout_secs,
       // 默认 TERM 不显式落盘：旧档读出来的 term: None 与新建保存保持同一形状；
       // 空 / 纯空白经 term_or_default 折算成 None。

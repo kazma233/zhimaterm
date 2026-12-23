@@ -1,8 +1,8 @@
 //! 保存的 SSH 连接。
 //!
 //! 只存"能重建连接"的字段：主机、端口、用户、认证信息引用（agent 开关、私钥
-//! 路径）、agent 转发开关与转发规则。口令与私钥口令**不落盘**（ADR-002），
-//! 所以文件被读走也拿不到凭据；需要口令的连接每次连接时再输。
+//! 路径）、本地转发规则与行为设置（ADR-076 之后不再含跳板/agent 转发/自动重连次数）。
+//! 口令与私钥口令**不落盘**（ADR-002），所以文件被读走也拿不到凭据。
 //!
 //! 写入走临时文件 + rename：读到的要么是旧内容、要么是新内容，不会出现写坏的半个文件。
 
@@ -58,7 +58,8 @@ impl SavedCredentials {
   }
 }
 
-/// 一条保存的转发规则（ADR-011），字段与 `ForwardRule` 一一对应。
+/// 一条保存的本地转发规则（ADR-011/076），字段与 `ForwardRule` 一一对应。
+/// 旧的远程转发/SOCKS 规则读取时由 [`lossy_saved_forwards`] 丢弃。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SavedForward {
@@ -68,13 +69,21 @@ pub enum SavedForward {
     target_host: String,
     target_port: u16,
   },
-  Remote {
-    remote_port: u16,
-    target_host: String,
-    target_port: u16,
-  },
-  /// 动态 SOCKS5 转发（ADR-038）
-  Socks { bind_addr: String, bind_port: u16 },
+}
+
+/// 旧档里的 `-R` / `-D` 规则直接忽略（ADR-076）：逐项反序列化，只保留
+/// 仍支持的 `local` 规则，不阻塞整个保存连接列表加载。
+fn lossy_saved_forwards<'de, D>(deserializer: D) -> Result<Vec<SavedForward>, D::Error>
+where
+  D: serde::Deserializer<'de>,
+{
+  let raw = Vec::<serde_json::Value>::deserialize(deserializer)?;
+  Ok(
+    raw
+      .into_iter()
+      .filter_map(|value| serde_json::from_value::<SavedForward>(value).ok())
+      .collect(),
+  )
 }
 
 /// 每条连接的行为设置（ADR-073）：连接期读取，只影响下次连接。
@@ -85,9 +94,6 @@ pub struct SavedBehavior {
   /// keepalive 间隔（秒）：0 = 关（不发心跳、不按 keepalive 判死）
   #[serde(default = "default_keepalive_secs")]
   pub keepalive_secs: u32,
-  /// 断线自动重连次数：0 = 关（手动 R 仍可用）
-  #[serde(default = "default_reconnect_attempts")]
-  pub reconnect_attempts: u32,
   /// 整次连接预算（秒）：TCP + 握手 + 认证 + 开通道 + PTY + shell；
   /// 等待用户确认/输入密码的时间不计
   #[serde(default = "default_connect_timeout_secs")]
@@ -104,7 +110,6 @@ impl Default for SavedBehavior {
   fn default() -> Self {
     Self {
       keepalive_secs: DEFAULT_KEEPALIVE_SECS,
-      reconnect_attempts: DEFAULT_RECONNECT_ATTEMPTS,
       connect_timeout_secs: DEFAULT_CONNECT_TIMEOUT_SECS,
       term: None,
       compression: false,
@@ -118,7 +123,6 @@ impl SavedBehavior {
   pub fn to_ssh(&self) -> zhimaterm_session::SshBehavior {
     zhimaterm_session::SshBehavior {
       keepalive: (self.keepalive_secs > 0).then(|| Duration::from_secs(u64::from(self.keepalive_secs.clamp(5, 3600)))),
-      reconnect_attempts: self.reconnect_attempts.min(20),
       connect_timeout: Duration::from_secs(u64::from(self.connect_timeout_secs.clamp(1, 600))),
       term: term_or_default(self.term.as_deref()),
       compression: self.compression,
@@ -127,15 +131,10 @@ impl SavedBehavior {
 }
 
 pub const DEFAULT_KEEPALIVE_SECS: u32 = 30;
-pub const DEFAULT_RECONNECT_ATTEMPTS: u32 = 5;
 pub const DEFAULT_CONNECT_TIMEOUT_SECS: u32 = 45;
 
 fn default_keepalive_secs() -> u32 {
   DEFAULT_KEEPALIVE_SECS
-}
-
-fn default_reconnect_attempts() -> u32 {
-  DEFAULT_RECONNECT_ATTEMPTS
 }
 
 fn default_connect_timeout_secs() -> u32 {
@@ -151,16 +150,6 @@ pub fn term_or_default(term: Option<&str>) -> String {
     .to_owned()
 }
 
-/// 保存的跳板机（ADR-020）：与 `SshJump` 对应，凭据只存引用（agent 开关与
-/// 私钥路径）；跳板密码不写钥匙串（记住密码只覆盖目标），口令类不落盘。
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SavedJump {
-  pub host: String,
-  pub port: u16,
-  pub user: String,
-  pub credentials: SavedCredentials,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct SavedConnection {
   /// 条目 id（ADR-018 修订）：随机生成、与身份无关。列表更新与钥匙串凭据
@@ -173,18 +162,12 @@ pub struct SavedConnection {
   pub port: u16,
   pub user: String,
   pub credentials: SavedCredentials,
-  /// agent 转发开关（ADR-012）
-  #[serde(default)]
-  pub forward_agent: bool,
-  #[serde(default)]
+  #[serde(default, deserialize_with = "lossy_saved_forwards")]
   pub forwards: Vec<SavedForward>,
   /// 记住密码（ADR-018）：引用标记——钥匙串里有这条（按 id）的凭据，
   /// 明文永不落盘
   #[serde(default)]
   pub remember_password: bool,
-  /// 跳板机（ADR-020）：默认不走跳板
-  #[serde(default)]
-  pub jump: Option<SavedJump>,
   /// 每条连接的行为设置（ADR-073）：旧档缺字段按默认值读
   #[serde(default)]
   pub behavior: SavedBehavior,
@@ -214,14 +197,10 @@ impl<'de> Deserialize<'de> for SavedConnection {
       auth: Option<LegacyAuth>,
       #[serde(default)]
       credentials: Option<SavedCredentials>,
-      #[serde(default)]
-      forward_agent: bool,
-      #[serde(default)]
+      #[serde(default, deserialize_with = "lossy_saved_forwards")]
       forwards: Vec<SavedForward>,
       #[serde(default)]
       remember_password: bool,
-      #[serde(default)]
-      jump: Option<SavedJump>,
       #[serde(default)]
       behavior: SavedBehavior,
     }
@@ -265,10 +244,8 @@ impl<'de> Deserialize<'de> for SavedConnection {
       port: raw.port,
       user: raw.user,
       credentials,
-      forward_agent: raw.forward_agent,
       forwards: raw.forwards,
       remember_password: raw.remember_password && !legacy,
-      jump: raw.jump,
       behavior: raw.behavior,
     })
   }
@@ -400,22 +377,6 @@ impl SavedSources {
     };
     store.remove(index).map_err(|error| format!("{error:#}"))
   }
-
-  /// 运行中转发规则回写（ADR-038）；冻结时拒写。
-  pub fn replace_forwards(
-    &mut self,
-    host: &str,
-    port: u16,
-    user: &str,
-    forwards: Vec<SavedForward>,
-  ) -> Result<(), String> {
-    let Some(store) = self.store.as_mut() else {
-      return Err(FROZEN.to_owned());
-    };
-    store
-      .replace_forwards(host, port, user, forwards)
-      .map_err(|error| format!("{error:#}"))
-  }
 }
 
 /// 保存的连接集合。唯一所有者是它自己，落盘在配置目录。
@@ -465,19 +426,9 @@ impl SavedConnections {
     self.persist()
   }
 
-  /// 按连接身份（host/port/user）找保存的连接。运行中增删转发后回写用它
-  /// 判定「这条会话是否对应一条已保存的连接」（ADR-038）。
+  /// 按连接身份（host/port/user）找保存的连接（列表/表单定位）。
   pub fn find_target(&self, host: &str, port: u16, user: &str) -> Option<&SavedConnection> {
     self.items.iter().find(|item| item.same_identity(host, port, user))
-  }
-
-  /// 就地更新一条已保存连接的转发规则（ADR-038），身份不变，不新增条目。
-  pub fn replace_forwards(&mut self, host: &str, port: u16, user: &str, forwards: Vec<SavedForward>) -> Result<()> {
-    let Some(item) = self.items.iter_mut().find(|item| item.same_identity(host, port, user)) else {
-      return Ok(());
-    };
-    item.forwards = forwards;
-    self.persist()
   }
 
   fn persist(&self) -> Result<()> {
@@ -489,7 +440,7 @@ impl SavedConnections {
 
 #[cfg(test)]
 mod tests {
-  use super::{SavedConnection, SavedConnections, SavedCredentials, SavedForward, SavedJump};
+  use super::{SavedConnection, SavedConnections, SavedCredentials, SavedForward};
 
   fn connection(host: &str, user: &str, credentials: SavedCredentials) -> SavedConnection {
     SavedConnection {
@@ -499,10 +450,8 @@ mod tests {
       port: 22,
       user: user.to_owned(),
       credentials,
-      forward_agent: false,
       forwards: Vec::new(),
       remember_password: false,
-      jump: None,
       behavior: super::SavedBehavior::default(),
     }
   }
@@ -527,20 +476,12 @@ mod tests {
     assert!(store.items().is_empty());
 
     let mut with_forwards = connection("a.example.com", "root", agent_credentials());
-    with_forwards.forward_agent = true;
-    with_forwards.forwards = vec![
-      SavedForward::Local {
-        bind_addr: "127.0.0.1".into(),
-        bind_port: 8080,
-        target_host: "db.internal".into(),
-        target_port: 5432,
-      },
-      SavedForward::Remote {
-        remote_port: 9999,
-        target_host: "127.0.0.1".into(),
-        target_port: 3000,
-      },
-    ];
+    with_forwards.forwards = vec![SavedForward::Local {
+      bind_addr: "127.0.0.1".into(),
+      bind_port: 8080,
+      target_host: "db.internal".into(),
+      target_port: 5432,
+    }];
     store.save(with_forwards).expect("保存应成功");
     let mut with_flags = connection(
       "b.example.com",
@@ -556,43 +497,52 @@ mod tests {
 
     let reloaded = SavedConnections::load_at(path).expect("重新加载应成功");
     assert_eq!(reloaded.items(), store.items());
-    assert_eq!(reloaded.items()[0].forwards.len(), 2);
+    assert_eq!(reloaded.items()[0].forwards.len(), 1);
     assert!(reloaded.items()[1].remember_password);
     assert_eq!(reloaded.items()[1].target_label(), "deploy@b.example.com:22");
   }
 
-  /// 跳板机（ADR-020）随连接持久化：引用字段（agent 开关 + 私钥路径）往返
-  /// 保留；旧存档没有 jump 字段时按 None 加载，不会报错。
+  /// 已移除配置（ADR-076）在旧档里直接忽略：跳板、agent 转发、自动重连次数
+  /// 与 `-R`/`-D` 规则不阻塞加载，重新保存也不再写出。
   #[test]
-  fn jump_survives_a_round_trip_and_absent_means_none() {
-    let mut with_jump = connection(
-      "inner.example.com",
-      "deploy",
-      SavedCredentials {
-        use_agent: false,
-        key_path: None,
-      },
-    );
-    with_jump.jump = Some(SavedJump {
-      host: "bastion.example.com".into(),
-      port: 2222,
-      user: "ops".into(),
-      credentials: SavedCredentials {
-        use_agent: true,
-        key_path: Some("~/.ssh/bastion_key".into()),
-      },
-    });
-    let json = serde_json::to_string(&with_jump).expect("序列化应成功");
-    let reloaded: SavedConnection = serde_json::from_str(&json).expect("反序列化应成功");
-    assert_eq!(reloaded.jump, with_jump.jump);
-
-    // 旧存档（ADR-020 之前）没有 jump 字段
+  fn removed_legacy_features_are_ignored_on_load() {
     let legacy = r#"{
-            "host": "a.example.com", "port": 22, "user": "root",
-            "credentials": { "use_agent": true, "key_path": null }
+            "host": "inner.example.com", "port": 22, "user": "deploy",
+            "credentials": { "use_agent": true, "key_path": null },
+            "forward_agent": true,
+            "jump": {
+                "host": "bastion.example.com", "port": 2222, "user": "ops",
+                "credentials": { "use_agent": true, "key_path": null }
+            },
+            "forwards": [
+                { "kind": "local", "bind_addr": "127.0.0.1", "bind_port": 8080,
+                  "target_host": "db.internal", "target_port": 5432 },
+                { "kind": "remote", "remote_port": 9999,
+                  "target_host": "127.0.0.1", "target_port": 3000 },
+                { "kind": "socks", "bind_addr": "127.0.0.1", "bind_port": 1080 }
+            ],
+            "behavior": { "keepalive_secs": 60, "reconnect_attempts": 5,
+                          "connect_timeout_secs": 45, "compression": true }
         }"#;
-    let legacy: SavedConnection = serde_json::from_str(legacy).expect("旧存档应能加载");
-    assert!(legacy.jump.is_none());
+    let entry: SavedConnection = serde_json::from_str(legacy).expect("旧档应能加载并忽略移除项");
+    assert_eq!(entry.forwards.len(), 1, "只保留 local 规则");
+    assert_eq!(
+      entry.forwards[0],
+      SavedForward::Local {
+        bind_addr: "127.0.0.1".into(),
+        bind_port: 8080,
+        target_host: "db.internal".into(),
+        target_port: 5432,
+      }
+    );
+    assert_eq!(entry.behavior.keepalive_secs, 60);
+    assert!(entry.behavior.compression);
+    let json = serde_json::to_value(&entry).expect("序列化应成功");
+    for removed in ["forward_agent", "jump", "reconnect_attempts"] {
+      assert!(json.get(removed).is_none(), "{removed} 不应再写出：{json}");
+    }
+    let behavior = json.get("behavior").unwrap();
+    assert!(behavior.get("reconnect_attempts").is_none());
   }
 
   /// 连接名称退役（ADR-073 2026-12-12 修订）：旧档里的 name 按未知字段忽略，
@@ -792,12 +742,6 @@ mod tests {
 
     let frozen = "保存的连接读不出来，先修好配置文件";
     assert_eq!(sources.remove(0).unwrap_err(), frozen);
-    assert_eq!(
-      sources
-        .replace_forwards("a.example.com", 22, "root", Vec::new())
-        .unwrap_err(),
-      frozen
-    );
     let refused = sources.with_store(|store| {
       // 钥匙串等联动副作用在闭包里：冻结时闭包根本不执行——真执行会写盘，
       // 下面「坏文件分毫不动」的断言就会抓住它
@@ -858,14 +802,12 @@ mod tests {
 
     let behavior = super::SavedBehavior {
       keepalive_secs: 0,
-      reconnect_attempts: 99,
       connect_timeout_secs: 0,
       term: Some("  ".into()),
       compression: true,
     };
     let ssh = behavior.to_ssh();
     assert_eq!(ssh.keepalive, None, "0 = 关");
-    assert_eq!(ssh.reconnect_attempts, 20, "手改文件夹到上限");
     assert_eq!(ssh.connect_timeout, std::time::Duration::from_secs(1), "夹到下限");
     assert_eq!(ssh.term, zhimaterm_session::DEFAULT_TERM, "空白 TERM 回退默认");
     assert!(ssh.compression);

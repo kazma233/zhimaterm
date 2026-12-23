@@ -67,3 +67,9 @@ pump 之间再过一道通道。**首版 Windows 显式拒绝开启并如实报�
 - FFI 边界集中在 `transport/agent_forward.rs` 一个模块,不外泄裸指针类型。
 - agent 转发开着时,登录期间远端 root 理论上可借用通道请求签名——默认关,
   只在信任的服务器上开(README/文档如实说明)。
+
+## 退役（2026-12-23，ADR-076）
+
+agent 转发整体退役：删除会话级开关、`auth-agent@openssh.com` 请求、libssh2 回调 FFI
+与本地 agent 桥接（`transport/agent_forward.rs`）及对应门控 e2e。agent **认证**继续保留
+（ADR-010）。本 ADR 仅作历史依据，不再有可执行条款。

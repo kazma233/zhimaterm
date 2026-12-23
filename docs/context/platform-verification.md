@@ -1,5 +1,9 @@
 # 平台验证现状
 
+> 2026-12-23 注：本页保留历史验证批次记录（批次里出现过的跳板机、SOCKS/远程转发、连接期密码询问、
+> LANG 状态等已随 ADR-076 退役）；当前功能范围以 [features.md](features.md) 与
+> [ADR-076](../decisions/076-downgrade-scope-and-connection-concessions.md) 为准。
+
 状态：临时事实记录（验证节奏），平台口径本身见 README——Windows、Linux、macOS
 均为目标平台、一等公民。
 

@@ -7,9 +7,7 @@ use std::io::{Read, Write};
 
 use anyhow::Result;
 
-pub(super) mod agent_forward;
 pub(super) mod forward;
-pub(super) mod jump;
 pub(super) mod local;
 pub(super) mod monitor;
 pub(crate) mod poll;
@@ -44,8 +42,6 @@ pub(super) struct SessionExtras {
   pub boot_title: Option<String>,
   /// SSH 会话的转发状态事件流（ADR-011）。
   pub forward: Option<super::ForwardEvents>,
-  /// SSH 会话的 LANG 下发结果（ADR-019）；客户端推不出 LANG 时为 None。
-  pub lang_status: Option<ssh::LangStatus>,
   /// 本地宿主格的 OSC 7577 token（ADR-069）：与 PTY 首个进程环境里的
   /// `OSC7577_TOKEN` 同值，worker 用它验报告 MAC。WSL/SSH 为 None。
   pub osc7577_token: Option<String>,
@@ -70,11 +66,6 @@ pub(super) struct Transport {
 pub(super) trait Control: Send {
   /// 终端尺寸变化。像素尺寸来自 UI 实测的格尺寸，远端程序会用它算图片与字体比例。
   fn resize(&mut self, columns: usize, lines: usize, cell_size: (u16, u16)) -> Result<()>;
-
-  /// 运行中增删转发规则（ADR-038）。建立结果经转发事件流回报；这里只返回
-  /// 同步失败——本地会话没有转发对端，不能返回成功假象（「不静默丢弃」），
-  /// 由 worker 转成 ListenFailed 事件。
-  fn forward(&mut self, command: forward::ForwardCommand) -> Result<()>;
 
   /// 底层会话是否已结束（shell 终态与连接终态合一，见 ADR-005 阶段 5）。
   /// 此后 shell 与 SFTP 都不再可用。
@@ -129,15 +120,6 @@ impl Transport {
     self.control.resize(columns, lines, cell_size)
   }
 
-  /// 运行中增删转发规则（ADR-038）。
-  pub(super) fn add_forward(&mut self, rule: crate::ForwardRule) -> Result<()> {
-    self.control.forward(forward::ForwardCommand::Add(rule))
-  }
-
-  pub(super) fn remove_forward(&mut self, id: crate::ForwardId) -> Result<()> {
-    self.control.forward(forward::ForwardCommand::Remove(id))
-  }
-
   pub(super) fn poll_exit(&mut self) -> Result<Option<super::SessionExit>> {
     self.control.poll_exit()
   }
@@ -148,26 +130,12 @@ impl Transport {
   }
 }
 
-/// 连接期密码询问所属的身份（ADR-018 修订）：此刻正在认证的主机与用户。
-/// UI 按它取这个身份名下的已存凭据自动应答；跳板认证走到密码路时带的
-/// 是跳板身份——跳板口令不落钥匙串，取不到凭据就直接询问，不会把目标
-/// 的密码发给跳板机。
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PasswordAccount {
-  pub host: String,
-  pub port: u16,
-  pub user: String,
-}
-
-/// 连接期向 UI 的询问（ADR-002 信任确认、ADR-048 修订临时密码）：实现方在
-/// 等待答复期间要继续消化会话命令（尺寸留给连接完成后用、关闭即中止），
-/// 见 worker 的 `UiAsks`。
+/// 连接期向 UI 的询问（ADR-002 信任确认）：实现方在等待答复期间要继续
+/// 消化会话命令（尺寸留给连接完成后用、关闭即中止），见 worker 的 `UiAsks`。
+/// 密码不再在连接期询问（ADR-076）。
 pub(crate) trait ConnectAsks {
   /// 未知/变更的主机密钥：用户是否信任。
   fn trust(&mut self, request: ssh::TrustRequest) -> Result<bool>;
-  /// 认证需要一把临时密码（agent/私钥都没成且手头没有）：`account` 是这次
-  /// 询问所属的身份。None = 用户取消。答复只用于本次认证，不落盘。
-  fn password(&mut self, account: &PasswordAccount) -> Result<Option<String>>;
 }
 
 /// 打开一个会话的传输层。
@@ -181,7 +149,7 @@ pub(super) fn open(
 ) -> Result<Transport> {
   match target {
     super::SessionTarget::Local { shell } => local::open(columns, lines, shell, number, cwd_integration),
-    // 会话编号随装配传进 SSH：pump 与跳板桥线程靠它挂会话根 span（ADR-075 §8）
+    // 会话编号随装配传进 SSH：pump 线程靠它挂会话根 span（ADR-075 §8）
     super::SessionTarget::Ssh(target) => ssh::open(target, columns, lines, number, asks),
   }
 }

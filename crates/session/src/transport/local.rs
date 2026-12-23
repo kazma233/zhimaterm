@@ -217,17 +217,6 @@ impl Control for LocalControl {
       .context("调整本地 PTY 尺寸失败")
   }
 
-  /// 本地会话没有端口转发的对端：新增规则显式报错，不返回成功假象
-  /// （ADR-038「不静默丢弃」）。移除与 SSH 侧同语义：不存在的规则幂等清理。
-  fn forward(&mut self, command: super::forward::ForwardCommand) -> Result<()> {
-    match command {
-      super::forward::ForwardCommand::Add(_) => {
-        anyhow::bail!("本地会话不支持端口转发")
-      }
-      super::forward::ForwardCommand::Remove(_) => Ok(()),
-    }
-  }
-
   fn poll_exit(&mut self) -> Result<Option<SessionExit>> {
     let status = self.pty.try_wait().context("检查 Shell 状态失败")?;
     Ok(status.map(|status| SessionExit {

@@ -1,4 +1,4 @@
-//! 认证装配与保存计划：表单 → `SshAuth`/`SshJump`，编辑态 → `SavePlan`。
+//! 认证装配与保存计划：表单 → `SshAuth`，编辑态 → `SavePlan`。
 //! 口令只随出口交出去一次，不落任何配置。
 
 use std::path::PathBuf;
@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use gpui::{App, Context};
 
 use crate::connections::{SavedConnection, SavedConnections};
-use zhimaterm_session::{SshAuth, SshJump};
+use zhimaterm_session::SshAuth;
 
 use super::parse::expand_home;
 use super::{ConnectForm, FormError};
@@ -23,8 +23,7 @@ pub(super) fn form_auth(form: &ConnectForm, cx: &App) -> Result<SshAuth, FormErr
   let passphrase = form.key_passphrase.read(cx).text().to_owned();
   let password = form.password.read(cx).text().to_owned();
 
-  // 静态素材可以为空（ADR-048 修订）：连接时前面的路都没成，认证会向
-  // UI 要一把临时密码
+  // 静态素材可以为空时允许保存，但连接前由 connect_target 拦截（ADR-076）
   Ok(SshAuth {
     use_agent: form.use_agent,
     key_path: if key_path.is_empty() {
@@ -35,31 +34,6 @@ pub(super) fn form_auth(form: &ConnectForm, cx: &App) -> Result<SshAuth, FormErr
     key_passphrase: (!passphrase.is_empty()).then_some(passphrase),
     password: (!password.is_empty()).then_some(password),
   })
-}
-
-/// 表单的跳板配置（ADR-020）→ 会话用的 SshJump。关闭时 None；
-/// 开启时口令只随会话配置交出去一次，与主表单同一规则。
-pub(super) fn form_jump(form: &ConnectForm, cx: &App) -> Result<Option<SshJump>, FormError> {
-  if !form.jump_enabled {
-    return Ok(None);
-  }
-  let key_path = form.jump.key_path.read(cx).text().trim().to_owned();
-  let passphrase = form.jump.key_passphrase.read(cx).text().to_owned();
-  let password = form.jump.password.read(cx).text().to_owned();
-
-  let auth = SshAuth {
-    use_agent: form.jump_use_agent,
-    key_path: if key_path.is_empty() {
-      PathBuf::new()
-    } else {
-      expand_home(&key_path)
-    },
-    key_passphrase: (!passphrase.is_empty()).then_some(passphrase),
-    password: (!password.is_empty()).then_some(password),
-  };
-  // 空口令不拦：会话走到跳板认证时会向 UI 询问（ADR-073）
-  let (host, port, user) = form.parse_jump_target(cx)?;
-  Ok(Some(SshJump { host, port, user, auth }))
 }
 
 /// 保存计划（GLOSSARY）：编辑态与正在编辑的旧条目一次折算出的保存决定。

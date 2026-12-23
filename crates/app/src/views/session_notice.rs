@@ -1,31 +1,21 @@
-//! 会话阻塞提示：连接中、等待密码、主机密钥确认、已结束与自动重连。
+//! 会话阻塞提示：连接中、主机密钥确认与已结束（仅手动重连）。
 //!
 //! 这些状态出现时终端不可用，提示块挂在终端网格下方（同格 flex 子元素），
 //! 不盖住回滚内容；连接成功后块消失、网格恢复全高。非阻塞状态（监控不可用、
-//! LANG、转发失败）在侧栏「运行」段，动作回执走窗口级 toast。
+//! 转发失败）在侧栏「运行」段，动作回执走窗口级 toast。
 
 use gpui::prelude::*;
-use gpui::{App, Entity, Window, div};
+use gpui::{App, Window, div};
 
 use zhimaterm_session::TrustRequest;
 use zhimaterm_ui::WindowAction;
-use zhimaterm_ui::input::TextInput;
 use zhimaterm_ui::text;
 use zhimaterm_ui::theme::UiTokens;
 use zhimaterm_ui::{panel, space, ui_rems};
 
-/// 自动重连的展示数据；剩余秒数由每秒时钟现算。
-#[derive(Clone, Copy)]
-pub struct AutoReconnect {
-  pub seconds_left: u64,
-  pub attempt: u32,
-  pub max_attempts: u32,
-}
-
 /// 结束态的动作回调。关闭由外壳定位视图所在格后执行。
 pub struct EndedActions {
   pub reconnect: WindowAction,
-  pub cancel_auto: WindowAction,
   pub close: WindowAction,
 }
 
@@ -95,16 +85,9 @@ pub fn local_starting(tokens: &UiTokens) -> gpui::Div {
   )
 }
 
-/// 已结束 / 等待自动重连 / 本地启动失败。`can_reconnect` 决定是否出重连按钮；
-/// `auto` 存在时展示倒计时与取消按钮。关闭按钮始终在最后。
-pub fn ended(
-  tokens: &UiTokens,
-  heading: &str,
-  status: &str,
-  can_reconnect: bool,
-  auto: Option<AutoReconnect>,
-  actions: EndedActions,
-) -> gpui::Div {
+/// 已结束 / 本地启动失败。`can_reconnect` 决定是否出重连按钮；
+/// 关闭按钮始终在最后。
+pub fn ended(tokens: &UiTokens, heading: &str, status: &str, can_reconnect: bool, actions: EndedActions) -> gpui::Div {
   let mut notice = block(tokens, Tone::Normal);
   if !heading.is_empty() {
     notice = notice.child(title(tokens, heading));
@@ -112,36 +95,19 @@ pub fn ended(
   if !status.is_empty() {
     notice = notice.child(body(tokens, status));
   }
-  if let Some(auto) = auto {
-    notice = notice.child(body(
-      tokens,
-      &format!(
-        "{}s 后自动重连（第 {}/{} 次）",
-        auto.seconds_left, auto.attempt, auto.max_attempts
-      ),
-    ));
-  }
 
   let reconnect = actions.reconnect;
-  let cancel = actions.cancel_auto;
   let close = actions.close;
   let mut buttons = actions_row();
   if can_reconnect {
-    let label = if auto.is_some() { "立即重连" } else { "重连" };
-    buttons = buttons.child(panel::primary_button(tokens, "session-reconnect", label, Some("R"), {
-      let reconnect = reconnect.clone();
-      move |_, window, cx| reconnect(window, cx)
-    }));
-  }
-  if auto.is_some() {
-    buttons = buttons.child(panel::secondary_button(
+    buttons = buttons.child(panel::primary_button(
       tokens,
-      "session-cancel-auto",
-      "取消自动重连",
-      Some("Esc"),
+      "session-reconnect",
+      "重连",
+      Some("R"),
       {
-        let cancel = cancel.clone();
-        move |_, window, cx| cancel(window, cx)
+        let reconnect = reconnect.clone();
+        move |_, window, cx| reconnect(window, cx)
       },
     ));
   }
@@ -220,50 +186,6 @@ pub fn write_error(tokens: &UiTokens, status: &str, close: WindowAction) -> gpui
       None,
       move |_, window, cx| close(window, cx),
     )))
-}
-
-/// 连接期密码询问：只用于本次认证，文案与输入框都在提示块里。
-pub fn password(
-  tokens: &UiTokens,
-  input: &Entity<TextInput>,
-  account: Option<&zhimaterm_session::PasswordAccount>,
-  on_answer: impl Fn(Option<String>, &mut App) + Clone + 'static,
-) -> gpui::Div {
-  let confirm = on_answer.clone();
-  let cancel = on_answer;
-  let input_for_confirm = input.clone();
-  let confirm = move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
-    confirm(Some(input_for_confirm.read(cx).text().to_owned()), cx);
-  };
-  let who = account
-    .map(|account| format!("{}@{}:{} ", account.user, account.host, account.port))
-    .unwrap_or_default();
-  block(tokens, Tone::Warn)
-    .child(title(tokens, "连接需要密码"))
-    .child(body(
-      tokens,
-      &format!(
-        "{who}前面的认证方式没有成功。这里输入的密码只用于本次连接、不会保存；目标密码想下次免输，到连接表单里输入一次；跳板密码每次连接都要重新输入。"
-      ),
-    ))
-    .child(input.clone())
-    .child(
-      actions_row()
-        .child(panel::primary_button(
-          tokens,
-          "session-password-connect",
-          "连接",
-          Some("Enter"),
-          confirm,
-        ))
-        .child(panel::secondary_button(
-          tokens,
-          "session-password-cancel",
-          "取消",
-          Some("Esc"),
-          move |_, _, cx| cancel(None, cx),
-        )),
-    )
 }
 
 /// 主机密钥确认：首次连接与密钥变化共用外观，变化时警示更强。

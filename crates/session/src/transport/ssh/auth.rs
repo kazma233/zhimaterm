@@ -12,17 +12,13 @@ use anyhow::{Context, Result, bail};
 use ssh2::{CheckResult, HashType, HostKeyType, KnownHostFileKind, KnownHosts, Session as SshSession};
 
 use super::super::poll::RawSock;
-use super::super::{ConnectAsks, PasswordAccount};
 use super::{AUTH_METHODS_TIMEOUT, ConnectBudget, TrustRequest, retry};
 use crate::SshTarget;
 
-/// 主机密钥：已记录则放行；指纹变化弹确认，用户核验后可显式替换（ADR-002 修订）；
-/// 未知则请用户确认一次后记录。
-pub(in crate::transport) fn trust_host(
-  session: &SshSession,
-  target: &SshTarget,
-  ask_trust: &mut dyn FnMut(TrustRequest) -> Result<bool>,
-) -> Result<()> {
+/// 两段式主机信任第一阶段：按受管 `known_hosts` 校验握手得到的主机密钥。
+/// 已记录且匹配返回 `None`；未知或指纹变化返回待确认记录，由调用方关闭本次
+/// 连接、经 UI 确认后再记录/替换并重新连接（ADR-076）。
+pub(in crate::transport) fn verify_host_key(session: &SshSession, target: &SshTarget) -> Result<Option<HostTrust>> {
   let _trust = zhimaterm_base::span!("zhimaterm_session", "trust");
   let (key, key_type) = session.host_key().context("服务端没有提供主机密钥")?;
   let algorithm = algorithm_name(key_type).to_owned();
@@ -38,38 +34,19 @@ pub(in crate::transport) fn trust_host(
         algorithm,
         fingerprint = &fingerprint
       );
-      return Ok(());
+      Ok(None)
     }
-    CheckResult::Mismatch => {
-      let accepted = ask_trust(TrustRequest {
+    CheckResult::Mismatch => Ok(Some(HostTrust {
+      request: TrustRequest {
         host: target.host.clone(),
         port: target.port,
-        algorithm: algorithm.clone(),
-        fingerprint: fingerprint.clone(),
-        changed: true,
-      })?;
-      // 算法与指纹是公开标识（ADR-002 要求展示），事件里留下它们才能在
-      // 日志里回答「当时记录的是哪把钥匙」；主机名进错误链（口径允许），
-      // 私钥路径仍不出现
-      zhimaterm_base::event!(
-        "zhimaterm_session",
-        "ssh.host_trust",
-        outcome = if accepted { "changed" } else { "rejected" },
         algorithm,
-        fingerprint = &fingerprint,
-      );
-      if !accepted {
-        bail!(
-          "主机 {}:{} 的主机密钥与已记录的不一致（{algorithm} {fingerprint}），已取消连接",
-          target.host,
-          target.port
-        );
-      }
-      // 显式替换：先按唯一键删旧记录，再记新钥匙。record 以锁内最新
-      // 文件为底本，快照里的旧条目不会被写回，无需重开 Store
-      store.forget(&target.host, target.port)?;
-      return store.record(session, &target.host, target.port, key, key_type);
-    }
+        fingerprint,
+        changed: true,
+      },
+      key: key.to_vec(),
+      key_type,
+    })),
     CheckResult::Failure => {
       zhimaterm_base::event!(
         "zhimaterm_session",
@@ -80,46 +57,73 @@ pub(in crate::transport) fn trust_host(
       );
       bail!("主机密钥记录不可读，无法与 {} 比对", target.host);
     }
-    CheckResult::NotFound => {}
+    CheckResult::NotFound => Ok(Some(HostTrust {
+      request: TrustRequest {
+        host: target.host.clone(),
+        port: target.port,
+        algorithm,
+        fingerprint,
+        changed: false,
+      },
+      key: key.to_vec(),
+      key_type,
+    })),
   }
+}
 
-  let accepted = ask_trust(TrustRequest {
-    host: target.host.clone(),
-    port: target.port,
-    algorithm: algorithm.clone(),
-    fingerprint: fingerprint.clone(),
-    changed: false,
-  })?;
+/// 两段式主机信任的确认落盘步：在连接外取得用户决定后记录或拒绝。未知主机
+/// 记一条，指纹变化先按唯一键删旧记录再记新钥匙（ADR-002 修订）。
+pub(in crate::transport) fn apply_host_trust(target: &SshTarget, trust: &HostTrust, accepted: bool) -> Result<()> {
+  let request = &trust.request;
+  let outcome = match (accepted, request.changed) {
+    (false, _) => "rejected",
+    (true, true) => "changed",
+    (true, false) => "new",
+  };
   zhimaterm_base::event!(
     "zhimaterm_session",
     "ssh.host_trust",
-    outcome = if accepted { "new" } else { "rejected" },
-    algorithm,
-    fingerprint = &fingerprint,
+    outcome,
+    algorithm = &request.algorithm,
+    fingerprint = &request.fingerprint,
   );
   if !accepted {
+    if request.changed {
+      bail!(
+        "主机 {}:{} 的主机密钥与已记录的不一致（{} {}），已取消连接",
+        target.host,
+        target.port,
+        request.algorithm,
+        request.fingerprint
+      );
+    }
     bail!("已取消：未信任主机 {}:{}", target.host, target.port);
   }
+  let path = zhimaterm_base::config_paths::config_dir()?.join("known_hosts");
+  if request.changed {
+    forget_host_at(&path, &target.host, target.port)?;
+  }
+  record_host_at(&path, &target.host, target.port, &trust.key, trust.key_type)
+}
 
-  store.record(session, &target.host, target.port, key, key_type)
+/// 两段式信任第一阶段的结果载荷：待确认请求与服务端出示的密钥本体。
+pub(in crate::transport) struct HostTrust {
+  pub request: TrustRequest,
+  pub key: Vec<u8>,
+  pub key_type: HostKeyType,
 }
 
 /// 素材叠加认证（ADR-010）：按 agent → 指定私钥 → 密码 的公开顺序逐一尝试，
 /// 任一成功即返回；全部失败时逐项报告原因，不做静默降级。
-/// 连接期密码询问的尝试上限：每轮错了提示重输，全错按普通认证失败报出——
-/// 防爆破策略下不给无限重试（ADR-048 修订）。
-const PASSWORD_PROMPT_ATTEMPTS: u32 = 3;
-
 pub(in crate::transport) fn authenticate(
   session: &mut SshSession,
   socket: RawSock,
   budget: &mut ConnectBudget,
   target: &SshTarget,
-  asks: &mut dyn ConnectAsks,
 ) -> Result<()> {
   let auth = &target.auth;
-  // 没有静态认证素材也放行：走到密码路时向 UI 要临时密码（ADR-048 修订），
-  // 取消或全错才失败
+  // 没有静态认证素材也放行：直接按无密码收尾并提示补齐素材；
+  // 连接期不再向 UI 追问临时密码（ADR-076）。
   let _auth = zhimaterm_base::span!("zhimaterm_session", "auth");
   let advertised = advertised_methods(session, socket, budget.deadline(), &target.user);
   zhimaterm_base::event!(
@@ -207,48 +211,19 @@ pub(in crate::transport) fn authenticate(
     return Ok(());
   }
 
-  // 回退：前面的路都没成且手头没有能用的密码——问 UI 要一把临时密码
-  // （只用于本次认证，不落盘）。用户取消即止；全错则带着累积的原因
-  // 走普通认证失败。等答案不占连接预算：等待期间暂停，答复后恢复——
-  // 用户想密码想多久都行，不能让随后的认证带着过期预算必败（ADR-013/073）。
-  let mut declined = false;
-  if password_route_open(&advertised) && !session.authenticated() {
-    let account = PasswordAccount {
-      host: target.host.clone(),
-      port: target.port,
-      user: target.user.clone(),
-    };
-    for _ in 0..PASSWORD_PROMPT_ATTEMPTS {
-      budget.pause();
-      let answer = asks.password(&account);
-      budget.resume();
-      let Some(password) = answer? else {
-        declined = true;
-        break;
-      };
-      if try_password(
-        session,
-        socket,
-        budget.deadline(),
-        &target.user,
-        &advertised,
-        &password,
-        &mut failures,
-      ) {
-        return Ok(());
-      }
-    }
-  } else if !failures.is_empty() && !password_route_open(&advertised) {
-    // 密码与键盘交互都没被声明：密码路本来就不存在，问也是白问（用户
-    // 已确认不问），把这一事实说进失败报文，用户不用对着报错猜
+  // 连接期不再询问临时密码（ADR-076）：密码只能来自连接前的静态素材。
+  if !failures.is_empty() && !password_route_open(&advertised) {
+    // 密码与键盘交互都没被声明：把这一事实说进失败报文，用户不用对着报错猜
     failures.push(format!(
       "服务器只接受 {advertised}，密码与键盘交互均不可用，没有密码可走的路"
     ));
+  } else if auth.password.is_none() && password_route_open(&advertised) && !failures.is_empty() {
+    failures.push("没有提供密码（请在连接前填写或保存密码）".to_owned());
   }
 
   if failures.is_empty() {
-    if declined || auth.is_empty() {
-      bail!("没有可用的认证信息：请启用 ssh-agent、填写私钥文件或密码");
+    if auth.is_empty() {
+      bail!("没有可用的认证信息：请在连接前启用 ssh-agent、填写私钥文件或密码");
     }
     bail!("服务端不接受任何已提供的认证方式：允许 {advertised}");
   }
@@ -589,7 +564,6 @@ fn open_lock_handle(lock_path: &Path) -> std::io::Result<std::fs::File> {
 /// 为底本的事务（[`Store::record`] / [`Store::forget`]）。
 struct Store {
   known_hosts: KnownHosts,
-  path: PathBuf,
 }
 
 impl Store {
@@ -605,75 +579,66 @@ impl Store {
         .read_file(path, KnownHostFileKind::OpenSSH)
         .context("读取主机密钥记录失败")?;
     }
-    Ok(Self {
-      known_hosts,
-      path: path.to_owned(),
-    })
+    Ok(Self { known_hosts })
   }
 
   fn check(&self, host: &str, port: u16, key: &[u8]) -> CheckResult {
     self.known_hosts.check_port(host, port, key)
   }
+}
 
-  /// 记录主机密钥。ADR-002 的唯一键是主机名与端口：非标准端口按 OpenSSH 的
-  /// `[host]:port` 形式落盘，否则同名主机的不同端口会互相覆盖。
-  /// 写入以锁内最新文件为底本：每个连接各持一份打开时的快照，用快照整
-  /// 文件写回会让后写者覆盖先写者的条目。
-  fn record(&self, session: &SshSession, host: &str, port: u16, key: &[u8], key_type: HostKeyType) -> Result<()> {
-    let _guard = HostsLock::acquire(&self.path)?;
-    let mut known_hosts = session.known_hosts().context("初始化主机密钥记录失败")?;
-    if self.path.exists() {
-      known_hosts
-        .read_file(&self.path, KnownHostFileKind::OpenSSH)
-        .context("读取主机密钥记录失败")?;
-    }
-
-    // 同键已记录（重试、两个连接同时首次信任同一主机）：幂等空操作
-    if matches!(known_hosts.check_port(host, port, key), CheckResult::Match) {
-      return Ok(());
-    }
-
-    // 主机名（唯一键的名字形式）进错误链（口径允许）：record 失败要说得清
-    // 是哪台主机的钥匙没记上
-    let name = record_name(host, port);
-    known_hosts
-      .add(&name, key, "zhimaterm", key_type.into())
-      .with_context(|| format!("记录主机密钥失败：{name}"))?;
-
-    // 原子替换，与 forget 同款：读者不会看到写了一半的文件
-    let temp = self.path.with_extension("tmp");
-    known_hosts
-      .write_file(&temp, KnownHostFileKind::OpenSSH)
-      .context("写入主机密钥记录失败")?;
-    std::fs::rename(&temp, &self.path).context("替换主机密钥记录失败")
+/// 记录主机密钥到受管文件：写改成不依赖 libssh2 会话的两段式落盘（ADR-076）。
+/// 唯一键是主机名与端口：非标准端口按 `[host]:port` 落盘；锁内以最新文件
+/// 为底本追加，同键同钥匙幂等，原子替换避免读者看到半截文件。
+fn record_host_at(path: &Path, host: &str, port: u16, key: &[u8], key_type: HostKeyType) -> Result<()> {
+  let _guard = HostsLock::acquire(path)?;
+  let name = record_name(host, port);
+  let algorithm = algorithm_name(key_type);
+  let encoded = base64(key);
+  let mut content = match std::fs::read_to_string(path) {
+    Ok(content) => content,
+    Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+    Err(error) => return Err(error).context("读取主机密钥记录失败"),
+  };
+  // 同键同钥匙已记录（重试、两个连接同时首次信任同一主机）：幂等空操作
+  if content.lines().any(|line| {
+    let mut fields = line.split_whitespace();
+    fields.next() == Some(name.as_str()) && fields.next() == Some(algorithm) && fields.next() == Some(encoded.as_str())
+  }) {
+    return Ok(());
   }
-
-  /// 按唯一键删除记录（信任新密钥时的替换前半步）。libssh2 的内存列表没有
-  /// 按名删除的绑定（Host 字段私有），但受管文件只由本应用以明文名字写入，
-  /// 按行首字段过滤文件是可靠路径；锁内直接对最新文件过滤，新钥匙由随后的
-  /// [`Store::record`] 以同一把锁补记。
-  fn forget(&self, host: &str, port: u16) -> Result<()> {
-    let _guard = HostsLock::acquire(&self.path)?;
-    let content = match std::fs::read_to_string(&self.path) {
-      Ok(content) => content,
-      // 没有文件就没有可删的；其他读错误（权限等）照常报出，不静默
-      Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-      Err(error) => return Err(error).context("读取主机密钥记录失败"),
-    };
-    let name = record_name(host, port);
-    let kept: Vec<&str> = content
-      .lines()
-      .filter(|line| line.split_whitespace().next() != Some(name.as_str()))
-      .collect();
-    let filtered = if kept.is_empty() {
-      String::new()
-    } else {
-      format!("{}\n", kept.join("\n"))
-    };
-    let temp = self.path.with_extension("tmp");
-    std::fs::write(&temp, &filtered).context("写入主机密钥记录失败")?;
-    std::fs::rename(&temp, &self.path).context("替换主机密钥记录失败")
+  if !content.is_empty() && !content.ends_with('\n') {
+    content.push('\n');
   }
+  content.push_str(&format!("{name} {algorithm} {encoded} zhimaterm\n"));
+  let temp = path.with_extension("tmp");
+  std::fs::write(&temp, &content).context("写入主机密钥记录失败")?;
+  std::fs::rename(&temp, path).context("替换主机密钥记录失败")
+}
+
+/// 按唯一键删除记录（信任新密钥时的替换前半步）：锁内过滤文件首字段，
+/// 原子替换最新内容。
+fn forget_host_at(path: &Path, host: &str, port: u16) -> Result<()> {
+  let _guard = HostsLock::acquire(path)?;
+  let content = match std::fs::read_to_string(path) {
+    Ok(content) => content,
+    // 没有文件就没有可删的；其他读错误（权限等）照常报出，不静默
+    Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+    Err(error) => return Err(error).context("读取主机密钥记录失败"),
+  };
+  let name = record_name(host, port);
+  let kept: Vec<&str> = content
+    .lines()
+    .filter(|line| line.split_whitespace().next() != Some(name.as_str()))
+    .collect();
+  let filtered = if kept.is_empty() {
+    String::new()
+  } else {
+    format!("{}\n", kept.join("\n"))
+  };
+  let temp = path.with_extension("tmp");
+  std::fs::write(&temp, &filtered).context("写入主机密钥记录失败")?;
+  std::fs::rename(&temp, path).context("替换主机密钥记录失败")
 }
 
 /// 记录的唯一键：非标准端口按 OpenSSH 的 `[host]:port` 形式。
@@ -691,9 +656,9 @@ mod tests {
   use ssh2::HostKeyType;
 
   /// 密码路门与 try_password 的能力一致（修复回归点）：password、
-  /// keyboard-interactive 任一被声明都要放行询问。只认 "password" 时，
-  /// 「publickey,keyboard-interactive」形态的服务器（禁密码的堡垒机）
-  /// 在 agent 失败后不会收到任何密码询问，直接按认证失败收尾。
+  /// keyboard-interactive 任一被声明都要尝试静态密码素材。只认 "password" 时，
+  /// 「publickey,keyboard-interactive」形态的服务器在 agent 失败后不会尝试
+  /// 手头密码，直接按认证失败收尾。
   #[test]
   fn password_route_matches_try_password_capabilities() {
     let advertised = |methods: &[&str]| super::Advertised {
@@ -744,22 +709,20 @@ mod tests {
              c.example ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGd1bmJhc2U2NGtleWZvcnRlc3U=\n",
     )
     .unwrap();
-    let session = super::SshSession::new().unwrap();
-    let store = super::Store::open_at(&session, &path).unwrap();
-    store.forget("a.example", 2222).unwrap();
+    super::forget_host_at(&path, "a.example", 2222).unwrap();
     assert_eq!(
       std::fs::read_to_string(&path).unwrap(),
       "c.example ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGd1bmJhc2U2NGtleWZvcnRlc3U=\n",
       "只应删掉目标主机的行"
     );
     // 无匹配：删一个没记录过的主机，其余原样
-    store.forget("b.example", 22).unwrap();
+    super::forget_host_at(&path, "b.example", 22).unwrap();
     assert_eq!(
       std::fs::read_to_string(&path).unwrap(),
       "c.example ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGd1bmJhc2U2NGtleWZvcnRlc3U=\n"
     );
     // 端口 22 的键是不带括号的裸主机名，同样按唯一键删
-    store.forget("c.example", 22).unwrap();
+    super::forget_host_at(&path, "c.example", 22).unwrap();
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "", "删空后文件应为空");
   }
 
@@ -770,9 +733,7 @@ mod tests {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("known_hosts");
-    let session = super::SshSession::new().unwrap();
-    let store = super::Store::open_at(&session, &path).unwrap();
-    store.forget("a.example", 2222).unwrap();
+    super::forget_host_at(&path, "a.example", 2222).unwrap();
     assert!(!path.exists(), "空操作不应创建记录文件");
   }
 
@@ -795,14 +756,9 @@ mod tests {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("known_hosts");
-    let session = super::SshSession::new().unwrap();
-    // 两个实例都打开在第一次写入之前：各自快照里都没有对方要写的条目
-    let a = super::Store::open_at(&session, &path).unwrap();
-    let b = super::Store::open_at(&session, &path).unwrap();
-    a.record(&session, "a.example", 2222, &ed25519_blob(1), HostKeyType::Ed25519)
-      .unwrap();
-    b.record(&session, "b.example", 22, &ed25519_blob(2), HostKeyType::Ed25519)
-      .unwrap();
+    // 两次写入彼此交错：每次都在锁内以最新文件为底本，不丢先写者条目
+    super::record_host_at(&path, "a.example", 2222, &ed25519_blob(1), HostKeyType::Ed25519).unwrap();
+    super::record_host_at(&path, "b.example", 22, &ed25519_blob(2), HostKeyType::Ed25519).unwrap();
     let content = std::fs::read_to_string(&path).unwrap();
     assert!(
       content.contains("[a.example]:2222"),
@@ -819,14 +775,8 @@ mod tests {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("known_hosts");
-    let session = super::SshSession::new().unwrap();
-    let store = super::Store::open_at(&session, &path).unwrap();
-    store
-      .record(&session, "a.example", 22, &ed25519_blob(1), HostKeyType::Ed25519)
-      .unwrap();
-    store
-      .record(&session, "a.example", 22, &ed25519_blob(1), HostKeyType::Ed25519)
-      .unwrap();
+    super::record_host_at(&path, "a.example", 22, &ed25519_blob(1), HostKeyType::Ed25519).unwrap();
+    super::record_host_at(&path, "a.example", 22, &ed25519_blob(1), HostKeyType::Ed25519).unwrap();
     let content = std::fs::read_to_string(&path).unwrap();
     let count = content.lines().filter(|l| l.starts_with("a.example")).count();
     assert_eq!(count, 1, "同一密钥应只占一行：{content}");

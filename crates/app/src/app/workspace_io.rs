@@ -567,10 +567,7 @@ mod tests {
       port: 22,
       user: "tester".to_owned(),
       auth: zhimaterm_session::SshAuth::agent_only(),
-      forward_agent: false,
       forwards: Vec::new(),
-      jump: None,
-      credential_id: None,
       behavior: Default::default(),
     });
     assert!(

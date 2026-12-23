@@ -9,21 +9,19 @@ use std::collections::VecDeque;
 use gpui::prelude::*;
 use gpui::{div, px};
 
-use zhimaterm_session::{LangStatus, MonitorSample};
+use zhimaterm_session::MonitorSample;
 use zhimaterm_ui::text;
 use zhimaterm_ui::theme::UiTokens;
-use zhimaterm_ui::{human_bytes, human_rate, panel, space, ui_rems};
+use zhimaterm_ui::{human_bytes, human_rate, space, ui_rems};
 
 /// 迷你图槽位数：2 秒一拍 × 30 拍 = 最近 1 分钟。历史容量与它同源。
 pub const SPARKLINE_SLOTS: usize = 30;
 
-/// 运行页要展示的转发摘要；规则详情仍在原浮层里。
+/// 运行页要展示的转发摘要：规则总数与监听失败条数（详细状态不再开浮层）。
 #[derive(Clone, Copy, Default)]
 pub struct ForwardSummary {
   pub total: usize,
   pub failed: usize,
-  pub agent: bool,
-  pub agent_failed: bool,
 }
 
 /// SSH 已连接：资源指标竖向排列。参数按数据来源逐项列出，便于与视图状态
@@ -35,9 +33,7 @@ pub fn render_monitor(
   sample: &MonitorSample,
   cpu_history: &VecDeque<f32>,
   mem_history: &VecDeque<f32>,
-  lang: Option<&LangStatus>,
   forward: ForwardSummary,
-  on_forward: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> gpui::AnyElement {
   let mut body = div()
     .id("run-panel")
@@ -93,31 +89,8 @@ pub fn render_monitor(
     .child(usage_row(tokens, "DISK", sample.disk))
     .child(rate_row(tokens, sample.rx_bytes_per_sec, sample.tx_bytes_per_sec));
 
-  if let Some(lang) = lang {
-    body = body.child(
-      div()
-        .flex()
-        .items_center()
-        .gap(px(6.))
-        .child(label(tokens, "LANG"))
-        .child(
-          div()
-            .flex_1()
-            .min_w(px(0.))
-            .text_ellipsis()
-            .text_size(ui_rems(text::META))
-            .text_color(gpui::rgb(if lang.applied {
-              tokens.accent
-            } else {
-              tokens.danger_text
-            }))
-            .child(lang.lang.clone()),
-        ),
-    );
-  }
-
-  if forward.total > 0 || forward.agent {
-    let failed = forward.failed + usize::from(forward.agent_failed);
+  if forward.total > 0 {
+    let failed = forward.failed;
     body = body.child(
       div()
         .pt(px(8.))
@@ -136,19 +109,12 @@ pub fn render_monitor(
             } else {
               tokens.fg_muted
             }))
-            .child(if forward.agent && forward.total == 0 {
-              if forward.agent_failed {
-                "agent 转发失败".to_owned()
-              } else {
-                "agent 转发".to_owned()
-              }
-            } else if failed > 0 {
+            .child(if failed > 0 {
               format!("转发 {} 条 · 失败 {failed}", forward.total)
             } else {
               format!("转发 {} 条", forward.total)
             }),
-        )
-        .child(panel::secondary_button(tokens, "run-forward", "打开", None, on_forward)),
+        ),
     );
   }
 

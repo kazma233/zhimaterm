@@ -179,37 +179,11 @@ impl ZhimaTermApp {
       cwd_integration: self.powershell_cwd_integration_enabled(),
     };
 
-    // 运行中转发的外壳入口（ADR-038）：视图不持有保存的连接与 id 分配，
-    // 增删与写回由应用层一次编排
-    let saved_connection: crate::views::terminal_view::SavedConnectionQuery = match &target {
-      SessionTarget::Ssh(ssh) => {
-        // 匹配性渲染时机现查（快照会过期：会话开着时保存了条目，
-        // 浮层的「同时保存到连接」要立刻可用）；会话身份终身不变，
-        // 捕获它没有漂移问题
-        let saved = self.saved.clone();
-        let host = ssh.host.clone();
-        let port = ssh.port;
-        let user = ssh.user.clone();
-        Rc::new(move |cx: &App| saved.read(cx).find_target(&host, port, &user).is_some())
-      }
-      // 本地格没有转发
-      SessionTarget::Local { .. } => Rc::new(|_: &App| false),
-    };
     let app = cx.entity().downgrade();
-    let open_app = app.clone();
-    let remove_app = app.clone();
     let close_app = app.clone();
     let sftp_app = app.clone();
     let sidebar_app = app.clone();
     let hooks = crate::views::terminal_view::SessionHooks {
-      open_form: Rc::new(move |view, window, cx| {
-        let _ = open_app.update(cx, |app, cx| app.open_forward_form(view, window, cx));
-      }),
-      // 删除与写回一次编排完（对齐 apply_forward 的形状）：视图 update
-      // 同步结束后外壳即可安全读它，不需要 defer
-      remove_forward: Rc::new(move |view, id, cx| {
-        let _ = remove_app.update(cx, |app, cx| app.remove_session_forward(view, id, cx));
-      }),
       state_changed: Rc::new(move |_view, cx| {
         // 工作目录等会话状态属于工作区（ADR-039）；推迟到视图
         // update 结束之后，快照才能安全读取每个 TerminalView
@@ -218,7 +192,6 @@ impl ZhimaTermApp {
           let _ = app.update(cx, |app, cx| app.layout_changed(cx));
         });
       }),
-      saved_connection,
       close_pane: Rc::new(move |view, window, cx| {
         let _ = close_app.update(cx, |app, cx| app.close_view(view, window, cx));
       }),
@@ -795,10 +768,7 @@ mod tests {
       port: 22,
       user: "tester".into(),
       auth: zhimaterm_session::SshAuth::agent_only(),
-      forward_agent: false,
       forwards: Vec::new(),
-      jump: None,
-      credential_id: None,
       behavior: Default::default(),
     });
     assert_eq!(scrollback_file_for(&ssh, 7), None, "SSH 永不持久化回滚");

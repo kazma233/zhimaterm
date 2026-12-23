@@ -266,7 +266,8 @@ impl ConnectEditModal {
   }
 
   /// 认证页（ADR-073 2026-12-12 修订）：主机 / 端口 / 用户与认证信息同页，
-  /// 备注排在页尾；认证控件组内 agent 与 agent 转发两个开关相邻，加可选的
+  /// 备注排在页尾；认证控件组内是 agent 开关、可选私钥与密码，agent 转发开关
+  /// 已随 ADR-076 退役。
   /// 私钥与密码，尝试顺序写在页首说明。
   fn auth_page(&self, tokens: &zhimaterm_ui::theme::UiTokens, cx: &App, toggle: &ToggleAction) -> gpui::Div {
     let form = self.form.read(cx);
@@ -293,41 +294,22 @@ impl ConnectEditModal {
           .child(div().flex_1().child(input::field(tokens, cx, "用户", &form.user))),
       )
       .child(
-        div()
-          .flex()
-          .gap(px(8.))
-          .child(
-            div().flex_1().min_w(px(0.)).child(
-              panel::checkbox(
-                tokens,
-                "connect-use-agent",
-                "使用本地 ssh-agent",
-                agent_hint,
-                form.use_agent,
-                {
-                  let toggle = toggle.clone();
-                  move |_, _, cx| toggle(ConnectToggle::UseAgent, cx)
-                },
-              )
-              .track_focus(&form.use_agent_focus),
-            ),
-          )
-          .child(
-            div().flex_1().min_w(px(0.)).child(
-              panel::checkbox(
-                tokens,
-                "connect-forward-agent",
-                "转发 agent 到远端",
-                "私钥不出本机",
-                form.forward_agent,
-                {
-                  let toggle = toggle.clone();
-                  move |_, _, cx| toggle(ConnectToggle::ForwardAgent, cx)
-                },
-              )
-              .track_focus(&form.forward_agent_focus),
-            ),
+        div().flex().child(
+          div().flex_1().min_w(px(0.)).child(
+            panel::checkbox(
+              tokens,
+              "connect-use-agent",
+              "使用本地 ssh-agent",
+              agent_hint,
+              form.use_agent,
+              {
+                let toggle = toggle.clone();
+                move |_, _, cx| toggle(ConnectToggle::UseAgent, cx)
+              },
+            )
+            .track_focus(&form.use_agent_focus),
           ),
+        ),
       )
       .child(
         div()
@@ -361,87 +343,6 @@ impl ConnectEditModal {
       )
       .child(muted(tokens, "输入并保存即写入系统钥匙串；留空沿用已存的"))
       .child(input::field(tokens, cx, "备注", &form.note))
-  }
-
-  /// 跳板页（ADR-020）：开关 + 独立目标与认证信息；跳板密码只在内存。
-  fn jump_page(&self, tokens: &zhimaterm_ui::theme::UiTokens, cx: &App, toggle: &ToggleAction) -> gpui::Div {
-    let form = self.form.read(cx);
-    let jump_agent_hint = if form.jump_use_agent {
-      "本机 agent 里的钥匙自动参与跳板认证"
-    } else {
-      "已关闭：只用下面填写的认证信息"
-    };
-    div()
-      .flex()
-      .flex_col()
-      .gap(px(8.))
-      .child(Self::page_note(
-        tokens,
-        "连接经跳板转发（ProxyJump）；跳板密码只在内存，不进钥匙串",
-      ))
-      .child(
-        panel::checkbox(
-          tokens,
-          "connect-jump-enabled",
-          "经跳板机连接",
-          if form.jump_enabled {
-            "第二跳登录需要配合认证信息里的「转发 agent 到远端」"
-          } else {
-            ""
-          },
-          form.jump_enabled,
-          {
-            let toggle = toggle.clone();
-            move |_, _, cx| toggle(ConnectToggle::JumpEnabled, cx)
-          },
-        )
-        .track_focus(&form.jump_enabled_focus),
-      )
-      .child(
-        div()
-          .flex()
-          .gap(px(8.))
-          .child(
-            div()
-              .flex_1()
-              .child(input::field(tokens, cx, "跳板主机[:端口]", &form.jump.target)),
-          )
-          .child(
-            div()
-              .flex_1()
-              .child(input::field(tokens, cx, "跳板用户", &form.jump.user)),
-          ),
-      )
-      .child(
-        panel::checkbox(
-          tokens,
-          "connect-jump-agent",
-          "跳板用本地 ssh-agent",
-          jump_agent_hint,
-          form.jump_use_agent,
-          {
-            let toggle = toggle.clone();
-            move |_, _, cx| toggle(ConnectToggle::JumpUseAgent, cx)
-          },
-        )
-        .track_focus(&form.jump_use_agent_focus),
-      )
-      .child(input::field(tokens, cx, "跳板私钥文件", &form.jump.key_path))
-      .child(
-        div()
-          .flex()
-          .gap(px(8.))
-          .child(
-            div()
-              .flex_1()
-              .child(input::field(tokens, cx, "跳板私钥口令", &form.jump.key_passphrase)),
-          )
-          .child(
-            div()
-              .flex_1()
-              .child(input::field(tokens, cx, "跳板密码", &form.jump.password)),
-          ),
-      )
   }
 
   /// 转发页（ADR-011）：规则列表天然占行，组内收窄到 6。
@@ -479,19 +380,8 @@ impl ConnectEditModal {
       .child(Self::page_note(tokens, "以下设置只影响下次连接；运行中的会话不热更"))
       .child(self.preset_row(tokens, "connect-keepalive", "保活间隔", ConnectPreset::Keepalive, cx))
       .child(muted(tokens, "关 = 不发心跳，半开连接只能等 TCP 超时发现"))
-      .child(self.preset_row(
-        tokens,
-        "connect-reconnect",
-        "自动重连次数",
-        ConnectPreset::Reconnect,
-        cx,
-      ))
-      .child(muted(tokens, "关 = 不自动重连；手动 R 仍可用"))
       .child(self.preset_row(tokens, "connect-timeout", "连接超时", ConnectPreset::Timeout, cx))
-      .child(muted(
-        tokens,
-        "整次连接预算（含跳板）；等待主机密钥确认与输入密码的时间不计",
-      ))
+      .child(muted(tokens, "整次连接预算；等待主机密钥确认的时间不计"))
       .child(input::field(tokens, cx, "TERM", &form.term))
       .child(muted(tokens, "常用：xterm-256color / xterm / screen-256color / vt100"))
       .child(
@@ -528,7 +418,6 @@ impl ConnectEditModal {
     let tab = self.form.read(cx).tab();
     let page = match tab {
       ConnectTab::Auth => self.auth_page(tokens, cx, &toggle),
-      ConnectTab::Jump => self.jump_page(tokens, cx, &toggle),
       ConnectTab::Forward => self.forward_page(tokens, cx, &edit_forwards),
       ConnectTab::Advanced => self.advanced_page(tokens, cx, &toggle),
     };
@@ -840,9 +729,6 @@ fn saved_row(
   let mut hint = entry.credentials.label();
   if entry.credentials.password_only() && !entry.remember_password {
     hint.push_str(" · 需输入");
-  }
-  if entry.forward_agent {
-    hint.push_str(" · 转发 agent");
   }
   if !entry.forwards.is_empty() {
     hint.push_str(&format!(" · {} 条转发", entry.forwards.len()));

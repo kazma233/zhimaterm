@@ -1,10 +1,9 @@
 //! 传输临时文件策略（ADR-002，GLOSSARY「传输临时文件」）：目标同目录临时名 →
 //! 写临时 → 原子提交（远端 rename / 本地同目录 rename）→ 失败与取消清理
-//!（清理失败的终态文案必须带临时文件路径）→ 覆盖被拒回退直写（仅远端轴）。
+//!（清理失败的终态文案必须带临时文件路径）。
 //!
-//! 两个资源域各一份：远端轴经 [`RemoteFs`] 的有状态游标，本地轴是 `std::fs`
-//! 独立句柄，操作面不同形，不共享抽象。四个任务状态机（单文件/树 × 上传/下载，
-//! sftp_task.rs）只声明阶段与流，不再各自展开这套规则。
+//! 远端轴只服务新文件上传（确认覆盖已改为直写目标，ADR-076）；本地轴服务
+//! 单文件下载。两个任务状态机（sftp_task.rs）只声明阶段与流，不各自展开规则。
 
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -31,42 +30,21 @@ fn parent_dir_of(path: &Path) -> PathBuf {
     .unwrap_or_else(|| PathBuf::from("."))
 }
 
-/// [`RemoteTempFile::commit`] 的结果。
-#[derive(Debug)]
-pub(crate) enum RemoteCommit {
-  /// 临时文件经 rename 提交完成
-  Renamed,
-  /// 覆盖 rename 被拒，已回退直写：目标已截断打开，任务机重传一遍；
-  /// `refused` 是被拒的覆盖 rename 错误，供重传失败的终态保留因果链
-  FellBack { refused: String },
-  /// 直写路径刷盘即提交完成（回退后的那次提交，不再 rename）
-  WroteDirect,
-}
-
-/// 远端临时文件：临时名 + rename 提交 + 覆盖被拒回退直写 + 清理带路径文案。
+/// 远端临时文件：临时名 + 不覆盖 rename 提交 + 清理带路径文案。
 pub(crate) struct RemoteTempFile {
   temp: PathBuf,
-  /// 回退直写后当前写的是目标本身：不再 rename 提交，清理换中间态文案
-  direct: bool,
 }
 
 impl RemoteTempFile {
   pub(crate) fn new(target: &Path, label: &str, id: TaskId) -> Self {
     Self {
       temp: remote_join(&parent_dir_of(target), &temp_name_of(target, label, id)),
-      direct: false,
     }
   }
 
-  /// 临时文件路径；临时名契约由测试断言，实现侧不需要它。
-  #[cfg(test)]
-  pub(crate) fn temp(&self) -> &Path {
+  /// 临时文件路径（超时终态需要带出可能残留的路径；临时名契约由测试断言）。
+  pub(crate) fn temp_path(&self) -> &Path {
     &self.temp
-  }
-
-  /// 是否已回退直写目标（任务机的流阶段据此选择打开方式）。
-  pub(crate) fn is_direct(&self) -> bool {
-    self.direct
   }
 
   /// 打开临时文件供写入：已存在即失败（防撞）。
@@ -75,39 +53,15 @@ impl RemoteTempFile {
       .map_err(|error| format!("上传失败：写远端临时文件 {}：{error}", self.temp.display()))
   }
 
-  /// 提交：刷盘后 rename 到目标。`overwrite_confirmed` 是任务机的覆盖确认
-  /// 结果：确认过先试覆盖 rename，被拒即丢弃临时文件回退直写（ADR-002），
-  /// 返回 [`RemoteCommit::FellBack`]；未确认走不覆盖 rename，冲突即失败。
-  /// 失败路径已尽力清理临时文件，Err 文案自带清理提示。
-  pub(crate) fn commit(
-    &mut self,
-    fs: &mut dyn RemoteFs,
-    target: &Path,
-    overwrite_confirmed: bool,
-  ) -> Result<RemoteCommit, String> {
+  /// 提交：刷盘后不覆盖 rename 到目标；失败路径已尽力清理临时文件，
+  /// Err 文案自带清理提示。
+  pub(crate) fn commit(&mut self, fs: &mut dyn RemoteFs, target: &Path) -> Result<(), String> {
     if let Err(error) = fs.finish() {
       let cleanup = self.discard(fs);
       return Err(format!("上传失败：{error}{cleanup}"));
     }
-    // 回退路径直接写的就是目标本身：刷盘完成即提交完成
-    if self.direct {
-      return Ok(RemoteCommit::WroteDirect);
-    }
-    let rename = if overwrite_confirmed {
-      fs.rename_overwrite(&self.temp, target)
-    } else {
-      fs.rename(&self.temp, target)
-    };
-    match rename {
-      Ok(()) => Ok(RemoteCommit::Renamed),
-      Err(error) if overwrite_confirmed => {
-        let cleanup = self.unlink_temp(fs);
-        self.direct = true;
-        fs.open_write_truncate(target).map_err(|open_error| {
-          format!("上传失败：覆盖提交被拒绝（{error}），回退直写也失败：{open_error}{cleanup}")
-        })?;
-        Ok(RemoteCommit::FellBack { refused: error })
-      }
+    match fs.rename(&self.temp, target) {
+      Ok(()) => Ok(()),
       Err(error) => {
         let cleanup = self.discard(fs);
         Err(format!("上传失败：提交 {} 失败：{error}{cleanup}", target.display()))
@@ -116,11 +70,7 @@ impl RemoteTempFile {
   }
 
   /// 清理本次临时文件；返回拼进终态的提示（ADR-002：清理失败必须带路径）。
-  /// 已回退直写时没有临时文件可清，提示目标处于中间状态。
   pub(crate) fn discard(&mut self, fs: &mut dyn RemoteFs) -> String {
-    if self.direct {
-      return "；目标文件处于直接写入的中间状态".to_owned();
-    }
     self.unlink_temp(fs)
   }
 
@@ -148,9 +98,9 @@ impl LocalTempFile {
     }
   }
 
-  /// 临时文件路径；临时名契约由测试断言，实现侧不需要它。
+  /// 本地临时文件路径（测试断言临时名契约）。
   #[cfg(test)]
-  pub(crate) fn temp(&self) -> &Path {
+  pub(crate) fn temp_path(&self) -> &Path {
     &self.temp
   }
 
@@ -208,20 +158,22 @@ impl LocalTempFile {
 
 #[cfg(test)]
 mod tests {
-  use super::{LocalTempFile, RemoteCommit, RemoteTempFile};
+  use super::{LocalTempFile, RemoteTempFile};
   use crate::transport::sftp_task::{RemoteFs, RemoteStat, StreamProgress};
 
   use std::path::{Path, PathBuf};
 
-  /// 只够走回退与清理路径的最小桩：finish 恒成功，覆盖 rename 恒被拒，
-  /// 截断打开恒成功，其余记日志。
   struct MiniFs {
     log: Vec<String>,
+    rename_fails: bool,
   }
 
   impl MiniFs {
     fn new() -> Self {
-      Self { log: Vec::new() }
+      Self {
+        log: Vec::new(),
+        rename_fails: false,
+      }
     }
   }
 
@@ -253,72 +205,44 @@ mod tests {
     fn abandon(&mut self) {}
     fn rename(&mut self, from: &Path, to: &Path) -> Result<(), String> {
       self.log.push(format!("rename {} -> {}", from.display(), to.display()));
-      Ok(())
-    }
-    fn rename_overwrite(&mut self, _from: &Path, _to: &Path) -> Result<(), String> {
-      Err("服务端不支持覆盖 rename".to_owned())
-    }
-    fn mkdir(&mut self, _path: &Path, _mode: u32) -> Result<(), String> {
-      Ok(())
+      if self.rename_fails {
+        Err("目标已存在".to_owned())
+      } else {
+        Ok(())
+      }
     }
     fn unlink(&mut self, path: &Path) -> Result<(), String> {
       self.log.push(format!("unlink {}", path.display()));
       Ok(())
     }
-    fn rmdir(&mut self, _path: &Path) -> Result<(), String> {
-      Ok(())
-    }
-    fn read_dir(&mut self, _path: &Path) -> Result<Vec<(String, bool)>, String> {
-      Ok(Vec::new())
-    }
   }
 
   #[test]
-  fn confirmed_overwrite_falls_back_to_direct_and_reports_direct_completion() {
+  fn fresh_upload_commits_via_no_overwrite_rename() {
     let mut fs = MiniFs::new();
     let mut temp = RemoteTempFile::new(&PathBuf::from("/work/a.bin"), "upload", 1);
-
-    // 覆盖确认过但服务端拒绝：丢临时文件、截断打开目标，报 FellBack
-    match temp.commit(&mut fs, &PathBuf::from("/work/a.bin"), true) {
-      Ok(RemoteCommit::FellBack { refused }) => {
-        assert!(refused.contains("覆盖 rename"), "{refused}");
-      }
-      other => panic!("应回退直写，实际 {other:?}"),
-    }
+    temp.begin(&mut fs).unwrap();
+    temp.commit(&mut fs, &PathBuf::from("/work/a.bin")).unwrap();
     assert!(
-      fs.log.iter().any(|op| op.starts_with("unlink /work/.a.bin")),
-      "回退前应清理临时文件：{:?}",
-      fs.log
-    );
-    assert!(
-      fs.log.iter().any(|op| op == "truncate-open /work/a.bin"),
-      "回退应截断打开目标：{:?}",
-      fs.log
-    );
-
-    // 回退后的提交：刷盘即完成，不再 rename
-    match temp.commit(&mut fs, &PathBuf::from("/work/a.bin"), true) {
-      Ok(RemoteCommit::WroteDirect) => {}
-      other => panic!("直写刷盘即提交，实际 {other:?}"),
-    }
-    assert_eq!(
-      fs.log.iter().filter(|op| op.starts_with("rename")).count(),
-      0,
-      "直写路径不得再 rename：{:?}",
+      fs.log.iter().any(|op| op == "rename /work/.a.bin.upload-")
+        || fs.log.iter().any(|op| op.starts_with("rename /work/.a.bin.upload-")),
+      "应走临时文件 rename 提交：{:?}",
       fs.log
     );
   }
 
   #[test]
-  fn remote_discard_after_fallback_reports_the_intermediate_target_state() {
+  fn failed_commit_cleans_the_remote_temp_file() {
     let mut fs = MiniFs::new();
+    fs.rename_fails = true;
     let mut temp = RemoteTempFile::new(&PathBuf::from("/work/a.bin"), "upload", 1);
-    let _ = temp.commit(&mut fs, &PathBuf::from("/work/a.bin"), true);
-
-    let note = temp.discard(&mut fs);
+    temp.begin(&mut fs).unwrap();
+    let error = temp.commit(&mut fs, &PathBuf::from("/work/a.bin")).unwrap_err();
+    assert!(error.contains("目标已存在"), "{error}");
     assert!(
-      note.contains("目标文件处于直接写入的中间状态"),
-      "回退直写后取消应提示中间态：{note}"
+      fs.log.iter().any(|op| op.starts_with("unlink /work/.a.bin.upload-")),
+      "失败应清理临时文件：{:?}",
+      fs.log
     );
   }
 

@@ -56,3 +56,10 @@ attach/take 模式,worker 在 `Started` 后发射)。底栏信息区尾部展示
 - macOS 首次推导 spawn 一次 `defaults` 子进程,结果进程内缓存。
 - 本地 shell 面板存在同类问题(GUI 启动无 LANG,本地 `ls` 也会转义),
   不在本 ADR 范围,发现于乱码排查,待另行立项。
+
+## 修订（2026-12-23，ADR-076）：LANG 只尽力下发，不等待回执也不上报状态
+
+- LANG（与 COLORTERM）仍在 shell 前尽力发送 env，但不再等待/上报 `applied`：删除
+  `ControlEvent::LangStatus` 与运行段/底栏 LANG 状态角标（ADR-067 的运行段也同步去掉）。
+- 服务端拒绝或超时不阻断连接，不影响其他功能；`client_lang()` 的推导与发送顺序
+  （pty → env → shell）不变。

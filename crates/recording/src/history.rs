@@ -14,7 +14,6 @@ pub type TaskId = u64;
 pub struct TaskProgress {
   pub done: u64,
   pub total: Option<u64>,
-  pub current: Option<String>,
 }
 
 /// SFTP 任务终态的留痕投影：三个终态与 [`TaskState`] 的终态一一对应。
@@ -27,8 +26,8 @@ pub enum TaskOutcome {
 /// 历史最多保留的条数。
 pub const HISTORY_KEEP: usize = 200;
 
-/// 任务的进度计量单位：传输按字节（树传输是累计字节，总量未知），递归删除
-/// 按条目数。运行中任务区的进度文本按它选格式；历史条目只显示终态文本。
+/// 任务的进度计量单位：单文件传输按字节，请求-响应型删除记 1/1 项。运行中
+/// 任务区的进度文本按它选格式；历史条目只显示终态文本。
 #[derive(Clone, Copy, PartialEq)]
 pub enum ProgressUnit {
   Bytes,
@@ -44,8 +43,6 @@ pub struct TaskItem {
   pub unit: ProgressUnit,
   pub done: u64,
   pub total: Option<u64>,
-  /// 树传输正在处理的文件名（仅运行中有值，随进度事件更新）；历史行不读它
-  pub current: Option<String>,
   pub state: TaskState,
   /// 结束时刻（本地时区）：进历史时记下，历史行直接显示它
   pub finished_at: Option<chrono::DateTime<chrono::Local>>,
@@ -67,7 +64,6 @@ impl TaskItem {
   pub fn apply_progress(&mut self, progress: &TaskProgress) {
     self.done = progress.done;
     self.total = progress.total;
-    self.current = progress.current.clone();
   }
 
   pub fn finish(&mut self, outcome: &TaskOutcome) {
@@ -150,7 +146,6 @@ mod tests {
       unit: ProgressUnit::Bytes,
       done: 1,
       total: Some(1),
-      current: None,
       state: TaskState::Completed("done".into()),
       finished_at: None,
     }

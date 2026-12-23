@@ -21,10 +21,10 @@ crates/local        zhimaterm-local        本地终端域：pty / shells / cwd 
                                            （探针面板视图在 app::views）
 crates/recording    zhimaterm-recording    会话留痕域：任务/操作历史（纯数据模型，
                                            history 模态视图在 app::views）
-crates/session      zhimaterm-session      会话域：协议与内核（worker、reconnect、scrollback）、传输
+crates/session      zhimaterm-session      会话域：协议与内核（worker、scrollback）、传输
                                            （SSH 协议本体、本地传输、SFTP 任务、转发/监控）、sftp 契约、
                                            重量级测试（tests/）、ssh-sftp 探针（bin/）
-crates/connections  zhimaterm-connections  SSH 连接管理域：connect / connections / keychain / forward_form
+crates/connections  zhimaterm-connections  SSH 连接管理域：connect / connections / keychain / forward_draft
                                            （不实现 SSH 协议；协议在 zhimaterm-session::transport；
                                            表单实体依赖 gpui——记录的例外，见 ADR-007 修订十四）
 crates/app          zhimaterm-app          外壳与视图（workspace 唯一 bin，bin 名 zhimaterm）：
@@ -73,7 +73,7 @@ task install                       # 构建release + 按平台做桌面集成（
 ## 测试门控与凭据安全
 
 - 真实 PTY/sshd 的 e2e 用 `ZHIMATERM_*` 环境变量门控（HOST/PORT/USER/KEY/PASSWORD 等）；测试隔离真实用户环境（ZDOTDIR），不读取、不打印真实钥匙串与凭据。
-- 破坏性用例（递归删除、结束进程）只打门控环境里的测试目标。
+- 破坏性用例（删除、结束进程）只打门控环境里的测试目标。
 - 不把秘密信息或未确认是否敏感的明文放进模型上下文、命令、日志、diff 或新文件。
 
 ## 工作方式

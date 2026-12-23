@@ -10,7 +10,6 @@ use crate::settings::form::{
 };
 use crate::settings::{self, SettingsValues, merge_font_features};
 use crate::views::shell;
-use crate::views::terminal_view::TerminalView;
 use crate::views::theme_picker;
 use zhimaterm_connections::connect::{self, ConnectEditModal, ConnectForm, ConnectModal};
 use zhimaterm_connections::connections;
@@ -78,119 +77,6 @@ impl ZhimaTermApp {
       .as_any()
       .downcast_ref::<SettingsModal>()
       .map(|modal| modal.form.clone())
-  }
-
-  /// 栈顶转发表单存在时对它做一次修改（toggle_kind 等）：修改在栈实体的
-  /// update 闭包内完成——跨 update 边界拿不到栈顶的可变引用。
-  fn mutate_forward_form(
-    &mut self,
-    cx: &mut Context<Self>,
-    mutate: impl FnOnce(&mut zhimaterm_connections::forward_form::ForwardForm),
-  ) {
-    overlay_host(cx).update(cx, |host, cx| {
-      if let Some(form) = host
-        .top_view_mut()
-        .and_then(|view| {
-          view
-            .as_any_mut()
-            .downcast_mut::<zhimaterm_connections::forward_form::ForwardModal>()
-        })
-        .map(|modal| &mut modal.form)
-      {
-        mutate(form);
-        cx.notify();
-      }
-    });
-  }
-
-  /// 打开「添加转发规则」表单（ADR-038）：规则落点由点按钮的会话经
-  /// [`zhimaterm_connections::forward_form::ForwardTarget`] 能力注入，域不见视图类型。
-  pub(super) fn open_forward_form(&mut self, view: Entity<TerminalView>, window: &mut Window, cx: &mut Context<Self>) {
-    let target: Rc<dyn zhimaterm_connections::forward_form::ForwardTarget> = Rc::new(ViewForwardTarget { view });
-    let modal = zhimaterm_connections::forward_form::ForwardModal {
-      form: zhimaterm_connections::forward_form::ForwardForm::new(font::terminal_font(&self.font.family), cx),
-      target,
-      actions: forward_modal_actions(cx),
-    };
-    self.overlay_open(Box::new(modal), window, cx);
-  }
-
-  /// 校验并应用转发表单：id 接在该会话现有规则之后，下发到 worker 后
-  /// 按「同时保存到连接」写回配置。
-  fn apply_forward(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-    let host = overlay_host(cx);
-    let (target, rule) = {
-      let Some(modal) = host.read(cx).top_view().and_then(|view| {
-        view
-          .as_any()
-          .downcast_ref::<zhimaterm_connections::forward_form::ForwardModal>()
-      }) else {
-        return;
-      };
-      let next_id = modal.target.rules(cx).iter().map(|rule| rule.id).max().unwrap_or(0) + 1;
-      let rule = modal.form.rule(next_id, cx);
-      (modal.target.clone(), rule)
-    };
-    match rule {
-      Ok(rule) => {
-        self.overlay_close_top(window, cx);
-        target.add(rule, cx);
-        self.forwards_changed(target.as_ref(), cx);
-      }
-      Err(message) => {
-        self.mutate_forward_form(cx, |form| form.set_error(Some(message)));
-        // 校验没过：焦点放到监听端口，用户接着改这个框
-        let focus = overlay_host(cx)
-          .read(cx)
-          .top_view()
-          .and_then(|view| {
-            view
-              .as_any()
-              .downcast_ref::<zhimaterm_connections::forward_form::ForwardModal>()
-          })
-          .map(|modal| modal.form.focus_handle(cx));
-        if let Some(focus) = focus {
-          window.focus(&focus, cx);
-        }
-        cx.notify();
-      }
-    }
-  }
-
-  /// 删除运行中的转发规则（ADR-038）：视图侧删除 + 保存连接回写一次
-  /// 编排完（对齐 `apply_forward` 的形状）。由浮层 ✕ 经 ForwardHooks 调入。
-  pub(super) fn remove_session_forward(
-    &mut self,
-    view: Entity<TerminalView>,
-    id: zhimaterm_session::ForwardId,
-    cx: &mut Context<Self>,
-  ) {
-    view.update(cx, |view, cx| view.remove_forward(id, cx));
-    self.forwards_changed(&ViewForwardTarget { view }, cx);
-  }
-
-  /// 转发规则增删后的回写（ADR-038）：会话匹配保存连接且勾选「同时保存
-  /// 到连接」时，用当前规则表覆盖该条保存连接的转发配置。
-  pub(super) fn forwards_changed(
-    &mut self,
-    target: &dyn zhimaterm_connections::forward_form::ForwardTarget,
-    cx: &mut Context<Self>,
-  ) {
-    let Some((host, port, user)) = target.save_identity(cx) else {
-      return;
-    };
-    let forwards: Vec<connections::SavedForward> = target.rules(cx).iter().map(saved_forward_of).collect();
-    self.saved.update(cx, |sources, _| {
-      // 冻结的自动回写静默跳过（GLOSSARY「持久化冻结」）：不是用户显式
-      // 动作，错误无处安放；显式忽略让这个决定可评审
-      if sources.is_frozen() {
-        return;
-      }
-      if let Err(error) = sources.replace_forwards(&host, port, &user, forwards) {
-        sources.set_error(format!("转发规则写回失败：{error}"));
-      }
-    });
-    cx.notify();
   }
 
   /// 打开 SSH 连接弹窗：落在已保存连接的列表（ADR-048）。列表没有输入框，
@@ -746,8 +632,8 @@ impl ZhimaTermApp {
   }
 
   /// 已保存的条目 → 会话，关弹窗。目标素材不够（如无认证信息且未输入密码）
-  /// 时退到编辑视图并在表单底部说明：那里才有认证字段；跳板密码现在由会话内
-  /// 询问，不再退编辑（ADR-073）。
+  /// 时退到编辑视图并在表单底部说明：那里才有认证字段（ADR-076：密码只在
+  /// 连接前提供，不再在连接期询问）。
   fn connect_to_saved(
     &mut self,
     index: usize,
@@ -971,59 +857,6 @@ pub(super) fn tool_modal_action(
   Rc::new(move |tool, window, cx| listener(&tool, window, cx))
 }
 
-/// 转发表单落点的外壳实现（ADR-007 修订六）：把会话视图实体适配成 ssh 域
-/// 定义的 [`zhimaterm_connections::forward_form::ForwardTarget`] 能力。视图类型只出现在
-/// 外壳，域不反向依赖 `views`。
-pub(super) struct ViewForwardTarget {
-  pub(super) view: Entity<TerminalView>,
-}
-
-impl zhimaterm_connections::forward_form::ForwardTarget for ViewForwardTarget {
-  fn rules(&self, cx: &App) -> Vec<zhimaterm_session::ForwardRule> {
-    self.view.read(cx).forwards().to_vec()
-  }
-
-  fn add(&self, rule: zhimaterm_session::ForwardRule, cx: &mut App) {
-    self.view.update(cx, |view, cx| view.add_forward(rule, cx));
-  }
-
-  fn save_identity(&self, cx: &App) -> Option<(String, u16, String)> {
-    let view = self.view.read(cx);
-    if !view.forward_save_enabled() {
-      return None;
-    }
-    view
-      .ssh_identity()
-      .map(|(host, port, user)| (host.to_owned(), port, user.to_owned()))
-  }
-}
-
-/// 转发表单的交互装配（ADR-038）：渲染层只发语义动作。
-fn forward_modal_actions(cx: &Context<ZhimaTermApp>) -> zhimaterm_connections::forward_form::Actions {
-  let app = cx.entity();
-  zhimaterm_connections::forward_form::Actions {
-    apply: modal_action(cx, |this, window, cx| this.apply_forward(window, cx)),
-    // 取消/关闭要还焦点：焦点是窗口资源，还焦点得拿得到窗口
-    cancel: modal_action(cx, |this, window, cx| this.overlay_close_top(window, cx)),
-    select_kind: {
-      let app = app.clone();
-      Rc::new(move |option, cx| {
-        app.update(cx, |this, cx| {
-          this.mutate_forward_form(cx, |form| form.select_kind(option));
-        });
-      })
-    },
-    toggle_bind: {
-      let app = app.clone();
-      Rc::new(move |cx| {
-        app.update(cx, |this, cx| {
-          this.mutate_forward_form(cx, |form| form.toggle_bind());
-        });
-      })
-    },
-  }
-}
-
 /// 设置模态的交互装配：渲染层触发的每个动作都回到这里定义的应用方法。
 fn settings_modal_actions(cx: &Context<ZhimaTermApp>) -> ModalActions {
   ModalActions {
@@ -1123,37 +956,6 @@ fn center_theme_picker(app: Entity<ZhimaTermApp>, window: &mut Window, attempts:
       center_theme_picker(app.clone(), window, attempts - 1);
     }
   });
-}
-
-/// 运行中规则 → 保存连接的形态（ADR-038 回写）。
-fn saved_forward_of(rule: &zhimaterm_session::ForwardRule) -> connections::SavedForward {
-  use zhimaterm_session::ForwardFlow;
-  match &rule.flow {
-    ForwardFlow::Local {
-      bind_addr,
-      bind_port,
-      target_host,
-      target_port,
-    } => connections::SavedForward::Local {
-      bind_addr: bind_addr.clone(),
-      bind_port: *bind_port,
-      target_host: target_host.clone(),
-      target_port: *target_port,
-    },
-    ForwardFlow::Remote {
-      remote_port,
-      target_host,
-      target_port,
-    } => connections::SavedForward::Remote {
-      remote_port: *remote_port,
-      target_host: target_host.clone(),
-      target_port: *target_port,
-    },
-    ForwardFlow::Socks { bind_addr, bind_port } => connections::SavedForward::Socks {
-      bind_addr: bind_addr.clone(),
-      bind_port: *bind_port,
-    },
-  }
 }
 
 #[cfg(test)]

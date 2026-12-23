@@ -28,7 +28,6 @@ pub mod agent_hook_install;
 mod osc;
 mod osc7;
 mod program_resume;
-mod reconnect;
 mod record_file;
 mod scrollback;
 mod transport;
@@ -40,21 +39,10 @@ mod tests;
 
 /// Agent 会话恢复记录（ADR-069）：按本地格编号落盘，重启后由用户确认恢复。
 pub use agent::{AGENT_SESSION_VERSION, AgentRecordIdentity, AgentSessionRecord};
-/// 自动重连的裁决单点（重连计划，GLOSSARY）：视图喂事件与时钟、消费决定。
-pub use reconnect::{ConnectFacts, ReconnectPlanner, ScheduleOutcome, TickOutcome};
 /// 回滚文件的命名契约（构造与解析两侧，`scrollback` 单点）。
 pub use scrollback::{file_for, session_number_of};
-/// 连接期密码询问的身份（ADR-048 修订）：`ControlEvent` 载荷，视图与测试
-/// 按它比对目标、取已存凭据。
-#[allow(unused_imports)]
-pub use transport::PasswordAccount;
-/// LANG 下发结果（ADR-019）：底栏角标的数据源。
-pub use transport::ssh::LangStatus;
 /// 传输层里需要被 UI 直接使用的类型（主机密钥确认请求）。
 pub use transport::ssh::TrustRequest;
-/// 客户端 locale（ADR-019）：生产路径在 ssh::open 内消费；e2e 用例用它取期望值。
-#[cfg(test)]
-pub use transport::ssh::client_lang;
 
 /// 宿主本地 Shell 的来源标签。WSL 与 SSH 的描述带发行版/主机身份，不能拿
 /// 这个值判断「是否本地」；关闭确认据此决定来源行是否还有信息量。
@@ -131,14 +119,12 @@ pub const DEFAULT_TERM: &str = "xterm-256color";
 /// SSH 连接的行为设置（ADR-073）：连接期读取，运行中的会话不热更。
 ///
 /// 与 `SavedBehavior`（`zhimaterm-connections`）一一对应；折算在 connections 域
-/// 完成，会话层只消费。默认值与旧存档一致：30s 心跳、5 次重连、45s 预算、
+/// 完成，会话层只消费。默认值与旧存档一致：30s 心跳、45s 预算、
 /// `xterm-256color`、不压缩。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SshBehavior {
   /// keepalive 间隔；None = 关（不发心跳、不按 keepalive 判死）
   pub keepalive: Option<Duration>,
-  /// 断线自动重连次数；0 = 关
-  pub reconnect_attempts: u32,
   /// 整次连接预算；等待用户确认/输入密码的时间不计
   pub connect_timeout: Duration,
   /// 远端 PTY 的 TERM
@@ -151,7 +137,6 @@ impl Default for SshBehavior {
   fn default() -> Self {
     Self {
       keepalive: Some(Duration::from_secs(30)),
-      reconnect_attempts: 5,
       connect_timeout: Duration::from_secs(45),
       term: DEFAULT_TERM.to_owned(),
       compression: false,
@@ -166,82 +151,27 @@ pub struct SshTarget {
   pub port: u16,
   pub user: String,
   pub auth: SshAuth,
-  /// agent 转发开关（ADR-012）：把本地 agent 的签名能力延伸到远端，默认关
-  pub forward_agent: bool,
-  /// 连接建立时一次性搭好的端口转发规则（ADR-011）
+  /// 连接建立时一次性搭好的本地转发规则（ADR-011/076）：仅连接时配置
   pub forwards: Vec<ForwardRule>,
-  /// 跳板机（ADR-020）：目标的 SSH 字节流经它转发；单级，默认不走跳板
-  pub jump: Option<Box<SshJump>>,
-  /// 每条连接的行为设置（ADR-073）；跳板沿用同一份
+  /// 每条连接的行为设置（ADR-073）
   pub behavior: SshBehavior,
-  /// 这条连接的钥匙串凭据键（ADR-018 修订）：保存条目的随机 id。
-  /// 认证走到密码路且手头没素材时，UI 按它取已存凭据自动应答；None =
-  /// 没有可取的凭据（未保存的新目标、跳板）。只承载键，明文不进会话域。
-  pub credential_id: Option<String>,
 }
 
-/// 跳板机目标（ADR-020）：只需连上它——host/port/user/认证信息，
-/// forwards/agent 转发都属于目标会话，跳板不涉及。
-#[derive(Clone, Debug)]
-pub struct SshJump {
-  pub host: String,
-  pub port: u16,
-  pub user: String,
-  pub auth: SshAuth,
-}
-
-/// 转发规则的稳定标识（ADR-038）：运行中增删会让列表下标漂移，事件与 UI
-/// 状态一律按 id 对位；id 在一条连接的生命周期内唯一。
+/// 转发规则的稳定标识：事件与 UI / 表单草稿按 id 对位。
 pub type ForwardId = u64;
 
-/// 一条端口转发规则（ADR-011，SOCKS 见 ADR-038）。
+/// 一条本地端口转发规则（ADR-011）：本地监听 `bind_addr:bind_port`，
+/// 连入后经 SSH 由远端连接 `target_host:target_port`。仅连接时配置（ADR-076）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ForwardRule {
   pub id: ForwardId,
-  pub flow: ForwardFlow,
+  pub bind_addr: String,
+  pub bind_port: u16,
+  pub target_host: String,
+  pub target_port: u16,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ForwardFlow {
-  /// 本地转发：本地监听 `bind_addr:bind_port`，连入后经 SSH 由**远端**连接目标
-  Local {
-    bind_addr: String,
-    bind_port: u16,
-    target_host: String,
-    target_port: u16,
-  },
-  /// 远程转发：远端监听 `remote_port`，连入后由**本机**连接目标
-  Remote {
-    remote_port: u16,
-    target_host: String,
-    target_port: u16,
-  },
-  /// 动态 SOCKS5 转发（ADR-038）：本地监听，按客户端请求的目标开 direct-tcpip；
-  /// 域名原样交给远端解析，不在本地做 DNS。
-  Socks { bind_addr: String, bind_port: u16 },
-}
-
-impl ForwardRule {
-  /// 状态浮层与表单共用的一行描述，如 `L 127.0.0.1:8080 → db:5432`。
-  pub fn label(&self) -> String {
-    match &self.flow {
-      ForwardFlow::Local {
-        bind_addr,
-        bind_port,
-        target_host,
-        target_port,
-      } => format!("L {bind_addr}:{bind_port} → {target_host}:{target_port}"),
-      ForwardFlow::Remote {
-        remote_port,
-        target_host,
-        target_port,
-      } => format!("R :{remote_port} → {target_host}:{target_port}"),
-      ForwardFlow::Socks { bind_addr, bind_port } => {
-        format!("D {bind_addr}:{bind_port}（SOCKS5）")
-      }
-    }
-  }
-}
+impl ForwardRule {}
 
 /// 认证信息的集合（ADR-010）：agent、私钥文件、密码三者可同时存在，
 /// 按 agent → 指定私钥 → 密码的公开顺序尝试，全部失败逐项报原因。
@@ -338,14 +268,7 @@ impl SessionTarget {
         #[cfg(windows)]
         LocalShell::Wsl { distro } => format!("WSL · {distro}"),
       },
-      Self::Ssh(target) => match &target.jump {
-        // 跳板路径要能从日志一眼看出（ADR-020）
-        Some(jump) => format!(
-          "{}@{}:{} 经 {}@{}:{}",
-          target.user, target.host, target.port, jump.user, jump.host, jump.port
-        ),
-        None => format!("{}@{}:{}", target.user, target.host, target.port),
-      },
+      Self::Ssh(target) => format!("{}@{}:{}", target.user, target.host, target.port),
     }
   }
 }
@@ -449,11 +372,6 @@ enum SessionCommand {
   TrustHost {
     accept: bool,
   },
-  /// 连接期密码询问的答复（ADR-048 修订）：Some = 本次认证用的临时密码，
-  /// 不落盘；None = 用户取消，连接按无密码继续收尾。
-  AnswerPassword {
-    password: Option<String>,
-  },
   /// 终端内搜索（ADR-015）：模式串、正则开关与方向（回车向前 / ⇧回车向后）。
   /// 每次编辑增量发一次；命中与高亮都由 worker 侧的终端模型给出。
   Search {
@@ -471,10 +389,6 @@ enum SessionCommand {
   /// None = 停止写盘并删掉本格文件；Some = 从这个路径恢复写盘。
   /// 恢复（读回）只在会话启动时发生，运行中打开不会再灌旧内容。
   SetScrollback(Option<std::path::PathBuf>),
-  /// 运行中新增一条转发规则（ADR-038）：监听立即建立，失败只上报不改配置。
-  AddForward(ForwardRule),
-  /// 运行中移除一条转发规则（ADR-038）：关闭监听与它在途连接。
-  RemoveForward(ForwardId),
   /// 用户确认恢复 Agent 会话（ADR-069）：worker 只接受记录折算出的模板
   /// 命令，不直接拼原始字符串。
   ResumeAgent(AgentSessionRecord),
@@ -486,23 +400,16 @@ enum SessionCommand {
   Close,
 }
 
-/// 会话终态的原因类别。结束后的行为由它决定：只有意外断线才自动重连
-/// （ADR-013），用户主动结束停在结束态，由用户选 R 重连或关闭（ADR-005）。
+/// 会话终态的原因类别。自动重连已随 ADR-076 退役；类别仍用于结束文案与
+/// 关闭确认分类，用户主动结束停在结束态，由用户选 R 重连或关闭（ADR-005）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExitReason {
   /// 用户结束会话：关闭命令、worker 收尾后写端丢弃
   Closed,
   /// shell 正常退出（exit / 登出）
   ShellExit,
-  /// 连接意外中断：socket 断开、keepalive 超时、传输僵死强制关闭
+  /// 连接意外中断：socket 断开、keepalive 超时或底层读写失败
   ConnectionLost,
-}
-
-impl ExitReason {
-  /// 是否属于意外断线。自动重连的资格判定只有这一个定义点。
-  pub fn is_disconnect(self) -> bool {
-    self == Self::ConnectionLost
-  }
 }
 
 /// 会话终态：给用户看的说明与给 UI 决策的原因类别。
@@ -527,15 +434,6 @@ pub enum ControlEvent {
   Pointer(PointerShape),
   /// 首次连接遇到未知主机密钥，需要用户按指纹确认；确认前不会继续认证。
   TrustRequired(transport::ssh::TrustRequest),
-  /// 认证走到密码路而手头没有素材（agent/私钥都没成）：要一把临时密码，
-  /// 载荷是这次询问所属的身份——UI 按它取这个身份名下的已存凭据自动
-  /// 应答（跳板身份取不到凭据就直接问，ADR-018 修订）；答复经
-  /// [`crate::Session::answer_password`] 回传，只用于本次认证、
-  /// 不落盘（ADR-048 修订）。
-  PasswordRequired(transport::PasswordAccount),
-  /// SSH 会话的 LANG 下发结果（ADR-019）：值与远端是否接受，底栏角标据此
-  /// 展示与着色。本地会话或客户端推不出 LANG 时不发。
-  LangStatus(transport::ssh::LangStatus),
   /// SSH 会话的 SFTP 就绪：句柄用于发起命令，事件流接收任务进度与终态
   /// （ADR-005）。本地会话不发，UI 据此启用文件浏览与传输。
   SftpReady(crate::sftp::SftpHandle, crate::sftp::SftpEvents),
@@ -613,8 +511,6 @@ pub enum ForwardEvent {
   Closed { rule: ForwardId },
   /// 一条规则的活跃转发连接数变化
   ConnCount { rule: ForwardId, active: usize },
-  /// agent 转发不可用：请求被远端拒绝，或本地 agent 连不上（ADR-012）
-  AgentForwardFailed { reason: String },
 }
 
 /// 转发事件流的 UI 侧读端（与 MonitorEvents 同构）。
@@ -801,17 +697,6 @@ impl Session {
     let _ = self.inner.commands.try_send(SessionCommand::SetAgentRecord(path));
   }
 
-  /// 运行中新增转发规则（ADR-038）。与设置类命令不同，这里不丢命令：
-  /// 用户明确要求的规则丢失没有下一次自然覆盖，队列满时直接报错。
-  pub fn add_forward(&self, rule: ForwardRule) -> Result<(), CommandError> {
-    self.send(SessionCommand::AddForward(rule))
-  }
-
-  /// 运行中移除转发规则（ADR-038），理由同 [`Self::add_forward`]。
-  pub fn remove_forward(&self, id: ForwardId) -> Result<(), CommandError> {
-    self.send(SessionCommand::RemoveForward(id))
-  }
-
   /// 关闭搜索条：清掉 worker 侧的匹配与高亮。
   pub fn clear_search(&self) {
     let _ = self.inner.commands.try_send(SessionCommand::ClearSearch);
@@ -820,14 +705,6 @@ impl Session {
   /// 上报用户对未知主机密钥的决定。连接阶段之外调用没有效果。
   pub fn trust_host(&self, accept: bool) {
     let _ = self.inner.commands.try_send(SessionCommand::TrustHost { accept });
-  }
-
-  /// 连接期密码询问的答复：None = 取消。连接阶段之外调用没有效果。
-  pub fn answer_password(&self, password: Option<String>) {
-    let _ = self
-      .inner
-      .commands
-      .try_send(SessionCommand::AnswerPassword { password });
   }
 
   pub fn close(&self) {
@@ -924,7 +801,7 @@ pub fn spawn(config: SessionConfig) -> (Session, SessionEvents) {
   )
 }
 
-/// 会话的凭据路径值（ADR-075 修订段）：目标与跳板的私钥文件路径——日志里
+/// 会话的凭据路径值（ADR-075 修订段）：目标的私钥文件路径——日志里
 /// 唯一仍按值抹除的身份值。主机、端口与用户名按口径可以出现；密码与私钥
 /// 口令从不进错误链（构造点不格式化素材，`SshAuth` 的 `Debug` 已隐藏），也
 /// 不做值匹配。本地会话返回空表；空路径（没填素材）不留。
@@ -935,11 +812,6 @@ fn credential_privates(target: &SessionTarget) -> Vec<String> {
   let mut values = Vec::new();
   if !ssh.auth.key_path.as_os_str().is_empty() {
     values.push(ssh.auth.key_path.display().to_string());
-  }
-  if let Some(jump) = &ssh.jump
-    && !jump.auth.key_path.as_os_str().is_empty()
-  {
-    values.push(jump.auth.key_path.display().to_string());
   }
   values.retain(|value| !value.trim().is_empty());
   // 长值先替换：互为前缀时（一条路径是另一条的前缀）不会被短值留下残段
@@ -968,17 +840,14 @@ mod session_tests {
 
   use smol::channel::bounded;
 
-  use super::{
-    ControlEvent, DEFAULT_TERM, ExitReason, LocalShell, SessionEvent, SessionEvents, SessionTarget, SshBehavior,
-  };
+  use super::{ControlEvent, DEFAULT_TERM, LocalShell, SessionEvent, SessionEvents, SessionTarget, SshBehavior};
 
-  /// 行为设置默认值（ADR-073）：30s 心跳、5 次重连、45s 整次预算、
+  /// 行为设置默认值（ADR-073/076）：30s 心跳、45s 整次预算、
   /// 默认 TERM、不压缩；保存侧缺字段折算到同一份。
   #[test]
   fn ssh_behavior_defaults_match_the_accepted_values() {
     let behavior = SshBehavior::default();
     assert_eq!(behavior.keepalive, Some(Duration::from_secs(30)));
-    assert_eq!(behavior.reconnect_attempts, 5);
     assert_eq!(behavior.connect_timeout, Duration::from_secs(45));
     assert_eq!(behavior.term, DEFAULT_TERM);
     assert!(!behavior.compression);
@@ -1053,15 +922,6 @@ mod session_tests {
     ));
   }
 
-  /// 自动重连资格只认意外断线：用户主动退出（exit / 关闭）不得触发自动重连，
-  /// 否则用户结束不了会话（ADR-013 落地时踩中，规则钉在这里）。
-  #[test]
-  fn only_connection_loss_qualifies_for_auto_reconnect() {
-    assert!(!ExitReason::ShellExit.is_disconnect());
-    assert!(!ExitReason::Closed.is_disconnect());
-    assert!(ExitReason::ConnectionLost.is_disconnect());
-  }
-
   /// 等待中单侧通道关闭不得终结事件流：worker 正常收尾时帧通道先关、
   /// 终态（Failed）后到——recv 若把「帧侧 None」当成流终结，迟到的终态
   /// 事件就再没人消费，连接失败永远显示不出来（UI 实测踩中）。
@@ -1104,11 +964,8 @@ mod session_tests {
       port: 22,
       user: "deploy".into(),
       auth: super::SshAuth::private_key(r"C:\Users\tester\keys\id_ed25519", None),
-      forward_agent: false,
       forwards: Vec::new(),
-      jump: None,
       behavior: SshBehavior::default(),
-      credential_id: None,
     });
     let privates = super::credential_privates(&target);
     assert_eq!(privates, vec![r"C:\Users\tester\keys\id_ed25519".to_owned()]);
@@ -1127,38 +984,5 @@ mod session_tests {
       super::redact_privates("无身份可抹", &super::credential_privates(&local)),
       "无身份可抹"
     );
-  }
-
-  /// 跳板带私钥时它的路径同属抹除对象；用户名与主机按口径不抹。
-  #[test]
-  fn the_redaction_set_covers_both_key_paths() {
-    let target = SessionTarget::Ssh(super::SshTarget {
-      host: "app.example".into(),
-      port: 22,
-      user: "deploy".into(),
-      auth: super::SshAuth::agent_only(),
-      forward_agent: false,
-      forwards: Vec::new(),
-      jump: Some(Box::new(super::SshJump {
-        host: "bastion.example".into(),
-        port: 2222,
-        user: "ops".into(),
-        auth: super::SshAuth::private_key(r"C:\Users\tester\keys\jump_ed25519", None),
-      })),
-      behavior: SshBehavior::default(),
-      credential_id: None,
-    });
-    let privates = super::credential_privates(&target);
-    assert_eq!(
-      privates,
-      vec![r"C:\Users\tester\keys\jump_ed25519".to_owned()],
-      "跳板的私钥路径在抹除表里"
-    );
-    for value in ["app.example", "deploy", "bastion.example", "ops"] {
-      assert!(
-        !privates.iter().any(|redacted| redacted == value),
-        "{value} 按口径不抹除"
-      );
-    }
   }
 }

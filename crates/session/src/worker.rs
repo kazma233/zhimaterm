@@ -22,8 +22,8 @@ use anyhow::{Context, Result};
 use smol::channel::{Receiver, Sender, TrySendError};
 
 use super::{
-  ControlEvent, ExitReason, ForwardEvent, ForwardEvents, PointerShape, SHUTDOWN_STEP_TIMEOUT, SessionCommand,
-  SessionConfig, SessionExit, SessionTarget, StartupSize,
+  ControlEvent, ExitReason, PointerShape, SHUTDOWN_STEP_TIMEOUT, SessionCommand, SessionConfig, SessionExit,
+  SessionTarget, StartupSize,
 };
 use zhimaterm_base::input::{MouseAction, MouseButton, MouseGesture, WheelDirection};
 use zhimaterm_terminal::WindowSize;
@@ -343,13 +343,13 @@ pub(super) fn run(
   // 凭据只用于建立连接：认证一结束就抹掉并释放，不让它在整个会话生命周期里留着
   drop(target);
 
-  // 连接期（信任/密码弹窗等待）UI 报过的 Resize 同样是可信尺寸：模型已按
+  // 连接期（主机信任确认等待）UI 报过的 Resize 同样是可信尺寸：模型已按
   // 它出生，灌入也不必再等
   let size_trusted = startup.size_trusted || pending_resize.is_some();
   let (columns, lines, cell_size) = pending_resize.unwrap_or((startup.columns, startup.lines, startup.cell_size));
 
   let mut transport = transport;
-  // 连接期附带产物（SFTP/监控/转发/LANG）一条路径取出，经控制事件交给 UI
+  // 连接期附带产物（SFTP/监控/转发）一条路径取出，经控制事件交给 UI
   let extras = transport.take_extras();
   // 开机标题只在请求分派时比对，先移出避免随 extras 全程携带
   let boot_title = extras.boot_title;
@@ -395,9 +395,6 @@ pub(super) fn run(
   };
 
   emit_control(&control, ControlEvent::Started);
-  if let Some(status) = extras.lang_status {
-    emit_control(&control, ControlEvent::LangStatus(status));
-  }
   if let Some((handle, events)) = extras.sftp {
     emit_control(&control, ControlEvent::SftpReady(handle, events));
   }
@@ -605,8 +602,8 @@ pub(super) fn run(
       );
     }
     if output_closed {
-      // 输出流 EOF 是 shell 退出后收尾的伴随现象：不能当断线，
-      // 否则用户 exit 会触发自动重连
+      // 输出流 EOF 是 shell 退出后收尾的伴随现象：不能当断线
+      // （终态文案与退出归类按 ShellExit，ADR-005/076）
       emit_control(
         &control,
         ControlEvent::Exited(SessionExit {
@@ -1234,33 +1231,6 @@ fn apply_command(
         dirty: false,
       })
     }
-    // 运行中增删转发（ADR-038）：建立结果经转发事件流回报
-    SessionCommand::AddForward(rule) => {
-      let id = rule.id;
-      if let Err(error) = transport.add_forward(rule) {
-        // 同步失败（本地会话没有转发对端）不能让一条规则杀死会话：
-        // 接一条一次性事件流上报 ListenFailed——id 对不上 UI 已知
-        // 条目时是 no-op，事件消费完通道即关
-        let (sender, receiver) = smol::channel::bounded(1);
-        let _ = smol::block_on(sender.send(ForwardEvent::ListenFailed {
-          rule: id,
-          reason: format!("{error:#}"),
-        }));
-        drop(sender);
-        emit_control(control, ControlEvent::ForwardReady(ForwardEvents(receiver)));
-      }
-      Ok(CommandOutcome {
-        closing: false,
-        dirty: false,
-      })
-    }
-    SessionCommand::RemoveForward(id) => {
-      transport.remove_forward(id)?;
-      Ok(CommandOutcome {
-        closing: false,
-        dirty: false,
-      })
-    }
     SessionCommand::CopySelection => {
       let text = terminal.selection_text();
       emit_control(control, ControlEvent::SelectionCopied(text));
@@ -1292,12 +1262,6 @@ fn apply_command(
         }),
       }
     }
-    // 连接期密码询问的答复只在连接等待循环里被消费（UiAsks）；会话建立
-    // 后再收到（UI 迟到的应答）无处可去，忽略
-    SessionCommand::AnswerPassword { .. } => Ok(CommandOutcome {
-      closing: false,
-      dirty: false,
-    }),
     // 恢复 Agent 会话（ADR-069）：只写固定模板，不接受记录里的任意字符串。
     SessionCommand::ResumeAgent(record) => {
       let Some(input) = resume_input(&record) else {
@@ -1537,9 +1501,8 @@ fn join_with_deadline(handle: thread::JoinHandle<()>, timeout: Duration) {
   let _ = handle.join();
 }
 
-/// 连接期向 UI 的询问通道（ADR-002 信任确认、ADR-048 修订临时密码）：等待
-/// 答复期间 UI 仍可能报尺寸或关闭会话，这些命令不能丢——尺寸要留给连接
-/// 完成后使用，关闭视作取消。
+/// 连接期向 UI 的询问通道（ADR-002 信任确认）：等待答复期间 UI 仍可能报
+/// 尺寸或关闭会话，这些命令不能丢——尺寸要留给连接完成后使用，关闭视作取消。
 struct UiAsks<'a> {
   commands: &'a Receiver<SessionCommand>,
   control: &'a Sender<ControlEvent>,
@@ -1547,7 +1510,7 @@ struct UiAsks<'a> {
 }
 
 impl transport::ConnectAsks for UiAsks<'_> {
-  /// 未知主机密钥：把请求发给 UI，等它回话。
+  /// 未知/变化主机密钥：把请求发给 UI，等它回话。
   fn trust(&mut self, request: transport::ssh::TrustRequest) -> Result<bool> {
     emit_control(self.control, ControlEvent::TrustRequired(request));
     loop {
@@ -1564,29 +1527,6 @@ impl transport::ConnectAsks for UiAsks<'_> {
         } => *self.pending_resize = Some((columns, lines, (cell_width, cell_height))),
         SessionCommand::Close => return Ok(false),
         // 连接还没建立：按键、粘贴、鼠标都无处可去，直接忽略
-        _ => continue,
-      }
-    }
-  }
-
-  /// 临时密码（只用于本次认证，不落盘）：取消即 None；等待语义与信任确认
-  /// 一致。`account`（询问所属身份）原样随事件带给 UI，供它取同身份的
-  /// 已存凭据自动应答。
-  fn password(&mut self, account: &transport::PasswordAccount) -> Result<Option<String>> {
-    emit_control(self.control, ControlEvent::PasswordRequired(account.clone()));
-    loop {
-      let Some(command) = smol::block_on(self.commands.recv()).ok() else {
-        return Ok(None);
-      };
-      match command {
-        SessionCommand::AnswerPassword { password } => return Ok(password),
-        SessionCommand::Resize {
-          columns,
-          lines,
-          cell_width,
-          cell_height,
-        } => *self.pending_resize = Some((columns, lines, (cell_width, cell_height))),
-        SessionCommand::Close => return Ok(None),
         _ => continue,
       }
     }

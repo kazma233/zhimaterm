@@ -447,3 +447,18 @@ ui → base`、`session → local`。
 - 界面语义与行为不变：本次为纯搬移 + 导入路径改写 + 档位字面量迁移，
   `cargo fmt`/clippy/`cargo test --workspace` 全绿（Windows 实机；5 例
   session e2e 失败为既存环境问题，与本修订无关）。
+
+## 修订（2026-12-23，十五）：降级后的模块面收缩
+
+配合 ADR-076 的功能退让，删除以下模块及其清单条目，分层与依赖方向不变：
+
+- `crates/session/src/reconnect.rs`（ADR-013 自动重连退役）；
+- `crates/session/src/transport/jump.rs`（ADR-020 跳板机退役）；
+- `crates/session/src/transport/agent_forward.rs`（ADR-012 agent 转发退役）；
+- `crates/connections/src/forward_form.rs` 与 `lib.rs` 导出（ADR-038 运行中增删转发退役）。
+
+`session::transport` 现由本地 PTY、SSH 多路复用 pump、本地端口转发（`forward.rs`）、
+单文件 SFTP 任务与临时文件策略（`sftp_task.rs`/`sftp_temp.rs`）与远端监控组成；
+`connections` 仍保留表单实体（gpui 例外）、本地转发草稿（`forward_draft.rs`/`connect/forward.rs`）、
+保存模型与钥匙串；`recording` 继续保持零 UI 框架依赖。完整现行清单见
+[development.md](../context/development.md)。

@@ -6,11 +6,9 @@
 //! 任务在任务区显示并可取消；结束时写入构造期注入的操作记录实体（ADR-044
 //! 追加 2026-11-13 再修订，实体归视图层所有）——新结束的操作在 SFTP 段上挂圆点。
 //!
-//! 破坏性动作的确认规则按 ADR-002：覆盖上传/下载目标、递归删除非空目录，都必须
-//! 先有可见确认；重命名不做覆盖（目标存在即报错，由引擎保证）。界面上比这条底线
-//! 更严：上传/重命名/删除一律先确认；下载的目的地由原生对话框选定，目标不存在时
-//! 选完即开始，只有覆盖才确认。所有删除（含请求-响应型的单文件/空目录删除）都记入
-//! 历史——历史是「做过什么」的唯一完整账本。
+//! 破坏性动作的确认规则按 ADR-002/076：覆盖上传/下载目标必须先知确认；
+//! 重命名不做覆盖（目标存在即报错）；目录树上传/下载与递归删除已退役，只保留
+//! 单文件上传/下载、空目录 rmdir 与单文件/链接删除。所有删除都记入历史。
 
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
@@ -90,8 +88,6 @@ enum Dialog {
   },
   /// 重命名确认：源 → 目标都看得见再动手
   ConfirmRename { from: PathBuf, to: PathBuf },
-  /// 递归删除确认（非空目录）
-  ConfirmDeleteTree { path: PathBuf },
   /// 文件/链接删除确认，空目录删除也走它（is_dir 决定提交时用 rmdir 还是 unlink）
   ConfirmRemove { path: PathBuf, is_dir: bool },
 }
@@ -100,8 +96,6 @@ enum Dialog {
 enum PendingTransfer {
   Upload { local: PathBuf, remote: PathBuf },
   Download { remote: PathBuf, local: PathBuf },
-  UploadTree { local: PathBuf, remote: PathBuf },
-  DownloadTree { remote: PathBuf, local: PathBuf },
 }
 
 impl SftpPanelView {
@@ -349,11 +343,7 @@ impl SftpPanelView {
     self.open_dialog(Dialog::Rename { target, input }, cx);
   }
 
-  /// 上传文件：原生文件选择器。
-  ///
-  /// 文件与目录分两个入口是平台约束：gpui 的 Windows 文件对话框在请求
-  /// 「文件+目录混选」时会设置 FOS_PICKFOLDERS 而进入纯目录模式（文件不可选），
-  /// 单独请求文件或目录则各自正确。
+  /// 上传单个文件：原生文件选择器（目录上传已随 ADR-076 退役）。
   fn start_upload_file(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
     self.pick_and_upload(
       gpui::PathPromptOptions {
@@ -361,19 +351,6 @@ impl SftpPanelView {
         directories: false,
         multiple: false,
         prompt: Some("选择要上传的文件".into()),
-      },
-      cx,
-    );
-  }
-
-  /// 上传目录：原生目录选择器，整棵上传（合并语义与覆盖确认见 ADR-002）。
-  fn start_upload_folder(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-    self.pick_and_upload(
-      gpui::PathPromptOptions {
-        files: false,
-        directories: true,
-        multiple: false,
-        prompt: Some("选择要上传的文件夹".into()),
       },
       cx,
     );
@@ -399,94 +376,46 @@ impl SftpPanelView {
   }
 
   fn begin_upload(&mut self, local: PathBuf, cx: &mut Context<Self>) {
-    let remote = remote_join(&self.path, &file_name_of(&local));
-    if local.is_dir() {
-      // 目录上传是合并语义：远端目录已存在时先要一次可见确认（ADR-002）
-      self.confirm_transfer(PendingTransfer::UploadTree { local, remote }, cx);
-    } else if local.is_file() {
-      self.confirm_transfer(PendingTransfer::Upload { local, remote }, cx);
-    } else {
-      self.fail(format!("本地路径不存在：{}", local.display()), cx);
+    if !local.is_file() {
+      self.fail("只支持上传单个文件（目录上传已随 ADR-076 退役）".into(), cx);
+      return;
     }
+    let remote = remote_join(&self.path, &file_name_of(&local));
+    self.confirm_transfer(PendingTransfer::Upload { local, remote }, cx);
   }
 
-  /// 下载：文件走系统「存储为」对话框，目录选目标父目录后整棵下载。
+  /// 下载：只支持单文件，走系统「存储为」对话框（目录下载已随 ADR-076 退役）。
   fn start_download(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
     let Some(entry) = self.selected_entry() else {
-      return self.fail("先选中一个文件或目录".into(), cx);
+      return self.fail("先选中一个文件".into(), cx);
     };
     if entry.file_type == RemoteFileType::Dir {
-      let remote = entry.path.clone();
-      let picked = cx.prompt_for_paths(gpui::PathPromptOptions {
-        files: false,
-        directories: true,
-        multiple: false,
-        prompt: Some("选择保存位置的文件夹".into()),
-      });
-      cx.spawn(async move |this, cx| {
-        let parent = picked
-          .await
-          .ok()
-          .and_then(|result| result.ok())
-          .flatten()
-          .and_then(|paths| paths.into_iter().next());
-        let _ = this.update(cx, |panel, cx| {
-          if let Some(parent) = parent {
-            let local = parent.join(file_name_of(&remote));
-            panel.confirm_transfer(PendingTransfer::DownloadTree { remote, local }, cx);
-          }
-        });
-      })
-      .detach();
-    } else {
-      let remote = entry.path.clone();
-      let name = entry.name.clone();
-      let picked = cx.prompt_for_new_path(&home_dir(), Some(&name));
-      cx.spawn(async move |this, cx| {
-        let local = picked.await.ok().and_then(|result| result.ok()).flatten();
-        let _ = this.update(cx, |panel, cx| {
-          if let Some(local) = local {
-            panel.confirm_transfer(PendingTransfer::Download { remote, local }, cx);
-          }
-        });
-      })
-      .detach();
+      return self.fail("只支持下载单个文件（目录下载已随 ADR-076 退役）".into(), cx);
     }
+    let remote = entry.path.clone();
+    let name = entry.name.clone();
+    let picked = cx.prompt_for_new_path(&home_dir(), Some(&name));
+    cx.spawn(async move |this, cx| {
+      let local = picked.await.ok().and_then(|result| result.ok()).flatten();
+      let _ = this.update(cx, |panel, cx| {
+        if let Some(local) = local {
+          panel.confirm_transfer(PendingTransfer::Download { remote, local }, cx);
+        }
+      });
+    })
+    .detach();
   }
 
-  /// 删除入口。删除一律先有可见确认（比 ADR-002 的底线更严：文件与空目录
-  /// 也不例外），并全部记入历史。目录先列一次内容：非空给递归确认，空目录
-  /// 给普通删除确认——SFTP 的 rmdir 对「非空」只回笼统 FAILURE，报文区分
-  /// 不了，列内容是最可靠的判据。
+  /// 删除入口：单文件/符号链接走 unlink，目录走 rmdir（非空由服务端报错）。
+  /// 删除一律先有可见确认，并全部记入历史。
   fn start_remove(&mut self, cx: &mut Context<Self>) {
     let Some(entry) = self.selected_entry() else {
       return self.fail("先选中一个条目".into(), cx);
     };
     let path = entry.path.clone();
     let is_dir = entry.file_type == RemoteFileType::Dir;
-    // entry 借着 self.entries，清旧错误要等借用结束
     self.error = None;
-    if !is_dir {
-      self.open_dialog(Dialog::ConfirmRemove { path, is_dir }, cx);
-      return;
-    }
-    let handle = self.handle.clone();
-    cx.spawn(async move |this, cx| {
-      let entries = handle.list(&path).await;
-      let _ = this.update(cx, |panel, cx| match entries {
-        Ok(list) if list.is_empty() => {
-          panel.open_dialog(Dialog::ConfirmRemove { path, is_dir }, cx);
-        }
-        Ok(list) if !list.is_empty() => {
-          panel.open_dialog(Dialog::ConfirmDeleteTree { path }, cx);
-        }
-        // 目录此刻列不出来（已消失或网络问题）：让用户看到原因再重试
-        Err(error) => panel.fail(format!("删除失败：{error}"), cx),
-        // 空与非空已在上面接管
-        Ok(_) => {}
-      });
-    })
-    .detach();
+    self.open_dialog(Dialog::ConfirmRemove { path, is_dir }, cx);
   }
 
   // ---------- 对话框提交 ----------
@@ -540,17 +469,6 @@ impl SftpPanelView {
         .detach();
       }
       Dialog::ConfirmTransfer { action, overwrite, .. } => self.launch_transfer(action, overwrite, cx),
-      Dialog::ConfirmDeleteTree { path } => {
-        let handle = self.handle.clone();
-        let label = delete_label("递归删除", &path);
-        cx.spawn(async move |this, cx| {
-          let started = handle.start_delete_tree(&path).await;
-          let _ = this.update(cx, |panel, cx| {
-            panel.transfer_started(started, label, ProgressUnit::Items, cx)
-          });
-        })
-        .detach();
-      }
       Dialog::ConfirmRemove { path, is_dir } => {
         let handle = self.handle.clone();
         let label = delete_label(if is_dir { "删除目录" } else { "删除" }, &path);
@@ -616,7 +534,7 @@ impl SftpPanelView {
   /// 一遍没有新信息。
   fn confirm_transfer(&mut self, action: PendingTransfer, cx: &mut Context<Self>) {
     match &action {
-      PendingTransfer::Download { local, .. } | PendingTransfer::DownloadTree { local, .. } => {
+      PendingTransfer::Download { local, .. } => {
         let local = local.clone();
         if local.exists() {
           let message = overwrite_message(&action, &local);
@@ -632,7 +550,7 @@ impl SftpPanelView {
           self.launch_transfer(action, false, cx);
         }
       }
-      PendingTransfer::Upload { local, remote } | PendingTransfer::UploadTree { local, remote } => {
+      PendingTransfer::Upload { local, remote } => {
         let (local, remote) = (local.clone(), remote.clone());
         let handle = self.handle.clone();
         cx.spawn(async move |this, cx| {
@@ -678,16 +596,6 @@ impl SftpPanelView {
           TaskItem::label("下载", remote, local),
           ProgressUnit::Bytes,
         ),
-        PendingTransfer::UploadTree { local, remote } => (
-          handle.start_upload_tree(local, remote).await,
-          TaskItem::label("上传目录", local, remote),
-          ProgressUnit::Bytes,
-        ),
-        PendingTransfer::DownloadTree { remote, local } => (
-          handle.start_download_tree(remote, local, overwrite).await,
-          TaskItem::label("下载目录", remote, local),
-          ProgressUnit::Bytes,
-        ),
       };
       let _ = this.update(cx, |panel, cx| panel.transfer_started(started, label, unit, cx));
     })
@@ -711,7 +619,6 @@ impl SftpPanelView {
           unit,
           done: 0,
           total: None,
-          current: None,
           state: TaskState::Running,
           finished_at: None,
         });
@@ -728,7 +635,6 @@ impl SftpPanelView {
       task.apply_progress(&TaskProgress {
         done: progress.done,
         total: progress.total,
-        current: progress.current,
       });
       cx.notify();
     }
@@ -750,7 +656,7 @@ impl SftpPanelView {
         cx.notify();
       });
     }
-    // 上传/递归删除会改变当前目录内容：完成后刷新一次列表
+    // 上传完成会改变当前目录内容：完成后刷新一次列表
     if matches!(outcome, SftpTaskOutcome::Completed(_)) {
       self.refresh(cx);
     }
@@ -771,7 +677,6 @@ impl SftpPanelView {
         unit: ProgressUnit::Items,
         done: u64::from(result.is_ok()),
         total: Some(1),
-        current: None,
         state,
         finished_at: Some(chrono::Local::now()),
       });
@@ -960,12 +865,6 @@ impl SftpPanelView {
         "sftp-upload-file",
         "上传文件",
         cx.listener(|panel, _, window, cx| panel.start_upload_file(window, cx)),
-      ))
-      .child(action_button(
-        &palette,
-        "sftp-upload-folder",
-        "上传目录",
-        cx.listener(|panel, _, window, cx| panel.start_upload_folder(window, cx)),
       ))
       .child(action_button(
         &palette,
@@ -1188,7 +1087,7 @@ impl SftpPanelView {
   }
 
   /// 条目的右键菜单（ADR-023）：下载/重命名/删除，作用于右键时选中的条目；
-  /// 确认链路（覆盖、递归删除、重命名不覆盖）与操作条时代完全一致（ADR-002）。
+  /// 确认链路（覆盖、删除、重命名不覆盖）与操作条时代完全一致（ADR-002/076）。
   fn render_context_menu(
     click: gpui::Point<gpui::Pixels>,
     container: gpui::Size<gpui::Pixels>,
@@ -1289,25 +1188,13 @@ impl SftpPanelView {
               ),
           )
           .child(
-            div()
-              .flex()
-              .items_center()
-              .gap_x(px(6.))
-              .child(
-                div()
-                  .flex_1()
-                  .min_w(px(0.))
-                  .text_size(ui_rems(text::CAPTION))
-                  .text_color(gpui::rgb(palette.fg_muted))
-                  .child(task.current.clone().unwrap_or_default()),
-              )
-              .child(
-                div()
-                  .flex_none()
-                  .text_size(ui_rems(text::CAPTION))
-                  .text_color(gpui::rgb(palette.fg_muted))
-                  .child(progress_text(task.unit, task.done, task.total)),
-              ),
+            div().flex().items_center().gap_x(px(6.)).child(
+              div()
+                .flex_none()
+                .text_size(ui_rems(text::CAPTION))
+                .text_color(gpui::rgb(palette.fg_muted))
+                .child(progress_text(task.unit, task.done, task.total)),
+            ),
           ),
       );
     }
@@ -1351,14 +1238,6 @@ impl SftpPanelView {
         confirm_content(&palette, &format!("{} → {}？", from.display(), to.display()), None),
         dialog_actions(&palette, "重命名", on_submit, on_cancel),
       ),
-      Some(Dialog::ConfirmDeleteTree { path }) => (
-        confirm_content(
-          &palette,
-          &format!("{} 及其全部内容将被删除", path.display()),
-          Some("目录非空：将逐项删除全部内容，不可恢复"),
-        ),
-        dialog_actions(&palette, "递归删除", on_submit, on_cancel),
-      ),
       Some(Dialog::ConfirmRemove { path, .. }) => (
         confirm_content(&palette, &format!("删除 {}？", path.display()), None),
         dialog_actions(&palette, "删除", on_submit, on_cancel),
@@ -1396,11 +1275,10 @@ fn dialog_title(dialog: &Option<Dialog>) -> String {
     Some(Dialog::Mkdir(_)) => "新建目录".into(),
     Some(Dialog::Rename { .. }) => "重命名".into(),
     Some(Dialog::ConfirmTransfer { action, .. }) => match action {
-      PendingTransfer::Upload { .. } | PendingTransfer::UploadTree { .. } => "上传确认".into(),
-      PendingTransfer::Download { .. } | PendingTransfer::DownloadTree { .. } => "下载确认".into(),
+      PendingTransfer::Upload { .. } => "上传确认".into(),
+      PendingTransfer::Download { .. } => "下载确认".into(),
     },
     Some(Dialog::ConfirmRename { .. }) => "重命名确认".into(),
-    Some(Dialog::ConfirmDeleteTree { .. }) => "递归删除".into(),
     Some(Dialog::ConfirmRemove { .. }) => "删除".into(),
     None => String::new(),
   }
@@ -1538,8 +1416,8 @@ fn format_permissions(perm: Option<u32>) -> String {
   text
 }
 
-/// 运行中任务行的进度文本。总量未知（树传输是累计字节、递归删除只数已删
-/// 条目，pump 侧给不出总量）时只显示已完成量。
+/// 运行中任务行的进度文本。探测尚未给出总量时只显示已完成量；请求-响应型
+/// 删除记 1/1 项（只落历史，不在运行区展示进度）。
 fn progress_text(unit: ProgressUnit, done: u64, total: Option<u64>) -> String {
   match (unit, total) {
     (ProgressUnit::Bytes, Some(total)) => {
@@ -1584,10 +1462,8 @@ fn home_dir() -> PathBuf {
 
 fn target_display(action: &PendingTransfer) -> String {
   match action {
-    PendingTransfer::Upload { remote, .. } | PendingTransfer::UploadTree { remote, .. } => remote.display().to_string(),
-    PendingTransfer::Download { local, .. } | PendingTransfer::DownloadTree { local, .. } => {
-      local.display().to_string()
-    }
+    PendingTransfer::Upload { remote, .. } => remote.display().to_string(),
+    PendingTransfer::Download { local, .. } => local.display().to_string(),
   }
 }
 
@@ -1674,8 +1550,8 @@ mod tests {
     assert_eq!(format_permissions(Some(0o7000)), "--S--S--T");
   }
 
-  /// 四种任务形态的进度文本各对一路：单文件传输有总量（字节/字节），树传输
-  /// 只有累计字节，递归删除只有已删条目数，请求-响应型删除是 1/1 项。
+  /// 进度文本各形态各对一路：传输有总量（字节/字节）或只有已完成量，请求-
+  /// 响应型删除按条目计。
   #[test]
   fn progress_text_matches_each_task_shape() {
     assert_eq!(

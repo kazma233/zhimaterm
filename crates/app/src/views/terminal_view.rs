@@ -43,8 +43,7 @@ use zhimaterm_ui::menu;
 use zhimaterm_ui::text;
 use zhimaterm_ui::ui_rems;
 
-// 连接看门狗与自动重连（ADR-013）的裁决都在 session 域的重连计划
-// （`zhimaterm_session::reconnect`），这里只保留每秒时钟的驱动。
+// 自动重连已随 ADR-076 退役；这里只保留每秒时钟驱动连接秒表计时。
 
 /// 光标闪烁半周期（ADR-032）：只在程序要求闪烁且窗口激活时跑，每拍翻一次相位。
 const CURSOR_BLINK_INTERVAL: Duration = Duration::from_millis(500);
@@ -67,31 +66,14 @@ const SCROLL_MARKER_FADE: Duration = Duration::from_secs(1);
 /// 淡出动画的重绘节拍（约 30fps）：只在标记存活期间跑，到期循环退出。
 const SCROLL_MARKER_FADE_TICK: Duration = Duration::from_millis(33);
 
-/// 打开「添加转发规则」表单
-pub type OpenForwardForm = Rc<dyn Fn(Entity<TerminalView>, &mut Window, &mut App)>;
-/// 删除一条运行中的转发规则（外壳编排「视图删除 + 保存连接回写」）
-pub type RemoveSessionForward = Rc<dyn Fn(Entity<TerminalView>, zhimaterm_session::ForwardId, &mut App)>;
 /// 会话状态变化（工作目录等）后通知外壳
 pub type SessionStateChanged = Rc<dyn Fn(Entity<TerminalView>, &mut App)>;
-/// 本会话是否匹配一条已保存连接：渲染时机现查（saved 源会变，不能快照）
-pub type SavedConnectionQuery = Rc<dyn Fn(&App) -> bool>;
 /// 关闭指定视图所在的格（由外壳按视图身份定位）。
 pub type ClosePane = Rc<dyn Fn(Entity<TerminalView>, &mut Window, &mut App)>;
 
-/// 运行中转发的外壳入口（ADR-038/007 修订六）：视图不持有保存的连接，
-/// 也不负责分配规则 id 与写回配置；增删与写回由外壳一次编排完——不经
-/// 「变更广播」回跳外壳，也就不需要 defer 防重入（模态添加路径
-/// `apply_forward` 一直是这个形状，浮层删除对齐它）。
+/// 会话状态变化（工作目录等）后通知外壳落盘工作区（ADR-039）。
 pub struct SessionHooks {
-  /// 打开「添加转发规则」表单
-  pub open_form: OpenForwardForm,
-  /// 删除一条运行中的规则：外壳编排「视图删除 + 写回保存连接」
-  pub remove_forward: RemoveSessionForward,
-  /// 会话状态变化（工作目录等）后通知外壳落盘工作区（ADR-039）
   pub state_changed: SessionStateChanged,
-  /// 本会话是否匹配一条已保存连接：渲染时机现查——快照会过期（会话
-  /// 开着时保存了匹配条目，浮层的「同时保存到连接」要立刻可用）
-  pub saved_connection: SavedConnectionQuery,
   /// 关闭本格（结束提示里的「关闭」按钮）：目标格由外壳按视图身份定位。
   pub close_pane: ClosePane,
   /// SFTP 面板 Esc：侧栏回到会话段并把焦点还给终端。
@@ -101,18 +83,12 @@ pub struct SessionHooks {
   pub sidebar_changed: Rc<dyn Fn(&mut App)>,
 }
 
-/// 一条转发规则在 UI 侧的运行状态（ADR-011/038）。
+/// 一条本地转发规则在 UI 侧的运行状态（ADR-011/076）。
 struct ForwardRuleState {
-  /// 稳定规则 id：运行中增删后事件仍能对位（不能用列表下标）
+  /// 稳定规则 id：事件按它对位（不能用列表下标）
   id: zhimaterm_session::ForwardId,
-  /// 规则的展示形态，如 `L 127.0.0.1:8080 → db:5432`
-  label: String,
-  /// 实际监听中的端口；None = 未在监听（失败或未建立）
-  listening: Option<u16>,
-  /// 监听失败的原因
+  /// 监听失败的原因；None = 正常
   failed: Option<String>,
-  /// 活跃转发连接数
-  active: usize,
 }
 
 /// 远端监控在 UI 侧的状态：SSH 会话收到样本后进入 Live，通道失败进入 Failed。
@@ -216,7 +192,7 @@ pub struct TerminalView {
   editor: EditorChoice,
   /// 本地格的 shell 目标副本：分屏新格跟随本格类型（ADR-021，WSL 即同发行版）
   local_shell: LocalShell,
-  /// 每秒时钟是否在跑（连接秒表、看门狗与自动重连倒计时共用，见 ensure_clock）
+  /// 每秒时钟是否在跑（连接秒表，见 ensure_clock）
   clock_running: bool,
   /// 本次连接的开始时刻：连接中界面按秒显示已等待时间（区分"慢"与"死"）
   connecting_started: Instant,
@@ -238,18 +214,10 @@ pub struct TerminalView {
   foreground_probe: Option<zhimaterm_local::pty::ForegroundProbe>,
   /// 远端监控：样本与 CPU 历史驱动底栏
   monitor: MonitorState,
-  /// 转发规则的运行状态（ADR-011）；没配转发规则的会话为空
+  /// 本地转发规则的运行状态（ADR-011/076）；没配转发规则的会话为空
   forward_states: Vec<ForwardRuleState>,
-  /// 会话是否开启了 agent 转发（ADR-012）
-  forward_agent: bool,
-  /// agent 转发的失败原因；None = 正常（未开启或工作正常）
-  agent_forward_error: Option<String>,
-  /// 转发状态浮层是否展开
-  forward_open: bool,
-  /// 运行中转发增删的外壳回调（ADR-038）
+  /// 会话状态与外壳回调
   hooks: SessionHooks,
-  /// 「同时保存到连接」勾选：默认开（ADR-038）
-  forward_save: bool,
   /// 搜索条是否展开（ADR-015）
   search_open: bool,
   /// 搜索条输入框：打开时创建，关闭时丢弃
@@ -272,9 +240,6 @@ pub struct TerminalView {
   blink_running: bool,
   /// 上次键入时刻：循环据此让光标在键入后亮满一个半周期再开始翻
   last_input_at: Instant,
-  /// 连接期密码询问（ADR-048 修订）：认证走到密码路而手头没有素材时，
-  /// 卡片输入框在这里；答复只用于本次认证，不落盘
-  password_prompt: Option<Entity<TextInput>>,
   /// 会话来源：本地显示 `本地Shell`，远端显示 user@host:port
   source: String,
   /// 本地会话标识：进程探针与输入语义按它分支；阻塞提示与远端同一套内联块
@@ -366,9 +331,9 @@ impl TerminalView {
         cx.notify();
       })
     });
-    let (forward_states, forward_agent) = match &target {
-      SessionTarget::Local { .. } => (Vec::new(), false),
-      SessionTarget::Ssh(target) => (forward_states_from(&target.forwards), target.forward_agent),
+    let forward_states = match &target {
+      SessionTarget::Local { .. } => Vec::new(),
+      SessionTarget::Ssh(target) => forward_states_from(&target.forwards),
     };
     let (session, events) = session::spawn(SessionConfig {
       // 真实行列首帧 layout 才知道：worker 等首个 Resize 再开工（ADR-046）
@@ -442,11 +407,7 @@ impl TerminalView {
       foreground_probe: None,
       monitor: MonitorState::None,
       forward_states,
-      forward_agent,
-      agent_forward_error: None,
-      forward_open: false,
       hooks,
-      forward_save: true,
       search_open: false,
       search_input: None,
       search_regex: false,
@@ -457,7 +418,6 @@ impl TerminalView {
       cursor_blink_on: true,
       blink_running: false,
       last_input_at: Instant::now(),
-      password_prompt: None,
       source,
       local,
       history,
@@ -622,9 +582,9 @@ impl TerminalView {
       .is_some_and(|history| history.read(cx).has_fresh())
   }
 
-  /// 运行段是否需要提示：转发规则下发失败（含 agent 转发失败）。
+  /// 运行段是否需要提示：转发规则监听失败。
   pub(crate) fn forward_attention(&self) -> bool {
-    self.agent_forward_error.is_some() || self.forward_states.iter().any(|state| state.failed.is_some())
+    self.forward_states.iter().any(|state| state.failed.is_some())
   }
 
   /// 会话事件循环：帧与控制事件到达即更新视图。新建与重连共用。
@@ -649,9 +609,8 @@ impl TerminalView {
     .detach();
   }
 
-  /// 按需启动每秒时钟：连接秒表、看门狗与自动重连倒计时共用同一实例——
-  /// `clock_running` 防止重连/断线反复起循环。没有可计时的事（已连接且无
-  /// 自动重连计划）时循环自己退出并清掉标志。
+  /// 按需启动每秒时钟（连接秒表）：`clock_running` 防止反复起循环；
+  /// 连接结束后循环自己退出并清掉标志。
   fn ensure_clock(&mut self, cx: &mut Context<Self>) {
     if self.clock_running {
       return;
@@ -761,24 +720,10 @@ impl TerminalView {
     }
   }
 
-  /// 每秒一次：自动重连到点触发、倒计时重画、连接秒表与看门狗。
-  /// 返回是否还需要继续每秒走。
+  /// 每秒一次：连接中重画已等待秒数。返回是否还需要继续每秒走。
   fn tick_second(&mut self, cx: &mut Context<Self>) -> bool {
-    // 裁决全在重连计划（GLOSSARY）：这里只转述连接期事实、消费决定
-    let connecting = self.connecting();
-    let effects = fold_signal(
-      &mut self.state,
-      SessionSignal::Tick {
-        connecting,
-        local: self.local,
-        started_at: self.connecting_started,
-      },
-      Instant::now(),
-    );
-    self.apply_session_effects(effects, cx);
-    let keep = self.connecting() || self.state.data().planner.has_plan();
+    let keep = self.connecting();
     if keep {
-      // 连接秒表与重连倒计时都按秒重画：倒计时不重画会钉死在首次秒数
       cx.notify();
     }
     keep
@@ -787,26 +732,6 @@ impl TerminalView {
   /// 连接中：还没有首帧快照且未到结束态。
   fn connecting(&self) -> bool {
     self.snapshot.is_none() && !self.state.data().exited
-  }
-
-  /// 用户按 Esc：取消自动重连计划（手动 R 与关闭不受影响）。
-  pub fn cancel_auto_reconnect(&mut self, cx: &mut Context<Self>) {
-    fold_signal(&mut self.state, SessionSignal::ReconnectCancelled, Instant::now());
-    cx.notify();
-  }
-
-  /// 结束提示的倒计时数据：计划存在时折算剩余秒数与第几次尝试。
-  fn auto_reconnect_display(&self) -> Option<crate::views::session_notice::AutoReconnect> {
-    self
-      .state
-      .data()
-      .planner
-      .display(Instant::now())
-      .map(|state| crate::views::session_notice::AutoReconnect {
-        seconds_left: state.seconds_left,
-        attempt: state.attempt,
-        max_attempts: state.max_attempts,
-      })
   }
 
   /// 会话结束后是否提供原地重连（只有 SSH 会话）。
@@ -837,9 +762,8 @@ impl TerminalView {
     }
   }
 
-  /// 手动重连（R 键）：取消自动计划并把尝试计数归零，给用户全新的 5 次额度。
+  /// 手动重连（R 键）：用保存的目标原地重新建立会话（ADR-076 只保留手动重连）。
   pub fn reconnect(&mut self, cx: &mut Context<Self>) {
-    fold_signal(&mut self.state, SessionSignal::ReconnectUserInitiated, Instant::now());
     self.start_reconnect(cx);
   }
 
@@ -852,7 +776,6 @@ impl TerminalView {
     self.snapshot = None;
     // 重连后输入该回到终端；会话复活，撤销待 blur（状态复位单点在归约器）
     fold_signal(&mut self.state, SessionSignal::ReconnectStarting, Instant::now());
-    self.password_prompt = None;
     self.monitor = MonitorState::None;
     self.connecting_started = Instant::now();
     self.generation += 1;
@@ -1009,62 +932,6 @@ impl TerminalView {
     self.editor = editor;
   }
 
-  /// 当前转发规则（含运行中增删）。本地格没有转发，返回空表。
-  pub fn forwards(&self) -> &[zhimaterm_session::ForwardRule] {
-    self
-      .state
-      .data()
-      .reconnect_target
-      .as_ref()
-      .map(|target| target.forwards.as_slice())
-      .unwrap_or(&[])
-  }
-
-  pub fn forward_save_enabled(&self) -> bool {
-    self.forward_save
-  }
-
-  /// SSH 连接身份（host/port/user）：写回保存的连接时用来定位条目。
-  pub fn ssh_identity(&self) -> Option<(&str, u16, &str)> {
-    self
-      .state
-      .data()
-      .reconnect_target
-      .as_ref()
-      .map(|target| (target.host.as_str(), target.port, target.user.as_str()))
-  }
-
-  /// 运行中新增规则（ADR-038）：配置副本（重连用）、状态行、worker 三处同步。
-  pub fn add_forward(&mut self, rule: zhimaterm_session::ForwardRule, cx: &mut Context<Self>) {
-    fold_signal(
-      &mut self.state,
-      SessionSignal::ForwardRuleAdded(rule.clone()),
-      Instant::now(),
-    );
-    self.forward_states.push(ForwardRuleState {
-      id: rule.id,
-      label: rule.label(),
-      listening: None,
-      failed: None,
-      active: 0,
-    });
-    let id = rule.id;
-    if let Err(error) = self.session.add_forward(rule)
-      && let Some(state) = self.forward_states.iter_mut().find(|state| state.id == id)
-    {
-      state.failed = Some(format!("下发失败：{error}"));
-    }
-    cx.notify();
-  }
-
-  /// 运行中移除规则（ADR-038）：端口随 pump 侧 listener 释放，在途连接断开。
-  pub fn remove_forward(&mut self, id: zhimaterm_session::ForwardId, cx: &mut Context<Self>) {
-    fold_signal(&mut self.state, SessionSignal::ForwardRuleRemoved(id), Instant::now());
-    self.forward_states.retain(|state| state.id != id);
-    let _ = self.session.remove_forward(id);
-    cx.notify();
-  }
-
   /// 应用层换字体（设置里改了字体/字号）：更新配置与格尺寸，所有渲染、
   /// 命中测试与滚轮换算下一帧起用新值。resize 判重键是完整几何（含格
   /// 像素），下一帧 canvas 会因此重发 Resize，不需要在这里动判重状态。
@@ -1189,9 +1056,7 @@ impl TerminalView {
         }
         // 其余都是纯状态转移：归约器裁决（可无头测试），视图只执行效果
         control => {
-          let effects = crate::views::session_state::reduce(&mut self.state, control, Instant::now(), &|id| {
-            zhimaterm_connections::keychain::load(id).ok().flatten()
-          });
+          let effects = crate::views::session_state::reduce(&mut self.state, control, Instant::now());
           self.apply_session_effects(effects, cx);
         }
       },
@@ -1210,22 +1075,11 @@ impl TerminalView {
           // 回执是瞬时反馈，不再占会话状态栏；本地格与远端格同一口径。
           zhimaterm_ui::toast::info(cx, text);
         }
-        SessionEffect::AnswerPassword(password) => {
-          self.session.answer_password(Some(password));
-        }
-        SessionEffect::ShowPasswordPrompt => {
-          let font = font::terminal_font(&self.font.family);
-          self.password_prompt =
-            Some(cx.new(|cx| TextInput::new(cx, "密码", true, font).with_accessible_label("密码")));
-        }
-        SessionEffect::ClearPasswordPrompt => self.password_prompt = None,
         SessionEffect::CloseSftpPanel => {
           if let Some(panel) = self.sftp_panel.as_ref() {
             panel.update(cx, |panel, cx| panel.mark_closed(cx));
           }
         }
-        SessionEffect::EnsureClock => self.ensure_clock(cx),
-        SessionEffect::StartReconnect => self.start_reconnect(cx),
         SessionEffect::PersistCwd => {
           let changed = self.hooks.state_changed.clone();
           changed(cx.entity(), cx);
@@ -1276,52 +1130,38 @@ impl TerminalView {
     }
   }
 
-  /// 转发状态落地（ADR-011/012）：规则状态更新对应条目，agent 转发失败单独记。
+  /// 本地转发状态落地（ADR-011/076）：运行段只区分正常与监听失败；
+  /// 初始监听结果与中途失效都折进失败槽，活跃连接数不在这层展示。
   fn apply_forward_event(&mut self, event: ForwardEvent) {
     match event {
-      ForwardEvent::Listening { rule, port } => {
+      ForwardEvent::Listening { rule, .. } => {
         if let Some(state) = self.forward_states.iter_mut().find(|state| state.id == rule) {
-          state.listening = Some(port);
           state.failed = None;
         }
       }
       ForwardEvent::ListenFailed { rule, reason } => {
         if let Some(state) = self.forward_states.iter_mut().find(|state| state.id == rule) {
-          state.listening = None;
           state.failed = Some(reason);
         }
       }
       // 监听中途失效与建立失败共用失败槽：对用户都是"这条规则不再可用"
       ForwardEvent::Closed { rule } => {
         if let Some(state) = self.forward_states.iter_mut().find(|state| state.id == rule) {
-          state.listening = None;
-          state.failed = Some("远端监听已失效".to_owned());
+          state.failed = Some("本地监听已失效".to_owned());
         }
       }
-      ForwardEvent::ConnCount { rule, active } => {
-        if let Some(state) = self.forward_states.iter_mut().find(|state| state.id == rule) {
-          state.active = active;
-        }
-      }
-      ForwardEvent::AgentForwardFailed { reason } => self.agent_forward_error = Some(reason),
+      ForwardEvent::ConnCount { .. } => {}
     }
   }
 
   fn handle_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
     use crate::views::terminal_keys::{KeyRoute, route_key};
-    // 阻塞提示里的 Esc：密码/主机密钥取消。提示块没有独立焦点，Esc 从网格
+    // 阻塞提示里的 Esc：主机密钥取消。提示块没有独立焦点，Esc 从网格
     // 或输入框冒泡到视图根，先于普通路由裁决。
-    if event.keystroke.key == "escape" {
-      if self.password_prompt.is_some() {
-        self.answer_password(None, cx);
-        cx.stop_propagation();
-        return;
-      }
-      if self.state.data().trust_request.is_some() {
-        self.answer_trust(false, cx);
-        cx.stop_propagation();
-        return;
-      }
+    if event.keystroke.key == "escape" && self.state.data().trust_request.is_some() {
+      self.answer_trust(false, cx);
+      cx.stop_propagation();
+      return;
     }
     // 首次信任可用 Enter 确认；密钥变化必须鼠标点击，不接 Enter。
     if event.keystroke.key == "enter"
@@ -1573,16 +1413,6 @@ impl TerminalView {
     self.session.trust_host(accept);
     // 不写状态文案：连接中由底栏按秒数现算；拒绝的原因由会话的 Failed 给出
     fold_signal(&mut self.state, SessionSignal::TrustAnswered, Instant::now());
-    cx.notify();
-  }
-
-  /// 连接期密码询问的答复：None = 取消。密码只随命令交出去一次，
-  /// 视图不留副本；失败原因由会话的 Failed 给出。卡片收起本身不决定
-  /// 焦点去向：重问的新卡会自动聚焦，会话结束由 Failed/Exited 臂 blur。
-  fn answer_password(&mut self, password: Option<String>, cx: &mut Context<Self>) {
-    self.session.answer_password(password);
-    self.password_prompt = None;
-    fold_signal(&mut self.state, SessionSignal::PasswordPromptDismissed, Instant::now());
     cx.notify();
   }
 
@@ -2053,200 +1883,13 @@ fn render_confirm_open(
   ]
 }
 
-/// 浮层里的运行中操作（ADR-038）：视图把点击带回应用层，浮层本身不碰会话。
-/// 浮层里的点击动作：把点击事件回传给应用层
-type OverlayClick = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
-/// 删除某条转发规则
-type RemoveForward = Rc<dyn Fn(zhimaterm_session::ForwardId, &mut Window, &mut App)>;
-
-struct OverlayActions {
-  add: OverlayClick,
-  toggle_save: OverlayClick,
-  remove: RemoveForward,
-}
-
-/// 转发状态浮层：每条规则一行——label、监听端口与活跃连接数（失败给原因），
-/// 行尾 ✕ 立即删除；底部「＋ 规则」与「同时保存到连接」勾选（ADR-038）。
-/// 开了 agent 转发时多一行运行状态。
-fn render_forward_overlay(
-  tokens: &zhimaterm_ui::theme::UiTokens,
-  states: &[ForwardRuleState],
-  agent_enabled: bool,
-  agent_error: Option<&str>,
-  can_save: bool,
-  save_enabled: bool,
-  actions: &OverlayActions,
-) -> gpui::Div {
-  let mut list = div().flex().flex_col().gap(px(8.));
-  for state in states {
-    let status = if let Some(reason) = &state.failed {
-      div()
-        .text_size(ui_rems(text::CAPTION))
-        .text_color(gpui::rgb(tokens.danger_text))
-        .child(format!("监听失败：{reason}"))
-    } else if let Some(port) = state.listening {
-      div()
-        .text_size(ui_rems(text::CAPTION))
-        .text_color(gpui::rgb(tokens.accent))
-        .child(format!("监听中 :{port} · {active} 条连接", active = state.active))
-    } else {
-      div()
-        .text_size(ui_rems(text::CAPTION))
-        .text_color(gpui::rgb(tokens.fg_faint))
-        .child("等待建立…")
-    };
-    let remove = actions.remove.clone();
-    let id = state.id;
-    list = list.child(
-      div()
-        .flex()
-        .items_start()
-        .gap(px(6.))
-        .child(
-          div()
-            .flex_1()
-            .min_w(px(0.))
-            .flex()
-            .flex_col()
-            .gap(px(2.))
-            .child(
-              div()
-                .text_size(ui_rems(text::META))
-                .text_color(gpui::rgb(tokens.fg))
-                .child(state.label.clone()),
-            )
-            .child(status),
-        )
-        .child(
-          zhimaterm_ui::panel::clickable_named(
-            tokens,
-            ("forward-remove", id),
-            "删除转发规则",
-            move |_, window, cx| remove(id, window, cx),
-          )
-          .px(px(4.))
-          .child(icon::close(10., tokens.fg_muted)),
-        ),
-    );
-  }
-
-  div()
-    .absolute()
-    // 与搜索条同位：右上角（ADR-063 移除动作行后不再需要向下避让）
-    .top(px(8.))
-    .right(px(8.))
-    .w(px(340.))
-    .rounded(px(8.))
-    .border_1()
-    .border_color(gpui::rgb(tokens.border_default))
-    .bg(gpui::rgb(tokens.bg_panel))
-    .p(px(12.))
-    .flex()
-    .flex_col()
-    .gap(px(10.))
-    .occlude()
-    .child(
-      div()
-        .text_size(ui_rems(text::CAPTION))
-        .text_color(gpui::rgb(tokens.fg_muted))
-        .child("端口转发"),
-    )
-    .children((agent_enabled || states.is_empty()).then(|| {
-      let status = if let Some(reason) = agent_error {
-        (gpui::rgb(tokens.danger_text), format!("不可用：{reason}"))
-      } else if agent_enabled {
-        (gpui::rgb(tokens.accent), "远端可使用本地 agent 签名".to_owned())
-      } else {
-        (gpui::rgb(tokens.fg_faint), "没有转发规则".to_owned())
-      };
-      div()
-        .flex()
-        .flex_col()
-        .gap(px(2.))
-        .child(
-          div()
-            .text_size(ui_rems(text::META))
-            .text_color(gpui::rgb(tokens.fg))
-            .child("agent 转发"),
-        )
-        .child(
-          div()
-            .text_size(ui_rems(text::CAPTION))
-            .text_color(status.0)
-            .child(status.1),
-        )
-    }))
-    .child(list)
-    .child(
-      div()
-        .flex()
-        .items_center()
-        .gap(px(8.))
-        .child(
-          zhimaterm_ui::panel::clickable_named(tokens, "forward-add", "添加转发规则", {
-            let add = actions.add.clone();
-            move |event, window, cx| add(event, window, cx)
-          })
-          .flex()
-          .items_center()
-          .gap(px(4.))
-          .text_size(ui_rems(text::META))
-          .text_color(gpui::rgb(tokens.accent))
-          .child(icon::plus(10., tokens.accent))
-          .child("规则"),
-        )
-        .children(can_save.then(|| {
-          zhimaterm_ui::panel::clickable_named(tokens, "forward-save-toggle", "同时保存到连接", {
-            let toggle = actions.toggle_save.clone();
-            move |event, window, cx| toggle(event, window, cx)
-          })
-          .flex()
-          .items_center()
-          .gap(px(4.))
-          .text_size(ui_rems(text::CAPTION))
-          .text_color(gpui::rgb(if save_enabled {
-            tokens.fg_secondary
-          } else {
-            tokens.fg_faint
-          }))
-          .child(
-            div()
-              .flex_none()
-              .w(ui_rems(text::CAPTION))
-              .h(ui_rems(text::CAPTION))
-              .rounded(px(2.))
-              .border_1()
-              .border_color(gpui::rgb(if save_enabled {
-                tokens.accent
-              } else {
-                tokens.border_control
-              }))
-              .flex()
-              .items_center()
-              .justify_center()
-              .when(save_enabled, |box_div| box_div.child(icon::check(8., tokens.accent))),
-          )
-          .child("同时保存到连接")
-        }))
-        .children((!can_save).then(|| {
-          div()
-            .text_size(ui_rems(text::CAPTION))
-            .text_color(gpui::rgb(tokens.fg_faint))
-            .child("临时连接：规则只对本次会话生效")
-        })),
-    )
-}
-
-/// 按连接配置里的规则表初始化 UI 状态：label 一次性算好，状态等 pump 上报。
+/// 按连接配置里的规则表初始化 UI 状态：初始正常，监听结果等 pump 上报。
 fn forward_states_from(forwards: &[zhimaterm_session::ForwardRule]) -> Vec<ForwardRuleState> {
   forwards
     .iter()
     .map(|rule| ForwardRuleState {
       id: rule.id,
-      label: rule.label(),
-      listening: None,
       failed: None,
-      active: 0,
     })
     .collect()
 }
@@ -2265,14 +1908,9 @@ impl Render for TerminalView {
     // 容器——不能 blur 到无焦点（按键派发不经过应用层，死会话裸键全部
     // 失灵），也不能留在网格（IME/文本管道活着，R 双发）。一次性标志的
     // 消费在归约器（take_focus_action），这里只执行
-    match self.state.take_focus_action(self.password_prompt.is_some()) {
+    match self.state.take_focus_action() {
       Some(FocusAction::Terminal) => window.focus(&self.focus, cx),
       Some(FocusAction::OffGrid) => window.focus(&self.dead_focus, cx),
-      Some(FocusAction::Password) => {
-        if let Some(input) = self.password_prompt.clone() {
-          window.focus(&input.read(cx).focus_handle(), cx);
-        }
-      }
       None => {}
     }
     // 焦点上报：GPUI 在窗口激活状态变化时会强制刷新一帧，因此在这里读取不会漏掉变化
@@ -2348,24 +1986,6 @@ impl TerminalView {
         .into_any_element(),
       );
     }
-    if let Some(input) = self.password_prompt.clone() {
-      let view = cx.entity();
-      let enter_input = input.clone();
-      let enter = cx.listener(move |this, event: &KeyDownEvent, _, cx| {
-        if event.keystroke.key == "enter" {
-          let text = enter_input.read(cx).text().to_owned();
-          this.answer_password(Some(text), cx);
-        }
-      });
-      return Some(
-        crate::views::session_notice::password(tokens, &input, data.password_account.as_ref(), move |password, cx| {
-          view.update(cx, |view, cx| view.answer_password(password, cx));
-        })
-        .on_key_down(enter)
-        .into_any_element(),
-      );
-    }
-
     let view = cx.entity();
     let close_hook = self.hooks.close_pane.clone();
     let close_view = view.clone();
@@ -2376,12 +1996,6 @@ impl TerminalView {
           view.update(cx, |view, cx| view.reconnect(cx));
         })
       },
-      cancel_auto: {
-        let view = view.clone();
-        Rc::new(move |_, cx| {
-          view.update(cx, |view, cx| view.cancel_auto_reconnect(cx));
-        })
-      },
       close: {
         let close_view = close_view.clone();
         let close_hook = close_hook.clone();
@@ -2390,10 +2004,7 @@ impl TerminalView {
     };
 
     if data.exited {
-      let auto = self.auto_reconnect_display();
-      let heading = if auto.is_some() {
-        "等待自动重连"
-      } else if self.local {
+      let heading = if self.local {
         "本地 Shell 无法启动"
       } else {
         "连接已结束"
@@ -2404,7 +2015,7 @@ impl TerminalView {
         data.status.as_str()
       };
       return Some(
-        crate::views::session_notice::ended(tokens, heading, status, self.can_reconnect(), auto, actions())
+        crate::views::session_notice::ended(tokens, heading, status, self.can_reconnect(), actions())
           .into_any_element(),
       );
     }
@@ -2458,7 +2069,7 @@ impl TerminalView {
   pub(crate) fn render_run_panel(
     &self,
     tokens: &zhimaterm_ui::theme::UiTokens,
-    cx: &mut Context<Self>,
+    _cx: &mut Context<Self>,
   ) -> gpui::AnyElement {
     if self.local {
       if self.probe_capable {
@@ -2486,7 +2097,6 @@ impl TerminalView {
         cpu_history,
         mem_history,
       } => {
-        let view = cx.entity();
         let forward = run_panel::ForwardSummary {
           total: self.forward_states.len(),
           failed: self
@@ -2494,24 +2104,8 @@ impl TerminalView {
             .iter()
             .filter(|state| state.failed.is_some())
             .count(),
-          agent: self.forward_agent,
-          agent_failed: self.agent_forward_error.is_some(),
         };
-        run_panel::render_monitor(
-          tokens,
-          &self.source,
-          sample,
-          cpu_history,
-          mem_history,
-          self.state.data().lang_status.as_ref(),
-          forward,
-          move |_, _, cx| {
-            view.update(cx, |view, cx| {
-              view.forward_open = !view.forward_open;
-              cx.notify();
-            });
-          },
-        )
+        run_panel::render_monitor(tokens, &self.source, sample, cpu_history, mem_history, forward)
       }
       MonitorState::Failed(reason) => run_panel::unavailable(tokens, reason).into_any_element(),
       MonitorState::None => {
@@ -2520,29 +2114,15 @@ impl TerminalView {
     }
   }
 
-  /// 主区容器：终端网格面与全部浮层（转发浮层、搜索条、文件路径确认）的
-  /// 宿主。SFTP 与进程面板已迁到左侧栏，不再占用终端宽度。
+  /// 主区容器：终端网格面与全部浮层（搜索条、文件路径确认）的宿主。
+  /// SFTP 与进程面板已迁到左侧栏，不再占用终端宽度。
   fn render_main_area(&self, tokens: &zhimaterm_ui::theme::UiTokens, cx: &mut Context<Self>) -> gpui::Div {
-    let view_entity = cx.entity();
     div()
       .flex_1()
       .min_h(px(0.))
       .relative()
       .flex()
       .child(self.render_grid_surface(tokens, cx))
-      // 转发状态浮层（ADR-011/012/038）：右上角小卡片，运行页按钮开关；
-      // 增删在浮层里完成，写回配置经外壳回调
-      .children(self.forward_open.then(|| {
-        render_forward_overlay(
-          tokens,
-          &self.forward_states,
-          self.forward_agent,
-          self.agent_forward_error.as_deref(),
-          (self.hooks.saved_connection)(cx),
-          self.forward_save,
-          &forward_overlay_actions(&view_entity),
-        )
-      }))
       // 搜索条（ADR-015/063：右上角覆盖层），不挤占网格（PTY 不因开关无谓 resize）
       .children(self.search_open.then(|| {
         render_search_bar(
@@ -2737,36 +2317,6 @@ impl TerminalView {
       );
     }
     cards
-  }
-}
-
-/// 转发浮层的动作装配：三个回调都只捕获视图实体（不持借用），规则读写
-/// 与写回钩子全在 hooks（ADR-038）。
-fn forward_overlay_actions(view: &Entity<TerminalView>) -> OverlayActions {
-  OverlayActions {
-    add: {
-      let view = view.clone();
-      std::rc::Rc::new(move |_, window, cx| {
-        let open = view.read(cx).hooks.open_form.clone();
-        open(view.clone(), window, cx);
-      })
-    },
-    toggle_save: {
-      let view = view.clone();
-      std::rc::Rc::new(move |_, _, cx| {
-        view.update(cx, |view, cx| {
-          view.forward_save = !view.forward_save;
-          cx.notify();
-        });
-      })
-    },
-    remove: {
-      let view = view.clone();
-      std::rc::Rc::new(move |id, _window, cx| {
-        let remove = view.read(cx).hooks.remove_forward.clone();
-        remove(view.clone(), id, cx);
-      })
-    },
   }
 }
 

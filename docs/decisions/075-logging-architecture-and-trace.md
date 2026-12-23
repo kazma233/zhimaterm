@@ -172,3 +172,14 @@ panic hook 在展开前读取本线程的 span 栈，报告新增 `spans:` 段�
 `zhimaterm_trace`，「编排动作」仍是文档与日志行里的机制叫法（同「Agent
 hooks → AI」的口径：只改设置显示名，不改术语层）。入口在设置「基本」页
 （ADR-071 其六：诊断不再单独成栏，本 ADR 原文的「诊断」页即指那里）。
+
+## 修订（2026-12-23，ADR-076）：日志事件随降级收缩
+
+- 自动重连退役，规划器相关日志事件（`reconnect_eligible` / `reconnect_scheduled` /
+  `reconnect_ineligible` / `reconnect_exhausted` / `reconnect_watchdog` /
+  `reconnect_cancelled` / `reconnect_manual`）不再产生；保留手动重连的
+  `reconnect_start` 界面追踪事件。
+- 跳板桥退役，删除 `jump.bridge_exit` 埋点与跳板桥线程名；SSH 分阶段 span
+  （`ssh_open` / `tcp` / `trust` / `auth`）、`ssh.*`、`forward.report` 与本地转发失败
+  日志保留。隐私边界中「私钥路径（目标与跳板两份）」收缩为仅目标私钥路径；秘密/口令
+  仍不落盘，主机名/端口/用户名仍允许出现。

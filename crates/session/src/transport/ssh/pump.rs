@@ -15,14 +15,11 @@ use ssh2::{ErrorCode, Session as SshSession};
 use super::super::Control;
 use super::super::SessionExtras;
 use super::super::Transport;
-use super::super::agent_forward;
-use super::super::forward::{self, ForwardCommand, ForwardSet};
+use super::super::forward::{self, ForwardSet};
 use super::super::monitor::MonitorChannelState;
 use super::super::poll::{Events, PollFd, RawSock, poll_sockets, shutdown_socket};
 use super::super::sftp_task::{RemoteFs, SshRemoteFs, StepOutcome, TransferTask};
-use super::{
-  LangStatus, MONITOR_EVENT_CAPACITY, PIPE_CAPACITY, PUMP_STEP, STALL_TIMEOUT, block_events, is_eagain, retry_brief,
-};
+use super::{MONITOR_EVENT_CAPACITY, PIPE_CAPACITY, PUMP_STEP, STALL_TIMEOUT, block_events, is_eagain, retry_brief};
 use crate::sftp::{
   RemoteEntry, RemoteFileType, SftpCommand, SftpEvent, SftpHandle, TaskId, TaskOutcome, TaskProgress, remote_join,
 };
@@ -122,8 +119,6 @@ enum PumpCommand {
     lines: usize,
     cell_size: (u16, u16),
   },
-  /// 运行中增删转发规则（ADR-038）
-  Forward(ForwardCommand),
   Close,
 }
 
@@ -142,8 +137,6 @@ struct SshControl {
   commands: WakingSender<PumpCommand>,
   state: Arc<Mutex<PumpState>>,
   pump: Option<thread::JoinHandle<()>>,
-  /// 跳板桥（ADR-020）：目标会话收尾时一起关（先停 pump 再 join 桥）。
-  jump: Option<super::jump::JumpGuard>,
 }
 
 impl Control for SshControl {
@@ -161,19 +154,12 @@ impl Control for SshControl {
     Ok(state.exit.clone())
   }
 
-  fn forward(&mut self, command: ForwardCommand) -> Result<()> {
-    let _ = self.commands.try_send(PumpCommand::Forward(command));
-    Ok(())
-  }
-
   fn shutdown(mut self: Box<Self>) {
     // 先让 pump 停：Close 命令入队即唤醒（WakingSender），pump 可能正无限等待
     let _ = self.commands.try_send(PumpCommand::Close);
     if let Some(pump) = self.pump.take() {
       let _ = pump.join();
     }
-    // pump 停稳后再收跳板桥：桥上没有目标会话的流量了，关掉才不丢尾巴
-    self.jump.take();
   }
 }
 
@@ -186,7 +172,7 @@ struct PumpWiring {
   sftp_commands: Receiver<SftpCommand>,
   sftp_events: Sender<SftpEvent>,
   monitor_events: Sender<MonitorEvent>,
-  /// 转发状态事件流：规则状态与 agent 转发失败都从这里上报（ADR-011/012）
+  /// 转发状态事件流：仅本地转发规则的状态与连接数（ADR-011/076）
   forward_events: Sender<ForwardEvent>,
   /// 唤醒的读端：与 socket 一起进 pump 的等待集合。
   wakeup_read: WakeupRead,
@@ -201,9 +187,6 @@ pub(super) fn spawn_pump(
   channel: ssh2::Channel,
   monitor: Result<ssh2::Channel, String>,
   forwards: Vec<ForwardRule>,
-  agent_forward: Result<(), String>,
-  jump: Option<super::jump::JumpGuard>,
-  lang_status: Option<LangStatus>,
   keepalive: Option<Duration>,
   number: usize,
 ) -> Result<Transport> {
@@ -214,8 +197,6 @@ pub(super) fn spawn_pump(
   let (sftp_handle, sftp_events_tx, sftp_events, sftp_rx) = SftpHandle::open(wakeup.clone());
   let (monitor_tx, monitor_rx) = smol::channel::bounded(MONITOR_EVENT_CAPACITY);
   let (forward_events_tx, forward_events_rx) = forward::forward_events_channel();
-  // accept 线程用同一根唤醒管道打断 pump 的等待
-  let forward_wakeup = wakeup.clone();
   let state = Arc::new(Mutex::new(PumpState::default()));
 
   let pump_state = state.clone();
@@ -236,41 +217,14 @@ pub(super) fn spawn_pump(
         forward_events: forward_events_tx.clone(),
         wakeup_read,
       };
-      // agent 转发的接收侧（ADR-012）：回调必须注册在 pump 线程（触发源
-      // 是 pump 自己的 libssh2 调用，登记走 thread_local）。发送侧失败时
-      // 不注册——通道不会被打开，状态直接上报。
-      let agent_forward = match agent_forward {
-        Ok(()) => {
-          // ssh2 的 raw() 返回的是内部互斥锁的 guard：借出裸指针完成注册。
-          // SAFETY: session 由本线程独占（ADR-001），回调只登记指针。
-          let mut raw = session.raw();
-          let raw: *mut libssh2_sys::LIBSSH2_SESSION = &mut *raw;
-          unsafe { agent_forward::register(raw) };
-          Ok(())
-        }
-        Err(reason) => {
-          zhimaterm_base::event!("zhimaterm_session", "ssh.agent_forward_failed", reason = &reason);
-          let _ = wiring
-            .forward_events
-            .try_send(ForwardEvent::AgentForwardFailed { reason });
-          Err(())
-        }
-      };
-      // 转发集合在 pump 线程里建立：bind 与远端监听请求都归 pump 串行（ADR-011）
-      let mut forward = ForwardSet::establish(
-        forwards,
-        wiring.forward_events.clone(),
-        &session,
-        socket,
-        &forward_wakeup,
-      );
+      // 转发集合在 pump 线程里建立：本地监听 bind 归 pump 串行（ADR-011/076）
+      let mut forward = ForwardSet::establish(forwards, wiring.forward_events.clone(), &session, socket);
       let exit = pump_loop(PumpLoop {
         session: &session,
         socket,
         channel,
         monitor,
         forward: &mut forward,
-        agent_forward: agent_forward.is_ok(),
         wiring: &mut wiring,
         keepalive,
       });
@@ -296,7 +250,6 @@ pub(super) fn spawn_pump(
       ),
       state,
       pump: Some(pump),
-      jump,
     }),
     // 连接期附带产物一次装配：lang_status 在连接阶段得出（open 传入），
     // 其余三个通道由 pump 的接线产生
@@ -304,7 +257,6 @@ pub(super) fn spawn_pump(
       sftp: Some((sftp_handle, sftp_events)),
       monitor: Some(MonitorEvents(monitor_rx)),
       forward: Some(crate::ForwardEvents(forward_events_rx)),
-      lang_status,
       probe: None,
       foreground_probe: None,
       shell_pid: None,
@@ -323,7 +275,6 @@ struct PumpLoop<'a> {
   channel: ssh2::Channel,
   monitor: Result<ssh2::Channel, String>,
   forward: &'a mut ForwardSet,
-  agent_forward: bool,
   wiring: &'a mut PumpWiring,
   keepalive: Option<Duration>,
 }
@@ -337,7 +288,6 @@ fn pump_loop(task: PumpLoop<'_>) -> SessionExit {
     channel,
     monitor,
     forward,
-    agent_forward,
     wiring,
     keepalive,
   } = task;
@@ -402,9 +352,6 @@ fn pump_loop(task: PumpLoop<'_>) -> SessionExit {
             Some(rows.saturating_mul(cell_size.1 as u32)),
           );
         }
-        PumpCommand::Forward(command) => {
-          forward.apply(command, session, socket);
-        }
         PumpCommand::Close => closing = true,
       }
     }
@@ -413,7 +360,7 @@ fn pump_loop(task: PumpLoop<'_>) -> SessionExit {
     }
 
     // 2) SFTP 命令：请求-响应型当场回执，任务型注册进任务表（ADR-005）。
-    //    shell 存活与否都要消费，这是 shell 退出后 SFTP 仍可用的通道。
+    //    shell 存活期间始终消费；shell 退出即整个会话结束（ADR-005 最终形态）。
     for _ in 0..SFTP_OPS_PER_ROUND {
       let Ok(command) = sftp_commands.try_recv() else {
         break;
@@ -434,24 +381,6 @@ fn pump_loop(task: PumpLoop<'_>) -> SessionExit {
           reply,
         } => register_task(&mut tasks, &mut next_task_id, sftp_events, reply, |id| {
           TransferTask::download(id, remote, local, overwrite)
-        }),
-        SftpCommand::StartDeleteTree { remote, reply } => {
-          register_task(&mut tasks, &mut next_task_id, sftp_events, reply, |id| {
-            TransferTask::delete_tree(id, remote)
-          })
-        }
-        SftpCommand::StartUploadTree { local, remote, reply } => {
-          register_task(&mut tasks, &mut next_task_id, sftp_events, reply, |id| {
-            TransferTask::upload_tree(id, local, remote)
-          })
-        }
-        SftpCommand::StartDownloadTree {
-          remote,
-          local,
-          overwrite,
-          reply,
-        } => register_task(&mut tasks, &mut next_task_id, sftp_events, reply, |id| {
-          TransferTask::download_tree(id, remote, local, overwrite)
         }),
         SftpCommand::Cancel { task } => {
           if let Some(task) = tasks.iter_mut().find(|t| t.id() == task) {
@@ -476,19 +405,17 @@ fn pump_loop(task: PumpLoop<'_>) -> SessionExit {
               task: task.id(),
               done,
               total,
-              current: task.current_file(),
             }));
           }
           StepOutcome::Finished(outcome) => {
             // 最后一步往往直接返回终态、不再发进度事件，任务行的数字会
-            // 停在倒数第二步（如「完成 · 0 项」 vs 终态「已删除 2 个条目」）。
-            // 收尾前补发一次最终计数：中间进度允许丢，这一发不允许。
+            // 停在倒数第二步；收尾前补发一次最终计数（中间进度允许丢，
+            // 这一发不允许）。
             let (done, total) = task.final_progress();
             let _ = sftp_events.send_blocking(SftpEvent::Progress(TaskProgress {
               task: task.id(),
               done,
               total,
-              current: task.current_file(),
             }));
             finished.push((task.id(), outcome));
           }
@@ -515,30 +442,32 @@ fn pump_loop(task: PumpLoop<'_>) -> SessionExit {
         task.cancel();
       }
     }
-    // 连接僵死检测：任务连续 2 秒无法推进（socket 不就绪），强制关闭会话。
-    // 全部任务先拿到失败终态，session 断开会让 shell 通道一起结束（ADR-001）。
-    if tasks
+    // 传输超时（ADR-076，放宽自原 2 秒僵死）：任务连续 10 秒无进展只让它
+    // 自身失败终态并从任务表移除，不再强制关闭整个 SSH 会话。
+    let stalled: Vec<TaskId> = tasks
       .iter()
-      .any(|task| task.blocked_for().is_some_and(|duration| duration > STALL_TIMEOUT))
-    {
-      for task in tasks.drain(..) {
+      .filter(|task| task.blocked_for().is_some_and(|duration| duration > STALL_TIMEOUT))
+      .map(|task| task.id())
+      .collect();
+    if !stalled.is_empty() {
+      fs.abandon();
+      let mut finished_outcomes = Vec::new();
+      for task in tasks.iter_mut() {
+        if stalled.contains(&task.id()) {
+          let outcome = task.timeout_failure(&mut fs);
+          finished_outcomes.push((task.id(), outcome));
+        }
+      }
+      tasks.retain(|task| !finished_outcomes.iter().any(|(id, _)| *id == task.id()));
+      for (id, outcome) in finished_outcomes {
         zhimaterm_base::event!(
           "zhimaterm_session",
           "sftp.task_finished",
-          task = task.id(),
-          outcome = "failed"
+          task = id,
+          outcome = outcome_kind(&outcome)
         );
-        let _ = sftp_events.send_blocking(SftpEvent::Finished {
-          task: task.id(),
-          outcome: TaskOutcome::Failed("连接无响应，任务被强制终止".to_owned()),
-        });
+        let _ = sftp_events.send_blocking(SftpEvent::Finished { task: id, outcome });
       }
-      return finish_session(
-        session,
-        socket,
-        "SFTP 传输停滞，连接已强制关闭",
-        ExitReason::ConnectionLost,
-      );
     }
 
     // 3) 发送：本轮把待发消息尽量排空，socket 写不动才留下轮。
@@ -631,51 +560,6 @@ fn pump_loop(task: PumpLoop<'_>) -> SessionExit {
     if !forward.is_idle() {
       forward.pump_round(session, socket);
     }
-    // 7b) agent 转发（ADR-012）：回调登记的通道在这里取出并接上本地 agent。
-    //     连不上 agent 只损失该条通道（如实上报一次原因），不影响会话。
-    //     首版 Windows 没有桥接（命名管道无非阻塞轮询）：通道直接关闭并如实报错。
-    if agent_forward {
-      for raw in agent_forward::take_pending() {
-        #[cfg(unix)]
-        {
-          match agent_forward::connect_local_agent() {
-            Ok(stream) => {
-              // SAFETY: 指针来自 take_pending 且未释放。
-              let channel = unsafe { agent_forward::RawChannel::from_raw(raw) };
-              forward.push_agent_conn(channel, stream);
-            }
-            Err(error) => {
-              // SAFETY: 指针尚未被包装；包装后立刻关闭释放，让远端收到通道结束。
-              let mut channel = unsafe { agent_forward::RawChannel::from_raw(raw) };
-              channel.close_and_free();
-              zhimaterm_base::event!(
-                "zhimaterm_session",
-                "ssh.agent_forward_failed",
-                reason = &error.to_string()
-              );
-              let _ = wiring.forward_events.try_send(ForwardEvent::AgentForwardFailed {
-                reason: error.to_string(),
-              });
-            }
-          }
-        }
-        #[cfg(windows)]
-        {
-          // SAFETY: 指针来自 take_pending 且未释放；无桥接可用，立即关闭还给远端。
-          let mut channel = unsafe { agent_forward::RawChannel::from_raw(raw) };
-          channel.close_and_free();
-          zhimaterm_base::event!(
-            "zhimaterm_session",
-            "ssh.agent_forward_failed",
-            reason = "platform_unsupported"
-          );
-          let _ = wiring.forward_events.try_send(ForwardEvent::AgentForwardFailed {
-            reason: "当前平台暂不支持 agent 转发桥接（Windows 支持待补齐，见 ADR-012)".to_owned(),
-          });
-        }
-      }
-    }
-
     // 8) keepalive（ADR-013/073）：到点发一拍；连续 3 个间隔没有任何入向数据
     //    （keepalive 响应、shell 输出都算）判定连接死亡，走与断线同一出路。
     //    EAGAIN（socket 暂时写不动）顺延 1 秒重试，不占预算。关闭时不发心跳。
@@ -809,11 +693,7 @@ fn handle_sftp_command(fs: &mut SshRemoteFs, session: &SshSession, socket: RawSo
       }));
     }
     // 任务型命令由 pump 的任务调度分支处理，走不到这里；回执错误以防调用方挂等
-    SftpCommand::StartUpload { reply, .. }
-    | SftpCommand::StartDownload { reply, .. }
-    | SftpCommand::StartDeleteTree { reply, .. }
-    | SftpCommand::StartUploadTree { reply, .. }
-    | SftpCommand::StartDownloadTree { reply, .. } => {
+    SftpCommand::StartUpload { reply, .. } | SftpCommand::StartDownload { reply, .. } => {
       let _ = reply.send_blocking(Err("任务命令没有进入调度".to_owned()));
     }
     SftpCommand::Cancel { .. } => {}
