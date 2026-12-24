@@ -9,7 +9,7 @@ cargo run --bin zhimaterm   # 开发运行（Rust ≥ 1.98）
 task install                # 构建 release 并安装到当前用户（需 Task）
 ```
 
-首次构建需要 Zig 0.17.x（PATH 或 `ZIG`）编译 vendored 的 libghostty-vt；Windows 还需 Strawberry Perl 以编译 OpenSSL。其余细节见[开发指南](docs/context/development.md)。
+首次构建需要 Zig 0.17.x（PATH 或 `ZIG`）编译 vendored 的 libghostty-vt；Windows 还要 MSVC C++ 生成工具（VS Build Tools）与 NASM（x64；或设 `AWS_LC_SYS_PREBUILT_NASM=1` 改用 crate 内的预编译汇编对象）——SSH 栈的密码学由 vendored 的 aws-lc-sys 编译。不再需要 OpenSSL、Perl 与 CMake。其余细节见[开发指南](docs/context/development.md)。
 
 ## 主要功能
 

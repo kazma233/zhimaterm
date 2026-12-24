@@ -118,3 +118,17 @@
   忽略回执、不阻断连接；本地转发只在连接时按配置建立。
 - pump 删除跳板/agent 转发/即时转发命令与 LANG 状态上报；pump 线程仍独占 libssh2
   会话并串行调度 shell、SFTP、监控、本地转发与任务超时（10 秒只失败该任务，不关闭会话）。
+
+## 修订（2026-12-24，ADR-077）：传输层实现迁到 russh
+
+- 传输层接缝（`Transport` / `Control` / `SessionExtras`）不变；SSH 后端从 libssh2 换成
+  russh。上文「libssh2 会话只归一个线程」「非阻塞 + poll」「平台差异收在 `poll.rs`」
+  三节描述的实现已退役。
+- 会话仍只归一条线程：pump 线程内是 tokio current-thread 运行时，连接期（握手、认证、
+  开 shell）与运行期（shell 读写、监控、转发、SFTP）都在这一条线程上；等待不再是对
+  socket 的 poll，而是各任务自己的异步等待与「会话结束」取消令牌。
+- 认证编排口径不变（显式素材叠加，密码项内先键盘交互后 password）；russh 提供协议级
+  键盘交互与服务端方法列表回执，不再有「借 libssh2 的同步回调」的约束。
+- 主机密钥校验点从「握手返回后查会话」改为 russh 的 `check_server_key` 回调；两段式
+  语义不变（ADR-002/076）。
+- `poll.rs`、唤醒管道与探针二进制随之删除。

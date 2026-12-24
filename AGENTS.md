@@ -11,7 +11,7 @@ ZhimaTerm 是面向开发者的 Rust 桌面终端（macOS/Linux/Windows）：本
 2026-12-10 修订十四）：
 
 ```
-crates/base         zhimaterm-base         叶子与基础层：config_paths / diagnostics / input / theme / wake
+crates/base         zhimaterm-base         叶子与基础层：config_paths / diagnostics / input / theme
                                            （纯数据与语义，零 UI 框架依赖）
 crates/ui           zhimaterm-ui           界面层基础：主题状态 / font / 通用组件 / keys 按键桥
                                            ——gpui 只允许出现在本 crate 与 app
@@ -22,8 +22,8 @@ crates/local        zhimaterm-local        本地终端域：pty / shells / cwd 
 crates/recording    zhimaterm-recording    会话留痕域：任务/操作历史（纯数据模型，
                                            history 模态视图在 app::views）
 crates/session      zhimaterm-session      会话域：协议与内核（worker、scrollback）、传输
-                                           （SSH 协议本体、本地传输、SFTP 任务、转发/监控）、sftp 契约、
-                                           重量级测试（tests/）、ssh-sftp 探针（bin/）
+                                           （SSH 协议本体 per-session pump 线程、本地传输、
+                                           SFTP 任务、转发/监控）、sftp 契约、重量级测试（tests/）
 crates/connections  zhimaterm-connections  SSH 连接管理域：connect / connections / keychain / forward_draft
                                            （不实现 SSH 协议；协议在 zhimaterm-session::transport；
                                            表单实体依赖 gpui——记录的例外，见 ADR-007 修订十四）
@@ -62,6 +62,9 @@ task install                       # 构建release + 按平台做桌面集成（
 `ffi/ghostty-vt-sys`（workspace 成员，FFI 绑定预生成提交）用 Zig 编译 vendored 的 libghostty-vt，
 构建机需要 Zig 0.17.x（自行安装，在 PATH 或设 `ZIG` 环境变量）；
 首次构建联网下载固定源码包（sha256 校验），离线构建设 `GHOSTTY_SOURCE_DIR` 指向本地 Ghostty 源码树。
+SSH 栈的密码学由 vendored 的 aws-lc-sys 编译（[ADR-077](docs/decisions/077-ssh-stack-russh.md)）：
+Windows 上需要 MSVC C++ 生成工具，x64 还需要 NASM（或设 `AWS_LC_SYS_PREBUILT_NASM=1`
+用 crate 内的预编译汇编对象）；不再需要 Perl、OpenSSL 与 CMake。
 
 **收尾检查（改了代码就必须跑）**：`cargo fmt` → `cargo clippy --workspace --all-targets` → `cargo test --workspace`，三项全绿才算改完。
 

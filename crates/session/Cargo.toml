@@ -16,16 +16,20 @@ chrono = "0.4"
 fs2 = "0.4"
 getrandom = "0.3"
 hex = "0.4"
-libssh2-sys = "=0.3.4"
 log = "0.4"
+russh = "=0.67.1"
+russh-sftp = { version = "=4.0.0", features = ["raw-string"] }
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.151"
 sha2 = "0.10"
 smol = "2"
-ssh2 = { version = "=0.9.7", features = ["vendored-openssl", "openssl-on-win32"] }
+# tokio 只在 SSH pump 线程内驱动 russh / russh-sftp（requirements §2），不作为应用运行时。
+# `macros` 是本 crate 自己用的（select! / pin!）：不能靠上游 feature 传递，否则
+# russh 收紧 feature 时失败点会落在业务代码里
+tokio = { version = "=1.55.0", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+tokio-util = { version = "=0.7.20", features = ["rt"] }
 
 [target.'cfg(unix)'.dependencies]
-libc = "0.2"
 socket2 = "0.5"
 
 [target.'cfg(windows)'.dev-dependencies]
@@ -35,7 +39,3 @@ windows-sys = { version = "=0.61.2", features = [
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_Threading",
 ] }
-
-[[bin]]
-name = "zhimaterm-ssh-sftp-probe"
-path = "src/bin/ssh_sftp_probe.rs"

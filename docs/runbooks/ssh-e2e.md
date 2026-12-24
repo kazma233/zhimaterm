@@ -21,6 +21,23 @@ SSH 传输需要一个真实 sshd。这里准备两台**一次性、只监听回
 bash scripts/ssh-e2e-setup-host.sh
 ```
 
+Windows + WSL 无 docker 的机器用等价拓扑（两台 sshd 都在 WSL 内，Windows 侧直连
+`127.0.0.1`）：
+
+```powershell
+wsl -d <distro> -u root -- bash /mnt/c/path/to/scripts/ssh-e2e-setup-wsl.sh
+```
+
+密钥与口令在 WSL 侧 `/tmp/zhimaterm-sshd/` 下（`client_ed25519`、
+`password`，均为 600）。Windows 侧引用时把它们复制到本地可读位置：
+
+```powershell
+wsl -d <distro> -u root -- bash -lc 'install -m 644 /tmp/zhimaterm-sshd/client_ed25519 /mnt/c/tmp/client_ed25519; install -m 644 /tmp/zhimaterm-sshd/password /mnt/c/tmp/e2e_password'
+```
+
+`\\wsl.localhost\<distro>\tmp\zhimaterm-sshd\password` 这类 UNC 路径对 600 权限的文件
+会被拒（Windows 侧的访问身份不是 root），所以走复制这一步。
+
 脚本幂等（重跑先停旧实例、重建容器），末尾自检通过即就绪。配置要点：
 
 - 2222 宿主直跑的公钥 sshd：root 环境（WSL 等）放行公钥登录（`prohibit-password`），普通用户宿主保持 `no`；脚本仍保留 `GatewayPorts yes`（历史兼容；远程 `-R` 转发与对应用例已随 ADR-076 退役，当前用例只需要本地 `-L` 转发）。
@@ -52,6 +69,12 @@ ZHIMATERM_SSH_PASSWORD="$(cat $D/password)" \
 目录一起删（见 §4），口令即失效。
 
 用例自己把 `ZHIMATERM_CONFIG_DIR` 指到临时目录，不会碰真实的主机密钥记录。
+
+2026-12-24（SSH 栈迁移到 russh 后的复跑，Windows 宿主 + WSL 内两台 sshd）：下表 13 项
+一次跑到全绿。迁移没有改动这些用例的驱动面（`Session` / `SftpHandle`），它们就是换栈
+的回归网；结果与数字记在 [ADR-077](../decisions/077-ssh-stack-russh.md) 的验证记录。
+同日收尾修订（取消语义、`RemotePath`、SFTP 预算归属等）之后又完整复跑过一次，同样
+13 项全绿。
 
 覆盖到的行为：
 

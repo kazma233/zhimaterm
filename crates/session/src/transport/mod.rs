@@ -10,15 +10,15 @@ use anyhow::Result;
 pub(super) mod forward;
 pub(super) mod local;
 pub(super) mod monitor;
-pub(crate) mod poll;
 pub(super) mod sftp_task;
 pub(super) mod sftp_temp;
 pub(super) mod ssh;
+
 #[cfg(test)]
-mod tests;
+pub(crate) mod test_stub;
 
 /// 连接建立时就绪的附带产物（SSH 会话才有；本地会话各槽为 None）：worker 经
-/// 控制事件一次性交给 UI。`exit_signal` 不在这里——它是 poll 的唤醒源，
+/// 控制事件一次性交给 UI。`exit_signal` 不在这里——它是本地传输的中断信号源，
 /// 不是事件，由 [`Transport::set_exit_signal`] 单独挂载。
 #[derive(Default)]
 pub(super) struct SessionExtras {

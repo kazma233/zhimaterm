@@ -20,12 +20,10 @@ use gpui::{
   ScrollStrategy, Window, div, px, uniform_list,
 };
 
-use zhimaterm_recording::history::{
-  ProgressUnit, SessionHistory, TaskItem, TaskOutcome, TaskProgress, TaskState, file_name_of,
-};
+use zhimaterm_recording::history::{ProgressUnit, SessionHistory, TaskItem, TaskOutcome, TaskProgress, TaskState};
 use zhimaterm_session::sftp::{
-  RemoteEntry, RemoteFileType, SftpEvent, SftpEvents, SftpHandle, TaskId, TaskOutcome as SftpTaskOutcome,
-  TaskProgress as SftpTaskProgress, remote_join,
+  RemoteEntry, RemoteFileType, RemotePath, SftpEvent, SftpEvents, SftpHandle, TaskId, TaskOutcome as SftpTaskOutcome,
+  TaskProgress as SftpTaskProgress,
 };
 use zhimaterm_ui::WindowAction;
 use zhimaterm_ui::icon;
@@ -48,10 +46,10 @@ pub struct SftpPanelView {
   /// 会话已结束：面板保留外壳但一切操作不可用（SFTP 随会话关闭）
   closed: bool,
   /// 当前浏览的远端目录
-  path: PathBuf,
+  path: RemotePath,
   entries: Vec<RemoteEntry>,
   /// 在当前列表里选中的条目（完整远端路径）
-  selected: Option<PathBuf>,
+  selected: Option<RemotePath>,
   /// 文件列表滚动句柄：键盘选中项滚入视口
   list_scroll: gpui::UniformListScrollHandle,
   loading: bool,
@@ -78,7 +76,10 @@ enum Dialog {
   /// 新建目录
   Mkdir(Entity<TextInput>),
   /// 重命名：输入框预填当前名字
-  Rename { target: PathBuf, input: Entity<TextInput> },
+  Rename {
+    target: RemotePath,
+    input: Entity<TextInput>,
+  },
   /// 传输确认：动什么、到哪去，目标已存在时给出覆盖警示。上传一律先过这一步；
   /// 下载只在目标已存在（覆盖）时过（overwrite 记录提交时传给引擎的覆盖标志）
   ConfirmTransfer {
@@ -87,15 +88,15 @@ enum Dialog {
     overwrite: bool,
   },
   /// 重命名确认：源 → 目标都看得见再动手
-  ConfirmRename { from: PathBuf, to: PathBuf },
+  ConfirmRename { from: RemotePath, to: RemotePath },
   /// 文件/链接删除确认，空目录删除也走它（is_dir 决定提交时用 rmdir 还是 unlink）
-  ConfirmRemove { path: PathBuf, is_dir: bool },
+  ConfirmRemove { path: RemotePath, is_dir: bool },
 }
 
 /// 等覆盖确认后要发起的传输。
 enum PendingTransfer {
-  Upload { local: PathBuf, remote: PathBuf },
-  Download { remote: PathBuf, local: PathBuf },
+  Upload { local: PathBuf, remote: RemotePath },
+  Download { remote: RemotePath, local: PathBuf },
 }
 
 impl SftpPanelView {
@@ -128,7 +129,7 @@ impl SftpPanelView {
       close_panel,
       handle,
       closed: false,
-      path: PathBuf::from("."),
+      path: RemotePath::from("."),
       entries: Vec::new(),
       selected: None,
       list_scroll: gpui::UniformListScrollHandle::default(),
@@ -198,7 +199,7 @@ impl SftpPanelView {
     .detach();
   }
 
-  fn loaded(&mut self, path: PathBuf, result: Result<Vec<RemoteEntry>, String>, cx: &mut Context<Self>) {
+  fn loaded(&mut self, path: RemotePath, result: Result<Vec<RemoteEntry>, String>, cx: &mut Context<Self>) {
     self.loading = false;
     match result {
       Ok(mut entries) => {
@@ -210,7 +211,7 @@ impl SftpPanelView {
         self.selected = None;
         self.list_scroll.scroll_to_item(0, ScrollStrategy::Top);
       }
-      Err(error) => self.fail(format!("读取 {} 失败：{error}", path.display()), cx),
+      Err(error) => self.fail(format!("读取 {path} 失败：{error}"), cx),
     }
     cx.notify();
   }
@@ -229,10 +230,10 @@ impl SftpPanelView {
   }
 
   fn go_up(&mut self, cx: &mut Context<Self>) {
-    let Some(parent) = self.path.parent().filter(|parent| !parent.as_os_str().is_empty()) else {
+    let Some(parent) = self.path.parent() else {
       return;
     };
-    self.path = parent.to_path_buf();
+    self.path = parent;
     self.entries.clear();
     self.selected = None;
     self.refresh(cx);
@@ -380,7 +381,8 @@ impl SftpPanelView {
       self.fail("只支持上传单个文件（目录上传已随 ADR-076 退役）".into(), cx);
       return;
     }
-    let remote = remote_join(&self.path, &file_name_of(&local));
+    // 本地文件名按原始字节当远端名字用：非 UTF-8 的本地名字也要能原样落地
+    let remote = self.path.join(RemotePath::name_of(&local));
     self.confirm_transfer(PendingTransfer::Upload { local, remote }, cx);
   }
 
@@ -427,7 +429,7 @@ impl SftpPanelView {
     match dialog {
       Dialog::Mkdir(input) => match clean_name(input.read(cx).text()) {
         Ok(name) => {
-          let target = remote_join(&self.path, &name);
+          let target = self.path.join(name.as_bytes());
           let handle = self.handle.clone();
           cx.spawn(async move |this, cx| {
             let result = handle.mkdir(&target, 0o755).await;
@@ -587,13 +589,13 @@ impl SftpPanelView {
     cx.spawn(async move |this, cx| {
       let (started, label, unit) = match &action {
         PendingTransfer::Upload { local, remote } => (
-          handle.start_upload(local, remote, overwrite).await,
-          TaskItem::label("上传", local, remote),
+          handle.start_upload(local, remote.clone(), overwrite).await,
+          TaskItem::label("上传", local.display(), remote),
           ProgressUnit::Bytes,
         ),
         PendingTransfer::Download { remote, local } => (
-          handle.start_download(remote, local, overwrite).await,
-          TaskItem::label("下载", remote, local),
+          handle.start_download(remote.clone(), local.clone(), overwrite).await,
+          TaskItem::label("下载", remote, local.display()),
           ProgressUnit::Bytes,
         ),
       };
@@ -665,9 +667,15 @@ impl SftpPanelView {
 
   /// 请求-响应型删除（单文件/空目录）没有任务与进度，结果直接以终态落历史，
   /// 与任务型操作共用一份「本次操作历史」；成功失败都记，失败原因要可追溯。
-  fn record_delete_outcome(&mut self, label: String, path: &Path, result: &Result<(), String>, cx: &mut Context<Self>) {
+  fn record_delete_outcome(
+    &mut self,
+    label: String,
+    path: &RemotePath,
+    result: &Result<(), String>,
+    cx: &mut Context<Self>,
+  ) {
     let state = match result {
-      Ok(()) => TaskState::Completed(format!("已删除 {}", path.display())),
+      Ok(()) => TaskState::Completed(format!("已删除 {path}")),
       Err(error) => TaskState::Failed(format!("删除失败：{error}")),
     };
     self.history.update(cx, |operations, cx| {
@@ -1444,14 +1452,17 @@ fn clean_name(name: &str) -> Result<String, String> {
   Ok(name.to_owned())
 }
 
-/// 同目录下的新路径：重命名用。
-fn sibling_path(from: &Path, new_name: &str) -> PathBuf {
-  from.with_file_name(new_name)
+/// 同目录下的新路径：重命名用。父目录保持原始字节，只换最后一段。
+fn sibling_path(from: &RemotePath, new_name: &str) -> RemotePath {
+  match from.parent() {
+    Some(parent) => parent.join(new_name.as_bytes()),
+    None => RemotePath::from(new_name),
+  }
 }
 
 /// 删除类操作的标签：没有目标一侧，不拼「→」。
-fn delete_label(kind: &str, path: &Path) -> String {
-  format!("{kind} {}", path.display())
+fn delete_label(kind: &str, path: &RemotePath) -> String {
+  format!("{kind} {path}")
 }
 
 fn home_dir() -> PathBuf {
@@ -1462,15 +1473,15 @@ fn home_dir() -> PathBuf {
 
 fn target_display(action: &PendingTransfer) -> String {
   match action {
-    PendingTransfer::Upload { remote, .. } => remote.display().to_string(),
+    PendingTransfer::Upload { remote, .. } => remote.display().into_owned(),
     PendingTransfer::Download { local, .. } => local.display().to_string(),
   }
 }
 
 /// 上传确认的正文：完整「动作 源 → 目标」。动什么、动到哪，确认前都要看得见。
 /// 下载不经这里——目的地由原生对话框选定，目标不存在时选完即开始。
-fn upload_message(local: &Path, remote: &Path) -> String {
-  format!("上传 {} → {}？", local.display(), remote.display())
+fn upload_message(local: &Path, remote: &RemotePath) -> String {
+  format!("上传 {} → {remote}？", local.display())
 }
 
 /// 覆盖确认的正文：目标已存在（上传看远端、下载看本地），带上可从本地
@@ -1492,14 +1503,14 @@ mod tests {
     PendingTransfer, clean_name, format_permissions, format_size, next_selection, overwrite_message, progress_text,
     sibling_path, sort_entries, upload_message,
   };
-  use std::path::{Path, PathBuf};
+  use std::path::Path;
   use zhimaterm_recording::history::ProgressUnit;
-  use zhimaterm_session::sftp::{RemoteEntry, RemoteFileType};
+  use zhimaterm_session::sftp::{RemoteEntry, RemoteFileType, RemotePath};
 
   fn entry(name: &str, file_type: RemoteFileType) -> RemoteEntry {
     RemoteEntry {
       name: name.to_owned(),
-      path: PathBuf::from(format!("/remote/{name}")),
+      path: RemotePath::from(format!("/remote/{name}")),
       file_type,
       size: Some(1),
       perm: None,
@@ -1575,15 +1586,15 @@ mod tests {
   #[test]
   fn rename_targets_a_sibling() {
     assert_eq!(
-      sibling_path(Path::new("/remote/old.txt"), "new.txt"),
-      PathBuf::from("/remote/new.txt")
+      sibling_path(&RemotePath::from("/remote/old.txt"), "new.txt"),
+      RemotePath::from("/remote/new.txt")
     );
   }
 
   #[test]
   fn transfer_confirmations_say_what_and_where() {
     let local = Path::new("/local/report.tar.gz");
-    let remote = PathBuf::from("/remote/report.tar.gz");
+    let remote = RemotePath::from("/remote/report.tar.gz");
     assert_eq!(
       upload_message(local, &remote),
       "上传 /local/report.tar.gz → /remote/report.tar.gz？"

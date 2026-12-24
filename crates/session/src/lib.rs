@@ -1,5 +1,5 @@
 //! 会话域：命令/事件协议、会话内核与传输层。本地 Shell 与 SSH 共用同一套
-//! 协议，差异只体现在传输层（见 `transport`）；SSH 协议本体（libssh2 会话、
+//! 协议，差异只体现在传输层（见 `transport`）；SSH 协议本体（russh 会话、
 //! 认证、pump 与 SFTP 任务）在 `transport::ssh` 与 `transport::sftp_task`，
 //! 连接的表单/保存/钥匙串在 `zhimaterm-connections`。
 //!

@@ -53,3 +53,10 @@ requirements.md 的「Ed25519/RSA 私钥认证」与 ed25519 主机密钥校验�
 - [ADR-004](004-ssh-session-transport.md)：SSH 传输层与 libssh2 路线
 - [ADR-002](002-ssh-and-sftp-safety.md)：主机密钥信任与 ed25519 相关安全规则
 - [runbooks/ssh-e2e.md](../runbooks/ssh-e2e.md)
+
+## 退役（2026-12-24，[ADR-077](077-ssh-stack-russh.md)）
+
+SSH 传输层迁移到 russh 之后，构建不再需要 OpenSSL 与 Strawberry Perl，本决策的「跟随
+WezTerm 模式」与「不迁移 russh」两条不再适用。Windows 上的 ed25519 支持改由 russh 默认的
+aws-lc-rs 后端承担（构建只需 C 编译器）。当时否决 russh 的依据（Tabby 迁移回归）在
+2026-12 的核对中仍然存在，但性质更清楚，见 ADR-077 的背景与「上游已知问题与规避」。

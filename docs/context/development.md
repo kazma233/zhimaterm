@@ -8,7 +8,6 @@
 
 - 开发运行：`cargo run --bin zhimaterm`——启动可交互的本地终端（左侧栏多会话，支持的全部交互见功能行为说明）。
 - 安装到当前用户：`task install`（先构建 release，再按平台做桌面集成：Linux 装进 `~/.local`、macOS 组装 .app 到 `~/Applications`、Windows 注册开始菜单）；卸载 `task uninstall`。
-- `cargo run -p zhimaterm-session --bin zhimaterm-ssh-sftp-probe`：验证单条 SSH session 中非阻塞 Shell 与 SFTP 的交替推进。该命令只使用 SSH Agent，且要求显式设置 `ZHIMATERM_SSH_ADDR`、`ZHIMATERM_SSH_USER` 和 `ZHIMATERM_SSH_HOST_KEY_SHA256`。不会读取、保存或打印密码、私钥或 `known_hosts`。
 - 构建依赖：ghostty 终端后端（[ADR-051](../decisions/051-ghostty-vt-backend.md)）经仓内
   `ffi/ghostty-vt-sys`（workspace 成员）用 Zig 编译 vendored 的 libghostty-vt，需要 Zig 0.17.x
   （PATH 或 `ZIG` 环境变量，自行安装）；首次构建联网下载 `GHOSTTY.lock` 固定的源码包
@@ -17,6 +16,12 @@
   [runbooks/ghostty-bindings](../runbooks/ghostty-bindings.md)。运行时验证：
   macOS 实测（ADR-051 时代）+ Windows 实机（2026-11-21，探针三内核对照 +
   日常使用，见 platform-verification）；Linux 待验证（ADR-060 步骤 2）。
+- 另一项构建期原生依赖是 SSH 栈的密码学：vendored aws-lc-sys 走 cc 构建器编译 C，
+  Windows 上需要 MSVC C++ 生成工具；x64 还需要 NASM（或设
+  `AWS_LC_SYS_PREBUILT_NASM=1` 用 crate 内的预编译汇编对象，见
+  [ADR-077](../decisions/077-ssh-stack-russh.md)）。**不需要 CMake**（只在强制
+  `AWS_LC_SYS_CMAKE_BUILDER=1`、bindgen / FIPS 或 `NO_ASM` 时才走 cmake 构建器）。
+  不再需要 OpenSSL 与 Perl。
 
 ## 依赖选择与构建约束
 
@@ -30,8 +35,9 @@ manifest 保持纯声明，不写选型说明；新增或更换依赖时同步�
   跟进；`rust-version` 仍是“最低能用什么构建”。换 stable 大版本时先在本机验证
   `cargo test --workspace` 全绿。
 - 需要可复现的 crate 用精确 pin：`gpui =0.3.0`、`gpui_platform =0.3.0`、
-  `serde =1.0.229`、`serde_json =1.0.151`、`ssh2 =0.9.7`、`libssh2-sys =0.3.4`、
-  `windows-sys =0.61.2`、`windows-registry =0.6.1`。
+  `serde =1.0.229`、`serde_json =1.0.151`、`russh =0.67.1`、`russh-sftp =4.0.0`、
+  `tokio =1.55.0`、`tokio-util =0.7.20`、`windows-sys =0.61.2`、
+  `windows-registry =0.6.1`。
 - debug 构建不覆盖依赖的优化级别：全部依赖使用 Cargo 默认 `opt-level = 0`。
   之前为 debug 下 gpui 的 DirectWrite 整形开销加过 `[profile.dev.package."*"]
   opt-level = 2`，现按默认构建保留可诊断性与更短的增量编译；若 cat 满屏场景
@@ -42,9 +48,9 @@ manifest 保持纯声明，不写选型说明；新增或更换依赖时同步�
 
 - `zhimaterm-base`
   - `anyhow`：配置路径的错误链；`chrono`/`log`：diagnostics 的运行日志与
-    panic 报告（ADR-068）；`smol`：`wake::WakingSender` 的通道；
-    `serde`/`serde_json`：配置解析与序列化。
-  - Unix `libc`：唤醒管道的自管道。
+    panic 报告（ADR-068）；`serde`/`serde_json`：配置解析与序列化。
+  - 无异步运行时与系统调用依赖：随 SSH 栈迁移，原先服务 poll 的唤醒管道
+    （`wake`）连同 `smol`、Unix `libc` 一起删除（ADR-077）。
 - `zhimaterm-ui`
   - `zhimaterm-base`：主题纯数据与输入语义类型。
   - `gpui`：通用组件、浮层栈、文本输入与进程级主题状态；gpui 只允许出现
@@ -72,21 +78,23 @@ manifest 保持纯声明，不写选型说明；新增或更换依赖时同步�
     （ADR-007 修订十四）。
 - `zhimaterm-session`
   - `zhimaterm-base`/`zhimaterm-terminal`/`zhimaterm-local`：配置路径、终端模型与本地传输。
-  - `ssh2`（`vendored-openssl`、`openssl-on-win32`）与 `libssh2-sys`：SSH
-    传输（ADR-004）；与探针同一版本。0.3.4 带的 libssh2 1.11.2 快照默认禁用
-    遗留算法（ssh-rsa/SHA1 签名、SHA1 kex、hmac-sha1/md5 MAC、3DES/RC4/
-    Blowfish/CAST、DSA、MD5-PEM 私钥），换来 5 条 GHSA 服务端输入安全修复、
-    agent 通路加固与 ML-KEM 混合 kex（vendored OpenSSL 3.6 满足其 ≥3.5 前置）；
-    ed25519 与 RSA（sha2）不受影响，只影响约 OpenSSH <7.3 的老设备连接。
-  - `smol`：通道与等待；`anyhow`：错误链；`chrono`/`serde_json`：回滚格式；
-    `log`：会话生命周期与 worker panic 的进程日志（ADR-068）；`base64`/`hex`/
-    `sha2`/`getrandom`：Agent 会话记录的 token 与 MAC（ADR-069）；`fs2`：hook
-    状态文件锁。
-  - Unix `libc`：`poll.rs` 的多路等待；`socket2`：本地转发监听 socket 在 bind 前设
-    `SO_REUSEADDR`（手动重连/下次连接同端口重建不被 TIME_WAIT 挡住；
-    Windows 不设，避免端口劫持）。
-  - `src/bin/ssh_sftp_probe.rs` 探针归本 crate，按 `#[path]` 复用
-    `poll.rs` 并直接链接 `ssh2`/`libssh2-sys`。
+  - `russh`（默认 feature，含 `aws-lc-rs` 与 `flate2`）与 `russh-sftp`
+    （`raw-string`）：SSH/SFTP 传输（ADR-004/077）。纯 Rust 协议栈 + vendored
+    aws-lc-sys 做密码学（Windows 要 MSVC C++ 工具链，x64 还要 NASM 或
+    `AWS_LC_SYS_PREBUILT_NASM=1`；不需要 CMake），不再需要 OpenSSL 与 Perl
+    （ADR-006 修订）。遗留算法默认关闭（3DES/RC4/DSA/sha1 MAC 等），ed25519 与
+    RSA（sha2）可用。
+  - `tokio`（`rt`/`net`/`time`/`io-util`/`sync`/`macros`）与 `tokio-util`（`rt`）：
+    只在每个 SSH 会话的 pump 线程内驱动 russh 与传输任务，不是应用运行时
+    （ADR-001 修订）；UI 与 worker 仍用 `smol`。`macros` 是本 crate 自己用的
+    （`select!`）：不能靠上游 feature 传递，否则 russh 收紧 feature 时失败点会落在
+    业务代码里。
+  - `smol`：worker/UI 的通道与等待；`anyhow`：错误链；`chrono`/`serde_json`：
+    回滚格式；`log`：会话生命周期与 worker panic 的进程日志（ADR-068）；
+    `base64`/`hex`/`sha2`/`getrandom`：Agent 会话记录的 token 与 MAC（ADR-069）；
+    `fs2`：hook 状态文件锁。
+  - Unix `socket2`：本地转发监听 socket 在 bind 前设 `SO_REUSEADDR`（手动重连/
+    下次连接同端口重建不被 TIME_WAIT 挡住；Windows 不设，避免端口劫持）。
   - dev `gpui`（`test-support`）。
 - `zhimaterm-connections`
   - `keyring`（`apple-native`、`windows-native`、`sync-secret-service`）：
@@ -152,7 +160,7 @@ crates/ui           zhimaterm-ui           界面层基础（gpui 只允许出�
 crates/terminal     zhimaterm-terminal     终端模型（零 gpui 直接引用）
 crates/local        zhimaterm-local        本地终端域（PTY/Shell/WSL/探针）
 crates/recording    zhimaterm-recording    会话留痕域（任务/操作历史）
-crates/session      zhimaterm-session      会话域：内核、传输（SSH 协议/SFTP）、重量级测试与探针
+crates/session      zhimaterm-session      会话域：内核、传输（SSH 协议/SFTP）、重量级测试
 crates/connections  zhimaterm-connections  SSH 连接管理域（不实现 SSH 协议）
 crates/app          zhimaterm-app          外壳与视图（workspace 唯一 bin，bin 名 zhimaterm）
 ```
@@ -161,7 +169,7 @@ crates/app          zhimaterm-app          外壳与视图（workspace 唯一 bi
 ui → base`；`session → local`（只依赖 base，机制保持叶子地位）；`recording`
 是只被 app 消费的叶域（操作记录模型）。gpui 只出现在 `ui` 与 `app`；
 `connections` 的表单实体保留 gpui（记录在案的例外，ADR-007 修订十四）。
-app 另可用全部 crate。SSH 协议本体（libssh2 会话、认证、pump）在
+app 另可用全部 crate。SSH 协议本体（russh 会话、认证、pump）在
 `zhimaterm-session` 的 `transport::ssh`，连接的表单/保存/钥匙串在
 `zhimaterm-connections`。
 
@@ -178,8 +186,6 @@ diagnostics/                进程诊断（ADR-068，架构口径 ADR-075）：�
   files.rs                  诊断文件的命名与保留
 input.rs                   终端输入语义的纯数据类型：KeyInput、鼠标手势、滚轮方向；
                            gpui 事件桥与快捷键表在 zhimaterm-ui::keys（ADR-007 修订十四）
-wake.rs                    唤醒管道：WakeupHandle/WakeupRead/wakeup_pair 与 WakingSender；
-                           std+libc 自包含，SFTP 与会话传输共用（断开 sftp → session 反向边）
 theme/                     配色方案、内置主题表与 UI token 推导的纯数据（ADR-022）；
                            零 gpui——进程级主题状态（init/current/tokens/set_theme）
                            在 zhimaterm-ui::theme
@@ -262,20 +268,21 @@ program_resume.rs          OSC 7577 程序恢复报告：接线扫描骨架，MA
 osc.rs                     OSC 增量扫描骨架：按前缀剥序列、跨分片保留半截前缀、超长丢弃（7577 与 7 共用）
 osc7.rs                    OSC 7 cwd 上报：接线扫描骨架，file URI 解析为绝对目录（ADR-070）
 scrollback.rs              本地格回滚持久化：版本化 JSONL 与旧格式回退、文件命名契约（ADR-039/040）
-sftp.rs                    SFTP 契约：SftpHandle 命令句柄、任务事件流、远端条目模型
-transport/                 传输后端：本地 PTY、SSH 多路复用 pump、本地端口转发、远端监控
-transport/ssh/             SSH 传输（libssh2，ADR-004 修订拆分）：连接装配、两段式主机信任与认证、pump
+sftp.rs                    SFTP 契约：SftpHandle 命令句柄、任务事件流、远端条目与远端路径（RemotePath）
+transport/                 传输后端：本地 PTY、SSH pump 线程、本地端口转发、远端监控
+transport/ssh/             SSH 传输（russh，ADR-004 修订拆分 / ADR-077）：连接装配与跨文件共享的
+                           连接原语（mod.rs）、russh 回调适配与客户端配置（auth/mod.rs）、
+                           known_hosts 比对与落盘（auth/host_trust.rs）、认证编排
+                           （auth/login.rs）、SFTP 子系统（sftp.rs）、pump 线程（pump.rs）
 transport/local.rs         本地 PTY 传输（默认/用户指定 Shell 与 WSL 分发版的子进程命令）
-transport/sftp_task.rs     SFTP 任务引擎（单文件上传/下载状态机 + RemoteFs 抽象，ADR-076）
+transport/sftp_task.rs     SFTP 任务引擎（单文件上传/下载状态机、驱动层与 RemoteFs 抽象，ADR-076/077）
 transport/sftp_temp.rs     传输临时文件策略（新文件上传/本地下载的提交与清理）
-transport/forward.rs       本地端口转发：非阻塞监听、通道↔socket 桥接（ADR-011/076）
+transport/forward.rs       本地端口转发：监听任务与双向搬运（ADR-011/076）
 transport/monitor.rs       远端监控采集：exec 通道脚本、计数器差值（CPU/内存/磁盘/网速）
-transport/poll.rs          SSH 跨平台等待原语：fd+poll（Unix）/ RawSocket+WSAPoll（Windows）；
-                           保持 std+libc 自包含，探针二进制按 `#[path]` 复用
+transport/test_stub.rs     传输层单测共用的内存远端桩与本地临时文件（仅测试）
 tests/support.rs           会话测试共享驱动层：spawn/wait/type_line 的唯一实现
 tests/session_e2e.rs       会话端到端：输入、选区、查询应答、SSH/SFTP 全链路（门控）
 tests/perf_acceptance.rs   阶段 4 性能与资源验收（门控，见 runbooks/perf-acceptance.md）
-bin/ssh_sftp_probe.rs      SSH/SFTP 非阻塞探针（诊断工具，按 `#[path]` 复用 poll.rs）
 ```
 
 ### SSH 连接管理域（`crates/connections/src/`）

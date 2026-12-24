@@ -56,9 +56,10 @@ pub enum TaskState {
 }
 
 impl TaskItem {
-  /// 运行中任务区显示的完整标签「动作 源 → 目标」。
-  pub fn label(kind: &str, from: &std::path::Path, to: &std::path::Path) -> String {
-    format!("{kind} {} → {}", from.display(), to.display())
+  /// 运行中任务区显示的完整标签「动作 源 → 目标」。两端各自可显示即可：
+  /// 本地端是 `Path::display()`，远端端是 `RemotePath` 的展示形态。
+  pub fn label(kind: &str, from: impl std::fmt::Display, to: impl std::fmt::Display) -> String {
+    format!("{kind} {from} → {to}")
   }
 
   pub fn apply_progress(&mut self, progress: &TaskProgress) {

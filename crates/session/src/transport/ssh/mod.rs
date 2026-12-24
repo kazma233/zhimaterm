@@ -1,41 +1,48 @@
-//! SSH 传输：pump 线程独占 libssh2 会话，照看 shell 通道与 SFTP 子系统。
+//! SSH 传输：pump 线程独占 russh 会话，照看 shell 通道、SFTP 子系统、远端监控与
+//! 本地转发（ADR-004/077）。
 //!
-//! libssh2 的会话不是线程安全的，因此会话对象、通道、SFTP 与所有 libssh2 调用都收在
-//! 一个线程里：它用非阻塞模式配合对 socket 的 poll，在一条线程内同时照看 shell 收发、
-//! 尺寸变化、结束检测与 SFTP 命令。worker 与 UI 只看到读端、写端、控制端与 SFTP 句柄，
-//! 不需要知道这些细节。
+//! 每个会话一条线程，线程内是一个 tokio current-thread 运行时：russh 会话、通道与
+//! 全部传输任务只在它上面被驱动。**运行时的创建、连接期与运行期都在同一条线程上**——
+//! 运行时跨线程搬移会让它的 IO / 定时器驱动留在旧线程，会话从此再也收不到数据
+//! （写出正常、读入永久挂起），这是实测过的坑，不要再把连接期搬回 worker 线程。
 //!
-//! poll 只能等 fd，唤不醒 smol 通道，所以另有一根唤醒管道（`WakeupHandle`）：任何把
-//! 工作交给 pump 的生产者入队后往管道写一字节，pump 就能在同一个 poll 里被命令、
-//! resize、关闭与 SFTP 操作立刻打断——空闲时 poll 无限等待，真零唤醒、零轮询。
+//! 连接期需要用户确认主机密钥时，pump 线程经通道把请求交给 worker（`ConnectAsks`），
+//! worker 答复后 pump 继续；worker 在这段等待里照常消化会话命令。
 //!
-//! 生命周期按 ADR-005：远端 shell 通道 EOF 即结束整个会话（SFTP 一并关闭）；
-//! 会话也随用户关闭、socket 断开或 keepalive 判死而结束。
-
+//! 生命周期按 ADR-005：远端 shell 通道结束即结束整个会话（SFTP 一并关闭）；会话也随
+//! 用户关闭、socket 断开或 keepalive 判死而结束。
 //!
-//! 目录分界（ADR-004 修订）：本文件是 open 编排与跨文件共享的连接原语
-//! ——连接预算、connect_tcp、retry/retry_brief、poll_socket 等共享件；
-//! 认证与主机信任在 `auth`，pump 与 SFTP 分发在 `pump`。
+//! 目录分界（ADR-004 修订）：本文件是 open 编排与跨文件共享的连接原语——连接预算、
+//! connect_tcp、within；认证与主机信任在 `auth`，SFTP 在 `sftp`，pump 与传输任务在
+//! `pump`。
 
 mod auth;
 mod pump;
+mod sftp;
 
-/// 认证与共享原语清单。
-pub(super) use auth::authenticate;
-use pump::spawn_pump;
-
+use std::future::Future;
 use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use ssh2::{BlockDirections, ErrorCode, Session as SshSession};
+use russh::{Channel, ChannelMsg, client};
+use smol::channel::{Receiver, Sender};
 
 use super::ConnectAsks;
 use super::Transport;
-use super::monitor::MONITOR_SCRIPT;
-use super::poll::{Events, PollFd, RawSock, as_raw_sock, poll_sockets};
 use crate::SshTarget;
+use auth::{HandlerFindings, HostCheck, HostTrust};
+// 主机回调类型：`forward` / `monitor` / `sftp` 都把它挂在句柄类型上
+pub(in crate::transport) use auth::SessionHandler;
+
+/// 连接期的产物：会话句柄、已启动的 shell 通道与回调留下的旁路结论。
+/// 整组交给 pump 的主循环，此后只在它上面被驱动。
+pub(super) struct Established {
+  pub handle: std::sync::Arc<client::Handle<SessionHandler>>,
+  pub shell: Channel<client::Msg>,
+  pub findings: HandlerFindings,
+}
 
 /// 连接的整体预算（ADR-013/073/076）：TCP + 握手 + 认证 + 开通道 + PTY + shell
 /// 共用一份截止时间；两段式主机信任等待用户确认的时间从预算里扣除
@@ -72,30 +79,11 @@ impl ConnectBudget {
   }
 }
 
-/// 监控通道建立的独立短上限：监控是可牺牲的增强（打不开只损失底栏数据），
-/// 远端对 exec 通道限速时也不能把早已就绪的 shell 拖到整体预算耗尽。
-const MONITOR_OPEN_BUDGET: Duration = Duration::from_secs(5);
 /// 认证方式查询的独立短上限：它只是"查不到就都试"的优化，慢服务器
 /// （惩罚策略挂起请求）不值得为它耗掉预算。
 const AUTH_METHODS_TIMEOUT: Duration = Duration::from_secs(5);
 /// 单个地址的 TCP 连接超时上限（连接级预算之内：多地址逐一尝试，各自计时）。
 const TCP_CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
-/// 唤醒管道退化（写端全关，已无法被打断）时的兜底轮拍上限。
-const PUMP_STEP: Duration = Duration::from_millis(50);
-/// 待发与待收队列深度：满了就背压，不无限堆内存。
-const PIPE_CAPACITY: usize = 64;
-/// SFTP 目录命令的完成上限：一次网络往返量级的操作，超时报错；
-/// 慢网络下最坏占用 pump 这么久，期间 shell 交互同级延迟（ADR-005 已记录该取舍）。
-pub(super) const SFTP_OP_TIMEOUT: Duration = Duration::from_secs(5);
-/// 传输任务连续无进展（socket 不就绪）的超时上限（ADR-076 放宽自 2 秒）：
-/// 超时只让该任务失败终态，不强制关闭会话。
-const STALL_TIMEOUT: Duration = Duration::from_secs(10);
-/// env 请求（LANG，ADR-019；COLORTERM，ADR-032）共用的独立预算：libssh2 以 want_reply
-/// 发送并等回包，病态服务器不回时最多拖这么久——只损失 env 下发，不侵占 shell 的连接预算。
-const LANG_ENV_BUDGET: Duration = Duration::from_secs(5);
-/// 监控事件队列深度：样本是 2 秒一拍的瞬态数据，满时丢弃等下一拍即可，
-/// 不能为它背压 pump（那会拖住 shell 交互）。
-const MONITOR_EVENT_CAPACITY: usize = 8;
 
 /// 主机密钥的确认请求：ADR-002 要求显示算法与 SHA-256 指纹。
 /// `changed` 区分首次信任与「已记录主机的密钥变化」——后者是更强的警示。
@@ -108,6 +96,24 @@ pub struct TrustRequest {
   pub changed: bool,
 }
 
+/// pump 线程 → worker 的连接期消息。
+pub(super) enum ConnectEvent {
+  /// 未知/变化的主机密钥：worker 把请求交给 UI，再把答案送回。
+  Trust(TrustRequest),
+  /// 连接就绪，传输层交给 worker。
+  Ready(Box<Transport>),
+  /// 连接失败（含用户拒绝信任）。
+  Failed(anyhow::Error),
+}
+
+/// 一次连接尝试的结果：会话就绪，或被主机信任校验拦下。
+enum Handshake {
+  Ready(Established),
+  Trust(HostTrust),
+}
+
+/// 打开一个 SSH 会话：pump 线程负责运行时、连接期与运行期，worker 只在这段等待里
+/// 代答主机密钥确认，然后把传输层拿走。
 pub(super) fn open(
   target: &SshTarget,
   columns: usize,
@@ -115,89 +121,231 @@ pub(super) fn open(
   number: usize,
   asks: &mut dyn ConnectAsks,
 ) -> Result<Transport> {
-  let behavior = &target.behavior;
-  // 连接全程一个 span：阶段原语（tcp / trust / auth）各自再入栈，退出行的
-  // elapsed 把「时间花在哪个阶段」直接摆出来；失败时错误链也带着阶段链
-  let _open = zhimaterm_base::span!("zhimaterm_session", "ssh_open");
-  let mut budget = ConnectBudget::new(behavior.connect_timeout);
+  let (events_tx, events_rx) = smol::channel::bounded(2);
+  let (answers_tx, answers_rx) = smol::channel::bounded(1);
+  // pump 线程退出时发一次，收尾（Control::shutdown）据此确认运行时已释放
+  let (finished_tx, finished_rx) = smol::channel::bounded(1);
+  pump::spawn(
+    target.clone(),
+    columns,
+    lines,
+    number,
+    events_tx,
+    answers_rx,
+    finished_tx,
+    finished_rx,
+  )?;
 
   loop {
-    let tcp = connect_tcp(&target.host, target.port, budget.deadline())?;
-    tcp.set_nonblocking(true).context("设置 SSH socket 为非阻塞失败")?;
-    let socket = as_raw_sock(&tcp);
-
-    let mut session = SshSession::new().context("创建 libssh2 会话失败")?;
-    session.set_tcp_stream(tcp);
-    session.set_blocking(false);
-    // 压缩必须在握手前设置（libssh2 的 method preference 在握手时确定）
-    session.set_compress(behavior.compression);
-
-    // 第一段预算：TCP 已连上后的握手。两段式主机信任（ADR-076）：未知/变化的
-    // 密钥先在连接外等用户确认，再重连；等待期间仍暂停连接预算。
-    retry(&mut session, socket, budget.deadline(), "SSH 握手", |session| {
-      session.handshake()
-    })?;
-    zhimaterm_base::event!("zhimaterm_session", "ssh.handshake_done");
-    if let Some(trust) = auth::verify_host_key(&session, target)? {
-      drop(session);
-      budget.pause();
-      let accepted = asks.trust(trust.request.clone())?;
-      budget.resume();
-      auth::apply_host_trust(target, &trust, accepted)?;
-      continue;
+    match smol::block_on(events_rx.recv()) {
+      Ok(ConnectEvent::Trust(request)) => {
+        let accepted = asks.trust(request)?;
+        // 用户答复期间会话可能已被关闭：送不进去就等于取消，pump 侧按断连收尾
+        let _ = answers_tx.send_blocking(accepted);
+      }
+      Ok(ConnectEvent::Ready(transport)) => return Ok(*transport),
+      Ok(ConnectEvent::Failed(error)) => return Err(error),
+      Err(_) => bail!("SSH pump 线程提前退出"),
     }
-
-    authenticate(&mut session, socket, &mut budget, target)?;
-
-    let mut channel = retry(&mut session, socket, budget.deadline(), "打开 SSH 通道", |session| {
-      session.channel_session()
-    })?;
-    zhimaterm_base::event!("zhimaterm_session", "ssh.channel_open");
-    let cols = columns.min(u32::MAX as usize) as u32;
-    let rows = lines.min(u32::MAX as usize) as u32;
-    retry(&mut session, socket, budget.deadline(), "申请远端 PTY", |_| {
-      channel.request_pty(&behavior.term, None, Some((cols, rows, 0, 0)))
-    })?;
-    zhimaterm_base::event!("zhimaterm_session", "ssh.pty_ready");
-    // 客户端 locale（ADR-019 修订）与真彩声明（ADR-032）：env 请求必须先于 shell
-    // （pty → env → shell，与 OpenSSH 顺序一致）。都是尽力而为——服务端未配
-    // AcceptEnv 会拒绝，不阻断连接；LANG 不再等待回执/上报 applied（ADR-076）。
-    let env_deadline = Instant::now() + LANG_ENV_BUDGET;
-    if let Some(lang) = client_lang() {
-      let _ = retry(&mut session, socket, env_deadline, "发送 LANG", |_| {
-        channel.setenv("LANG", &lang)
-      });
-    }
-    let _ = retry(&mut session, socket, env_deadline, "发送 COLORTERM", |_| {
-      channel.setenv("COLORTERM", "truecolor")
-    });
-
-    retry(&mut session, socket, budget.deadline(), "启动远端 Shell", |_| {
-      channel.shell()
-    })?;
-    zhimaterm_base::event!("zhimaterm_session", "ssh.shell_started");
-
-    // 监控通道独立于 shell：打不开只损失监控（UI 显示原因），不拖垮连接
-    let monitor = open_monitor_channel(&mut session, socket);
-
-    let transport = spawn_pump(
-      session,
-      socket,
-      channel,
-      monitor,
-      target.forwards.clone(),
-      behavior.keepalive,
-      number,
-    )?;
-    return Ok(transport);
   }
+}
+
+/// 连接编排（pump 线程）：TCP → 握手（主机信任回调在此判定）→ 认证 → 开 shell。
+/// 未知/变化的密钥先关连接、把请求交给 worker 等答复，再记录/替换并重连。
+///
+/// 阶段边界用事件打点，不在这里挂跨 `.await` 的 span：ADR-075 规定 span 守卫
+/// 不得跨挂起点持有，而这几个阶段内部都有 await（等用户答复的时长还不可控）。
+async fn connect_loop(
+  target: &SshTarget,
+  columns: usize,
+  lines: usize,
+  budget: &mut ConnectBudget,
+  events: &Sender<ConnectEvent>,
+  answers: &Receiver<bool>,
+) -> Result<Established> {
+  loop {
+    zhimaterm_base::event!("zhimaterm_session", "ssh.open_attempt");
+    let tcp = connect_tcp(&target.host, target.port, budget.deadline())?;
+    // russh 只接 tokio 的 TcpStream，它要求底层 socket 已是非阻塞
+    tcp.set_nonblocking(true).context("设置 SSH socket 为非阻塞失败")?;
+    // 关 Nagle 与 OpenSSH 一致（交互式小包不等聚合）；设不上只是退化，不阻断连接
+    let _ = tcp.set_nodelay(true);
+
+    match establish(tcp, target, columns, lines, budget.deadline()).await {
+      Ok(Handshake::Ready(established)) => return Ok(established),
+      Ok(Handshake::Trust(trust)) => {
+        zhimaterm_base::event!("zhimaterm_session", "ssh.open_awaiting_trust");
+        budget.pause();
+        let accepted = ask_trust(events, answers, trust.request.clone()).await?;
+        budget.resume();
+        auth::host_trust::apply_host_trust(target, &trust, accepted)?;
+      }
+      Err(error) => return Err(error),
+    }
+  }
+}
+
+/// 把主机密钥确认交给 worker 并等答复。worker 侧关闭（会话被丢弃）按取消处理。
+async fn ask_trust(events: &Sender<ConnectEvent>, answers: &Receiver<bool>, request: TrustRequest) -> Result<bool> {
+  events
+    .send(ConnectEvent::Trust(request))
+    .await
+    .map_err(|_| anyhow::anyhow!("会话已关闭"))?;
+  answers.recv().await.map_err(|_| anyhow::anyhow!("会话已关闭"))
+}
+
+/// 握手、主机信任、认证与开 shell，全程受 `deadline` 约束。
+async fn establish(
+  tcp: TcpStream,
+  target: &SshTarget,
+  columns: usize,
+  lines: usize,
+  deadline: Instant,
+) -> Result<Handshake> {
+  let handler = SessionHandler::new(&target.host, target.port);
+  let findings = handler.findings();
+  let config = auth::client_config(&target.behavior);
+  let stream = tokio::net::TcpStream::from_std(tcp).context("接管 SSH socket 失败")?;
+  let handshake = within(deadline, "SSH 握手", client::connect_stream(config, stream, handler)).await;
+  let mut handle = match handshake {
+    Ok(handle) => handle,
+    Err(error) => {
+      // 主机信任校验没过时 russh 只报 UnknownKey：真正的原因在回调留下的带外记录里
+      return match findings.take_host_check() {
+        Some(HostCheck::Trust(trust)) => Ok(Handshake::Trust(*trust)),
+        Some(HostCheck::Unreadable(error)) => Err(error),
+        None => Err(error),
+      };
+    }
+  };
+  zhimaterm_base::event!("zhimaterm_session", "ssh.handshake_done");
+
+  auth::login::authenticate(&mut handle, target, deadline).await?;
+  let shell = open_shell(&mut handle, target, columns, lines, deadline).await?;
+  zhimaterm_base::event!("zhimaterm_session", "ssh.shell_started");
+
+  Ok(Handshake::Ready(Established {
+    handle: std::sync::Arc::new(handle),
+    shell,
+    findings,
+  }))
+}
+
+/// 开会话通道并启动 shell：pty → env → shell，与 OpenSSH 的顺序一致。pty 与 shell
+/// 要回执；russh 的 `request_*` 只负责发送，回执经通道消息到达。
+async fn open_shell(
+  handle: &mut client::Handle<SessionHandler>,
+  target: &SshTarget,
+  columns: usize,
+  lines: usize,
+  deadline: Instant,
+) -> Result<Channel<client::Msg>> {
+  let mut channel = within(deadline, "打开 SSH 通道", handle.channel_open_session()).await?;
+  zhimaterm_base::event!("zhimaterm_session", "ssh.channel_open");
+  let cols = columns.min(u32::MAX as usize) as u32;
+  let rows = lines.min(u32::MAX as usize) as u32;
+  let term = target.behavior.term.as_str();
+  let pty_accepted = within(deadline, "申请远端 PTY", async {
+    channel.request_pty(true, term, cols, rows, 0, 0, &[]).await?;
+    await_shell_reply(&mut channel).await
+  })
+  .await?;
+  if !pty_accepted {
+    bail!("远端拒绝 PTY 申请");
+  }
+  zhimaterm_base::event!("zhimaterm_session", "ssh.pty_ready");
+
+  // 客户端 locale（ADR-019 修订）与真彩声明（ADR-032）：env 请求必须先于 shell
+  // （pty → env → shell，与 OpenSSH 顺序一致）。都是尽力而为——不等回执，服务端未配
+  // AcceptEnv 会拒绝，不阻断连接，也不上报结果（ADR-076）。
+  if let Some(lang) = client_lang() {
+    let _ = channel.set_env(false, "LANG", lang).await;
+  }
+  let _ = channel.set_env(false, "COLORTERM", "truecolor").await;
+
+  let shell_started = within(deadline, "启动远端 Shell", async {
+    channel.request_shell(true).await?;
+    await_shell_reply(&mut channel).await
+  })
+  .await?;
+  if !shell_started {
+    bail!("远端拒绝启动 Shell");
+  }
+  Ok(channel)
+}
+
+/// 等通道请求的回执：pty、shell、subsystem、exec 都是这一形状（russh 把 Success /
+/// Failure 送进该通道的消息队列，其余是窗口调整之类的旁路消息）。三处调用点的差别
+/// 只有「Eof 算不算确认前就没了」，用参数表达，语义不再各写一份。
+///
+/// 返回 None = 通道在回执前关闭（Close 或队列关闭）。
+pub(in crate::transport) async fn await_channel_reply(
+  channel: &mut Channel<client::Msg>,
+  eof_closes: bool,
+) -> Option<ChannelReply> {
+  loop {
+    match channel.wait().await {
+      Some(ChannelMsg::Success) => return Some(ChannelReply::Accepted),
+      Some(ChannelMsg::Failure) => return Some(ChannelReply::Rejected),
+      Some(ChannelMsg::Eof) if eof_closes => return None,
+      Some(ChannelMsg::Close) | None => return None,
+      // pty / shell 的回执可能晚于 Eof 到达，其余旁路消息一律跳过
+      Some(_) => {}
+    }
+  }
+}
+
+/// 通道请求的回执结论。
+pub(in crate::transport) enum ChannelReply {
+  Accepted,
+  Rejected,
+}
+
+/// 等 shell 类通道请求的回执：拒绝是正常结论（调用方给文案），通道没了是按断连。
+async fn await_shell_reply(channel: &mut Channel<client::Msg>) -> Result<bool, russh::Error> {
+  match await_channel_reply(channel, false).await {
+    Some(ChannelReply::Accepted) => Ok(true),
+    Some(ChannelReply::Rejected) => Ok(false),
+    // 通道在回执之前就被关掉：按断连处理
+    None => Err(russh::Error::Disconnect),
+  }
+}
+
+/// 在截止时间前等一个远端操作：超时与传输错误都带上操作名报出，错误链保留底层
+/// 错误类型供归因。
+pub(super) async fn within<T, E>(
+  deadline: Instant,
+  operation: &str,
+  future: impl Future<Output = Result<T, E>>,
+) -> Result<T>
+where
+  E: std::error::Error + Send + Sync + 'static,
+{
+  let remaining = deadline.saturating_duration_since(Instant::now());
+  match tokio::time::timeout(remaining, future).await {
+    Ok(Ok(value)) => Ok(value),
+    Ok(Err(error)) => Err(anyhow::Error::new(error).context(operation.to_owned())),
+    Err(_) => bail!("{operation} 超时"),
+  }
+}
+
+/// 按时长计预算的 `within`：子模块只知道「给多久」，截止时间由此处换算。
+pub(in crate::transport) async fn within_budget<T, E>(
+  budget: Duration,
+  operation: &str,
+  future: impl Future<Output = Result<T, E>>,
+) -> Result<T>
+where
+  E: std::error::Error + Send + Sync + 'static,
+{
+  within(Instant::now() + budget, operation, future).await
 }
 
 /// 客户端 locale 的 LANG 值（ADR-019）：进程 env 优先；macOS GUI 启动没有
 /// LANG，用系统 AppleLocale 补 `.UTF-8`（Terminal.app 同法）。推不出返回
 /// None——不发 env，维持服务器默认，与 OpenSSH「有什么发什么」一致。
 /// 进程内缓存一次。
-pub fn client_lang() -> Option<String> {
+fn client_lang() -> Option<String> {
   static LANG: OnceLock<Option<String>> = OnceLock::new();
   LANG
     .get_or_init(|| {
@@ -237,24 +385,6 @@ fn apple_locale() -> Option<String> {
 #[cfg(not(target_os = "macos"))]
 fn apple_locale() -> Option<String> {
   None
-}
-
-/// 打开远端监控的 exec 通道。失败以用户可读的原因返回，不作为连接错误。
-/// 预算独立于连接预算（MONITOR_OPEN_BUDGET）：病态服务器最多拖这么久，
-/// 之后只损失监控，shell 照常 pump。
-fn open_monitor_channel(session: &mut SshSession, socket: RawSock) -> Result<ssh2::Channel, String> {
-  let deadline = Instant::now() + MONITOR_OPEN_BUDGET;
-  let mut channel = retry(session, socket, deadline, "打开监控通道", |session| {
-    session.channel_session()
-  })
-  .map_err(|error| format!("监控通道建立失败：{error:#}"))?;
-
-  match retry(session, socket, deadline, "启动远端监控", |_| {
-    channel.exec(MONITOR_SCRIPT)
-  }) {
-    Ok(()) => Ok(channel),
-    Err(error) => Err(format!("远端拒绝监控脚本：{error:#}")),
-  }
 }
 
 pub(super) fn connect_tcp(host: &str, port: u16, deadline: Instant) -> Result<TcpStream> {
@@ -298,83 +428,9 @@ pub(super) fn connect_tcp(host: &str, port: u16, deadline: Instant) -> Result<Tc
   }
 }
 
-/// 握手与认证阶段的等待：libssh2 返回 EAGAIN 时按它要求的方向等 socket，
-/// 直到 `deadline`（由调用方按阶段设定，见 `open`）。
-pub(super) fn retry<T>(
-  session: &mut SshSession,
-  socket: RawSock,
-  deadline: Instant,
-  operation: &str,
-  mut action: impl FnMut(&mut SshSession) -> Result<T, ssh2::Error>,
-) -> Result<T> {
-  loop {
-    match action(session) {
-      Ok(value) => return Ok(value),
-      Err(error) if is_eagain(&error) => {
-        let events = block_events(session);
-        wait(socket, events, deadline, operation)?;
-      }
-      Err(error) => return Err(error).with_context(|| operation.to_owned()),
-    }
-  }
-}
-
-pub(super) fn block_events(session: &SshSession) -> Events {
-  match session.block_directions() {
-    BlockDirections::Inbound => Events::READ,
-    BlockDirections::Outbound => Events::WRITE,
-    BlockDirections::Both | BlockDirections::None => Events::READ | Events::WRITE,
-  }
-}
-
-fn wait(socket: RawSock, events: Events, deadline: Instant, operation: &str) -> Result<()> {
-  let remaining = deadline
-    .checked_duration_since(Instant::now())
-    .with_context(|| format!("{operation} 超时"))?;
-  poll_socket(socket, events, remaining, operation)
-}
-
-/// 等 socket 就绪。超时不算错误：调用方自己决定是否继续等。
-pub(super) fn poll_socket(socket: RawSock, events: Events, timeout: Duration, operation: &str) -> Result<()> {
-  let mut fds = [PollFd::new(socket, events)];
-  poll_sockets(&mut fds, Some(timeout)).context("等待 SSH socket 就绪失败")?;
-  if fds[0].disconnected() {
-    bail!("{operation} 期间 SSH 连接已断开");
-  }
-  Ok(())
-}
-
-pub(super) fn is_eagain(error: &ssh2::Error) -> bool {
-  matches!(
-      error.code(),
-      ErrorCode::Session(code) if code == libssh2_sys::LIBSSH2_ERROR_EAGAIN
-  )
-}
-
-/// 与 [`retry`] 相同的 EAGAIN 重试模式，但动作不借用会话（Sftp 句柄自带所需指针），
-/// 且时限是 SFTP_OP_TIMEOUT：pump 在一条目录命令上最多停这么久。
-pub(super) fn retry_brief<T>(
-  session: &SshSession,
-  socket: RawSock,
-  operation: &str,
-  mut action: impl FnMut() -> Result<T, ssh2::Error>,
-) -> Result<T> {
-  let deadline = Instant::now() + SFTP_OP_TIMEOUT;
-  loop {
-    match action() {
-      Ok(value) => return Ok(value),
-      Err(error) if is_eagain(&error) => {
-        let events = block_events(session);
-        wait(socket, events, deadline, operation)?;
-      }
-      Err(error) => return Err(error).with_context(|| operation.to_owned()),
-    }
-  }
-}
-
 #[cfg(test)]
 mod tests {
-  use std::time::Duration;
+  use std::time::{Duration, Instant};
 
   use super::{ConnectBudget, apple_locale_to_lang};
 
@@ -400,5 +456,22 @@ mod tests {
       budget.deadline().saturating_duration_since(before) >= Duration::from_millis(30),
       "暂停期间的等待要补回预算"
     );
+  }
+
+  /// 每个远端操作的超时都带操作名：用户看到的失败文案说得出卡在哪一步。
+  #[test]
+  fn within_names_the_operation_on_timeout() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+      .enable_time()
+      .build()
+      .unwrap();
+    let error = runtime
+      .block_on(super::within(
+        Instant::now(),
+        "SSH 握手",
+        std::future::pending::<Result<(), russh::Error>>(),
+      ))
+      .expect_err("截止时间已过应超时");
+    assert_eq!(error.to_string(), "SSH 握手 超时");
   }
 }
