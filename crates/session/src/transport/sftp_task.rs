@@ -16,6 +16,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::sftp::{RemotePath, SftpEvent, TaskId, TaskOutcome, TaskProgress};
 
+use super::sftp_error::{describe, describe_io};
 use super::sftp_temp::{LocalTempFile, RemoteTempFile};
 
 /// 单次分块的字节数。任务总量可达 1 GiB（requirements §6），这里是每步每任务
@@ -310,7 +311,11 @@ impl UploadTask {
       }
       Ok(None) => false,
       Err(error) => {
-        return Err(self.endpoints.failed(|_| format!("上传失败：{error}")));
+        return Err(
+          self
+            .endpoints
+            .failed(|_| format!("上传失败：无法读取远端目标信息：{error}")),
+        );
       }
     };
     self.direct_target = direct_target;
@@ -320,7 +325,7 @@ impl UploadTask {
         return Err(
           self
             .endpoints
-            .failed(|ends| format!("上传失败：读不到本地文件 {}：{error}", ends.local.display())),
+            .failed(|ends| format!("上传失败：无法读取本地文件 {}：{error}", ends.local.display())),
         );
       }
     };
@@ -330,16 +335,21 @@ impl UploadTask {
         return Err(
           self
             .endpoints
-            .failed(|ends| format!("上传失败：打不开本地文件 {}：{error}", ends.local.display())),
+            .failed(|ends| format!("上传失败：无法打开本地文件 {}：{error}", ends.local.display())),
         );
       }
     };
-    let open = if self.direct_target {
-      fs.open_write_truncate(&self.endpoints.remote).await
-    } else {
-      self.temp.begin(fs).await
-    };
-    open.map_err(TaskOutcome::Failed)
+    if self.direct_target {
+      if let Err(error) = fs.open_write_truncate(&self.endpoints.remote).await {
+        let message = self
+          .endpoints
+          .failed(|ends| format!("上传失败：无法写远端目标文件 {}：{error}", ends.remote));
+        return Err(message);
+      }
+    } else if let Err(error) = self.temp.begin(fs).await {
+      return Err(TaskOutcome::Failed(error));
+    }
+    Ok(())
   }
 
   async fn step<FS: RemoteFs>(&mut self, fs: &mut FS) -> StepOutcome {
@@ -368,7 +378,7 @@ impl UploadTask {
             return StepOutcome::Finished(
               self
                 .endpoints
-                .failed(|_| format!("上传失败：读取本地文件出错：{error}{note}")),
+                .failed(|_| format!("上传失败：读取本地文件：{error}{note}")),
             );
           }
         }
@@ -453,7 +463,11 @@ impl DownloadTask {
           );
         }
         Err(error) => {
-          return StepOutcome::Finished(self.endpoints.failed(|_| format!("下载失败：{error}")));
+          return StepOutcome::Finished(
+            self
+              .endpoints
+              .failed(|_| format!("下载失败：无法读取远端文件信息：{error}")),
+          );
         }
       }
       if self.endpoints.local.exists() && !self.overwrite {
@@ -468,7 +482,11 @@ impl DownloadTask {
       }
       if let Err(error) = fs.open_read(&self.endpoints.remote).await {
         let note = self.temp.discard();
-        return StepOutcome::Finished(self.endpoints.failed(|_| format!("下载失败：{error}{note}")));
+        return StepOutcome::Finished(
+          self
+            .endpoints
+            .failed(|_| format!("下载失败：无法打开远端文件：{error}{note}")),
+        );
       }
       self.source_open = true;
       return StepOutcome::Progressed {
@@ -480,7 +498,11 @@ impl DownloadTask {
     match fs.read(&mut self.chunk).await {
       Err(error) => {
         let note = self.temp.discard();
-        StepOutcome::Finished(self.endpoints.failed(|_| format!("下载失败：{error}{note}")))
+        StepOutcome::Finished(
+          self
+            .endpoints
+            .failed(|_| format!("下载失败：读取远端文件：{error}{note}")),
+        )
       }
       Ok(0) => match self.temp.commit(&self.endpoints.local) {
         Ok(()) => StepOutcome::Finished(TaskOutcome::Completed(format!(
@@ -636,7 +658,7 @@ impl RemoteFs for SftpRemoteFs {
         is_dir: metadata.is_dir(),
       })),
       Err(russh_sftp::client::error::Error::Status(status)) if status.status_code == StatusCode::NoSuchFile => Ok(None),
-      Err(error) => Err(error.to_string()),
+      Err(error) => Err(describe(&error, "")),
     }
   }
 
@@ -645,7 +667,7 @@ impl RemoteFs for SftpRemoteFs {
       .sftp
       .open_with_flags(wire(path), OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::EXCLUDE)
       .await
-      .map_err(|error| error.to_string())?;
+      .map_err(|error| describe(&error, "目标已存在或没有权限"))?;
     self.current = Some(file);
     Ok(())
   }
@@ -655,13 +677,17 @@ impl RemoteFs for SftpRemoteFs {
       .sftp
       .open_with_flags(wire(path), OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::TRUNCATE)
       .await
-      .map_err(|error| error.to_string())?;
+      .map_err(|error| describe(&error, "没有写入权限或目标不可写"))?;
     self.current = Some(file);
     Ok(())
   }
 
   async fn open_read(&mut self, path: &RemotePath) -> Result<(), String> {
-    let file = self.sftp.open(wire(path)).await.map_err(|error| error.to_string())?;
+    let file = self
+      .sftp
+      .open(wire(path))
+      .await
+      .map_err(|error| describe(&error, "没有读取权限"))?;
     self.current = Some(file);
     Ok(())
   }
@@ -674,7 +700,7 @@ impl RemoteFs for SftpRemoteFs {
     // 逐包回到任务层会让每一步都重开超时与 select，吞吐与交互延迟双输
     tokio::io::AsyncWriteExt::write_all(file, bytes)
       .await
-      .map_err(|error| format!("写入远端失败：{error}"))?;
+      .map_err(|error| format!("写入远端文件：{}", describe_io(&error, "可能没有写入权限或空间不足")))?;
     Ok(bytes.len())
   }
 
@@ -684,7 +710,7 @@ impl RemoteFs for SftpRemoteFs {
     };
     tokio::io::AsyncReadExt::read(file, buffer)
       .await
-      .map_err(|error| format!("读取远端失败：{error}"))
+      .map_err(|error| format!("读取远端文件：{}", describe_io(&error, "可能没有读取权限")))
   }
 
   async fn finish(&mut self) -> Result<(), String> {
@@ -694,11 +720,11 @@ impl RemoteFs for SftpRemoteFs {
       // 顺序请求保证，见 ADR-002 修订）
       tokio::io::AsyncWriteExt::flush(&mut file)
         .await
-        .map_err(|error| format!("刷写远端文件失败：{error}"))?;
+        .map_err(|error| format!("刷写远端文件：{}", describe_io(&error, "可能没有写入权限或空间不足")))?;
       file
         .close()
         .await
-        .map_err(|error| format!("关闭远端文件失败：{error}"))?;
+        .map_err(|error| format!("关闭远端文件：{}", describe_io(&error, "")))?;
     }
     Ok(())
   }
@@ -713,7 +739,7 @@ impl RemoteFs for SftpRemoteFs {
       .sftp
       .rename(wire(from), wire(to))
       .await
-      .map_err(|error| error.to_string())
+      .map_err(|error| describe(&error, "目标已存在或没有权限"))
   }
 
   async fn unlink(&mut self, path: &RemotePath) -> Result<(), String> {
@@ -721,7 +747,7 @@ impl RemoteFs for SftpRemoteFs {
       .sftp
       .remove_file(wire(path))
       .await
-      .map_err(|error| error.to_string())
+      .map_err(|error| describe(&error, "没有权限或目标不是普通文件"))
   }
 }
 

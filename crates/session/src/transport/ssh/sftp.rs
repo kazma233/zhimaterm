@@ -19,6 +19,7 @@ use russh_sftp::protocol::FileAttributes;
 
 use super::{ChannelReply, SessionHandler, await_channel_reply};
 use crate::sftp::{RemoteEntry, RemotePath, SftpCommand};
+use crate::transport::sftp_error::describe;
 use crate::transport::sftp_task::remote_file_type;
 
 /// 请求-响应型命令的单次预算（一次网络往返量级）。
@@ -113,11 +114,11 @@ async fn open(handle: &client::Handle<SessionHandler>) -> Result<Arc<SftpSession
   let mut channel = handle
     .channel_open_session()
     .await
-    .map_err(|error| format!("打开 SFTP 通道失败：{error:#}"))?;
+    .map_err(|error| format!("无法打开 SFTP 通道：{error:#}"))?;
   channel
     .request_subsystem(true, "sftp")
     .await
-    .map_err(|error| format!("启动 SFTP 子系统失败：{error:#}"))?;
+    .map_err(|error| format!("无法启动 SFTP 子系统：{error:#}"))?;
   await_reply(&mut channel).await?;
   let config = SftpConfig {
     // 每请求超时只作兜底：慢链路上流水线排队会被它误判（russh-sftp #118），
@@ -127,7 +128,7 @@ async fn open(handle: &client::Handle<SessionHandler>) -> Result<Arc<SftpSession
   };
   let session = SftpSession::new_with_config(channel.into_stream(), config)
     .await
-    .map_err(|error| format!("启动 SFTP 子系统失败：{error}"))?;
+    .map_err(|error| format!("无法启动 SFTP 子系统：{}", describe(&error, "")))?;
   zhimaterm_base::event!("zhimaterm_session", "sftp.ready");
   Ok(Arc::new(session))
 }
@@ -142,7 +143,7 @@ async fn await_reply(channel: &mut Channel<Msg>) -> Result<(), String> {
   }
 }
 
-/// 单条命令的预算与失败漏斗：超时与错误都带操作名，并写一条诊断日志。
+/// 单条命令的预算与失败漏斗：超时与错误都回传原因短语，并写一条带操作名的诊断日志。
 async fn bounded<T>(operation: &'static str, future: impl Future<Output = Result<T, String>>) -> Result<T, String> {
   match tokio::time::timeout(SFTP_OP_TIMEOUT, future).await {
     Ok(Ok(value)) => Ok(value),
@@ -157,7 +158,7 @@ async fn bounded<T>(operation: &'static str, future: impl Future<Output = Result
         operation,
         error = "操作超时"
       );
-      Err(format!("{operation}超时"))
+      Err("操作超时".to_owned())
     }
   }
 }
@@ -173,7 +174,7 @@ async fn canonicalize(session: &Arc<SftpSession>, path: &RemotePath) -> Result<R
   let canonical = session
     .canonicalize(wire(path))
     .await
-    .map_err(|error| format!("解析远端路径失败：{error}"))?;
+    .map_err(|error| describe(&error, ""))?;
   Ok(RemotePath::from(canonical.into_bytes()))
 }
 
@@ -183,7 +184,7 @@ async fn read_dir(session: &Arc<SftpSession>, path: &RemotePath) -> Result<Vec<R
   let listing = session
     .read_dir(wire(path))
     .await
-    .map_err(|error| format!("读取远端目录失败：{error}"))?;
+    .map_err(|error| describe(&error, "可能没有权限或不是目录"))?;
   let mut entries = Vec::new();
   for entry in listing {
     let name = entry.file_name().into_bytes();
@@ -204,7 +205,7 @@ async fn stat_entry(session: &Arc<SftpSession>, path: &RemotePath) -> Result<Rem
   let metadata = session
     .symlink_metadata(wire(path))
     .await
-    .map_err(|error| format!("读取远端元信息失败：{error}"))?;
+    .map_err(|error| describe(&error, ""))?;
   let name = path
     .file_name()
     .map(|name| String::from_utf8_lossy(name).into_owned())
@@ -224,7 +225,7 @@ async fn mkdir(session: &Arc<SftpSession>, path: &RemotePath, mode: u32) -> Resu
   session
     .create_dir(wire(path))
     .await
-    .map_err(|error| format!("创建远端目录失败：{error}"))?;
+    .map_err(|error| describe(&error, "目标已存在或没有权限"))?;
   if mode == 0 {
     return Ok(());
   }
@@ -236,7 +237,7 @@ async fn mkdir(session: &Arc<SftpSession>, path: &RemotePath, mode: u32) -> Resu
     zhimaterm_base::event!(
       "zhimaterm_session",
       "sftp.mkdir_mode_rejected",
-      error = format!("{error}")
+      error = describe(&error, "")
     );
   }
   Ok(())
@@ -246,14 +247,14 @@ async fn remove_file(session: &Arc<SftpSession>, path: &RemotePath) -> Result<()
   session
     .remove_file(wire(path))
     .await
-    .map_err(|error| format!("删除远端文件失败：{error}"))
+    .map_err(|error| describe(&error, "可能没有权限或目标不是普通文件"))
 }
 
 async fn remove_dir(session: &Arc<SftpSession>, path: &RemotePath) -> Result<(), String> {
   session
     .remove_dir(wire(path))
     .await
-    .map_err(|error| format!("删除远端目录失败：{error}"))
+    .map_err(|error| describe(&error, "目录非空或没有权限"))
 }
 
 async fn rename(session: &Arc<SftpSession>, from: &RemotePath, to: &RemotePath) -> Result<(), String> {
@@ -261,5 +262,5 @@ async fn rename(session: &Arc<SftpSession>, from: &RemotePath, to: &RemotePath) 
   session
     .rename(wire(from), wire(to))
     .await
-    .map_err(|error| format!("重命名远端条目失败：{error}"))
+    .map_err(|error| describe(&error, "目标已存在或没有权限"))
 }

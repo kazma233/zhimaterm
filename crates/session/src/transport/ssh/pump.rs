@@ -531,7 +531,7 @@ impl Transfers {
     reply: Sender<Result<TaskId, String>>,
   ) {
     if self.events.is_closed() {
-      let _ = reply.try_send(Err("SFTP 事件通道已关闭，任务无法报告结果".to_owned()));
+      let _ = reply.try_send(Err("SFTP 事件通道已关闭".to_owned()));
       return;
     }
     let id = self.next_id;
@@ -569,7 +569,7 @@ async fn transfer_session(sftp: &Sftp, reply: &Sender<Result<TaskId, String>>) -
   match sftp.session().await {
     Ok(session) => Some(session),
     Err(error) => {
-      let _ = reply.send(Err(format!("任务无法开始：{error}"))).await;
+      let _ = reply.send(Err(error)).await;
       None
     }
   }

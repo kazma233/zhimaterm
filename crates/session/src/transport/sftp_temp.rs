@@ -69,7 +69,7 @@ impl RemoteTempFile {
   pub(crate) async fn begin<FS: RemoteFs>(&mut self, fs: &mut FS) -> Result<(), String> {
     fs.open_write_exclusive(&self.temp)
       .await
-      .map_err(|error| format!("上传失败：写远端临时文件 {}：{error}", self.temp))
+      .map_err(|error| format!("上传失败：无法写远端临时文件 {}：{error}", self.temp))
   }
 
   /// 提交：刷盘后不覆盖 rename 到目标；失败路径已尽力清理临时文件，
@@ -83,7 +83,7 @@ impl RemoteTempFile {
       Ok(()) => Ok(()),
       Err(error) => {
         let cleanup = self.discard(fs).await;
-        Err(format!("上传失败：提交 {target} 失败：{error}{cleanup}"))
+        Err(format!("上传失败：无法提交 {target}：{error}{cleanup}"))
       }
     }
   }
@@ -127,7 +127,7 @@ impl LocalTempFile {
       .map(|file| {
         self.sink = Some(file);
       })
-      .map_err(|error| format!("下载失败：写不了本地临时文件 {}：{error}", self.temp.display()))
+      .map_err(|error| format!("下载失败：无法写本地临时文件 {}：{error}", self.temp.display()))
   }
 
   /// 写入一段已收到的内容；出错即清理并给出完整终态文案（ADR-002：
@@ -139,7 +139,7 @@ impl LocalTempFile {
     };
     written.map_err(|error| {
       let cleanup = self.discard();
-      format!("下载失败：写入本地临时文件出错：{error}{cleanup}")
+      format!("下载失败：写入本地临时文件：{error}{cleanup}")
     })
   }
 
@@ -153,11 +153,11 @@ impl LocalTempFile {
       .unwrap_or_else(|| Err(std::io::Error::other("临时文件已不可用")));
     if let Err(error) = sync {
       let cleanup = self.discard();
-      return Err(format!("下载失败：刷盘失败：{error}{cleanup}"));
+      return Err(format!("下载失败：刷盘：{error}{cleanup}"));
     }
     std::fs::rename(&self.temp, target).map_err(|error| {
       let cleanup = self.discard();
-      format!("下载失败：提交 {} 失败：{error}{cleanup}", target.display())
+      format!("下载失败：无法提交 {}：{error}{cleanup}", target.display())
     })
   }
 

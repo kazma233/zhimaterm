@@ -485,7 +485,7 @@ impl SftpPanelView {
             panel.record_delete_outcome(label, &path, &result, cx);
             match &result {
               Ok(()) => panel.after_mutation(cx),
-              Err(error) => panel.fail(format!("删除失败：{error}"), cx),
+              Err(error) => panel.fail(format!("删除 {path} 失败：{error}"), cx),
             }
           });
         })
@@ -559,7 +559,7 @@ impl SftpPanelView {
           let remote_exists = match handle.stat(&remote).await {
             Ok(_) => true,
             Err(error) => {
-              let missing = error.contains("不存在") || error.contains("no such");
+              let missing = error.contains("不存在");
               !missing
             }
           };
@@ -676,7 +676,7 @@ impl SftpPanelView {
   ) {
     let state = match result {
       Ok(()) => TaskState::Completed(format!("已删除 {path}")),
-      Err(error) => TaskState::Failed(format!("删除失败：{error}")),
+      Err(error) => TaskState::Failed(format!("删除 {path} 失败：{error}")),
     };
     self.history.update(cx, |operations, cx| {
       operations.record(TaskItem {

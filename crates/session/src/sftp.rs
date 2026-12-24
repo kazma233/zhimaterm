@@ -2,8 +2,8 @@
 //!
 //! SFTP subsystem 与终端 channel 共享同一个 russh 会话，协议调用都归 pump 线程上的
 //! 异步任务执行。这里只定义两侧的契约：UI 持有可克隆的 `SftpHandle`，命令经有界
-//! 通道直达 pump，结果经 oneshot 通道返回。错误一律是格式化好的用户可读文本——
-//! 协议层不跨线程传播结构化错误。
+//! 通道直达 pump，结果经 oneshot 通道返回。错误一律是格式化好的用户可读原因短语——
+//! 不含「xxx失败：」的动作前缀（由调用方按场景拼接），协议层不跨线程传播结构化错误。
 
 use std::borrow::Cow;
 use std::ffi::OsStr;

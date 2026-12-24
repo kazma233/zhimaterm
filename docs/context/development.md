@@ -277,6 +277,7 @@ transport/ssh/             SSH 传输（russh，ADR-004 修订拆分 / ADR-077�
 transport/local.rs         本地 PTY 传输（默认/用户指定 Shell 与 WSL 分发版的子进程命令）
 transport/sftp_task.rs     SFTP 任务引擎（单文件上传/下载状态机、驱动层与 RemoteFs 抽象，ADR-076/077）
 transport/sftp_temp.rs     传输临时文件策略（新文件上传/本地下载的提交与清理）
+transport/sftp_error.rs    SFTP 错误文案：协议状态码/io 错误 → 用户可读中文原因短语
 transport/forward.rs       本地端口转发：监听任务与双向搬运（ADR-011/076）
 transport/monitor.rs       远端监控采集：exec 通道脚本、计数器差值（CPU/内存/磁盘/网速）
 transport/test_stub.rs     传输层单测共用的内存远端桩与本地临时文件（仅测试）

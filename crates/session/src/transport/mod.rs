@@ -14,6 +14,8 @@ pub(super) mod sftp_task;
 pub(super) mod sftp_temp;
 pub(super) mod ssh;
 
+mod sftp_error;
+
 #[cfg(test)]
 pub(crate) mod test_stub;
 
