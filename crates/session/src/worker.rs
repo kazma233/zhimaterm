@@ -621,7 +621,9 @@ pub(super) fn run(
       .sync_deadline()
       .map(|deadline| deadline.saturating_duration_since(Instant::now()));
     // 空闲写回/目录采样也要一个定时器：否则最后一段输出之后再无唤醒
-    let scrollback_wait = scrollback_state.as_ref().and_then(|state| state.next_wakeup());
+    let scrollback_wait = scrollback_state
+      .as_ref()
+      .and_then(|state| state.next_wakeup(restore_poured(&restore_hold)));
     // 节流暂存的 resize 到点即醒（ADR-052）：否则静默期满后没有任何唤醒源
     let resize_wait = resize_gate.next_wakeup(Instant::now());
     let tick_after = [
@@ -1016,12 +1018,24 @@ impl ScrollbackState {
     self.path = path;
   }
 
+  /// 回滚写盘的等待时长：门控关闭（恢复内容未灌入，ADR-049）时不参与
+  /// 等待。门控只由 Resize 命令打开，若在这里排定时器，到点后 tick 被
+  /// 门控跳过且不推进 last_output，next_wakeup 会永远返回 0 延时，worker
+  /// 满核空转——非活跃 tab 拿不到首帧 Resize 时必然触发。
+  fn persist_wait(&self, persist_allowed: bool) -> Option<std::time::Duration> {
+    (persist_allowed && self.path.is_some() && self.generation != self.saved_generation)
+      .then(|| SCROLLBACK_IDLE.saturating_sub(self.last_output.elapsed()))
+  }
+
   /// 下一次需要醒来的等待：回滚待写或工作目录待采样。空闲期没有别的
   /// 定时器，不把它并进等待集合，2 秒空闲写回与目录采样永远不会发生。
-  fn next_wakeup(&self) -> Option<std::time::Duration> {
-    let scrollback = (self.path.is_some() && self.generation != self.saved_generation)
-      .then(|| SCROLLBACK_IDLE.saturating_sub(self.last_output.elapsed()));
-    [scrollback, self.cwd.next_wakeup()].into_iter().flatten().min()
+  /// `persist_allowed` 与 [`ScrollbackState::persist_wait`] 同源，门控关闭时
+  /// 写盘不参与等待（避免到期后 tick 被跳过、返回 0 延时自旋）。
+  fn next_wakeup(&self, persist_allowed: bool) -> Option<std::time::Duration> {
+    [self.persist_wait(persist_allowed), self.cwd.next_wakeup()]
+      .into_iter()
+      .flatten()
+      .min()
   }
 
   /// 有新输出：回滚需要重写，工作目录也可能变了
@@ -1032,33 +1046,28 @@ impl ScrollbackState {
   }
 
   /// 每轮调用：空闲写回 + 定期采样工作目录。`persist_allowed` 为假时
-  /// 跳过写盘（ADR-049：未灌入恢复内容的模型不能覆盖回滚文件）。
+  /// 跳过写盘（ADR-049：未灌入恢复内容的模型不能覆盖回滚文件），
+  /// `persist_wait` 同步不排写盘唤醒，保证两者对「是否到期」判断一致。
   fn tick(&mut self, terminal: &TerminalModel, control: &Sender<ControlEvent>, persist_allowed: bool) {
     let now = Instant::now();
-    if let Some(path) = &self.path
-      && self.generation != self.saved_generation
-      && now.duration_since(self.last_output) >= SCROLLBACK_IDLE
-    {
-      // 尽力而为的旁路：写失败或门控未开（ADR-049）都保留上一份文件，
-      // 退避一个空闲周期再试，避免 next_wakeup 返回 0 空转
-      let attempted = persist_allowed.then(|| scrollback::persist(path, terminal, self.max_lines));
-      match attempted {
-        Some(Ok(())) => {
+    let persist_due = self.persist_wait(persist_allowed).is_some_and(|wait| wait.is_zero());
+    if persist_due && let Some(path) = &self.path {
+      // 尽力而为的旁路：写失败保留上一份文件并退避一个空闲周期再试（推进
+      // last_output，避免 next_wakeup 返回 0 空转）；写失败曾无声退避、回滚
+      // 丢失无从排查——进入失败段只告警一次（见 persist_warned），io 错误
+      // 文本足以定位，路径不进日志（ADR-075 修订段）
+      match scrollback::persist(path, terminal, self.max_lines) {
+        Ok(()) => {
           self.saved_generation = self.generation;
           self.persist_warned = false;
         }
-        // 门控未开不是失败；写失败曾无声退避、回滚丢失无从排查——进入
-        // 失败段只告警一次（见 persist_warned），io 错误文本足以定位，
-        // 路径不进日志（ADR-075 修订段）
-        Some(Err(error)) => {
+        Err(error) => {
           if !self.persist_warned {
             log::warn!(target: "zhimaterm_session", "scrollback.persist_failed error={error:#}");
             self.persist_warned = true;
           }
           self.last_output = Instant::now();
         }
-        // 未灌入恢复内容的模型不能覆盖回滚文件（ADR-049）：不写也不告警
-        None => {}
       }
     }
     self.cwd.tick(now, control);
@@ -2005,7 +2014,7 @@ mod tests {
     state.last_output = idle();
     state.tick(&terminal, &control, true);
     assert!(!path.exists(), "关闭态不再写盘");
-    assert!(state.next_wakeup().is_none(), "关闭态不排写盘定时器");
+    assert!(state.next_wakeup(true).is_none(), "关闭态不排写盘定时器");
 
     // 重新打开：新输出触发写盘，当前回滚整体落一次
     state.set_path(Some(path.clone()));
@@ -2015,6 +2024,39 @@ mod tests {
     state.tick(&terminal, &control, true);
     let saved = std::fs::read_to_string(&path).unwrap();
     assert!(saved.contains("re-enabled"));
+    let _ = std::fs::remove_dir_all(&dir);
+  }
+
+  /// 恢复门控关闭（ADR-049 Pending）期间不得排写盘唤醒：门控只由 Resize
+  /// 命令打开，排定时器会因 last_output 不推进而返回 0 延时，worker 满核
+  /// 空转。回归点：非活跃 tab 拿不到首帧 Resize，恢复工作区时全部停在
+  /// Pending，每个非活跃本地格各占满一核。
+  #[test]
+  fn pending_restore_gate_does_not_spin_scrollback_wakeups() {
+    let dir = temp_dir("gate-spin");
+    let path = dir.join("1.log");
+    let (control, _events) = bounded(8);
+    let mut terminal = TerminalModel::new(40, 8);
+    terminal.advance(b"pending output\r\n");
+    let mut state = ScrollbackState::new(Some(path.clone()), None, 100);
+    state.note_output();
+    state.last_output = Instant::now()
+      .checked_sub(SCROLLBACK_IDLE + Duration::from_millis(1))
+      .unwrap();
+
+    // 门控关闭：到点也不写、不排下一次写盘唤醒
+    state.tick(&terminal, &control, false);
+    assert!(!path.exists(), "门控未开不得写盘");
+    assert!(
+      state.next_wakeup(false).is_none(),
+      "门控关闭时不得返回已到期唤醒（0 延时自旋）"
+    );
+
+    // 门控打开（Resize 已灌入）：到点立即写，写完不再排唤醒
+    assert!(state.next_wakeup(true).is_some(), "门控打开后到点应排一次写盘");
+    state.tick(&terminal, &control, true);
+    assert!(path.exists(), "门控打开后到点应写盘");
+    assert!(state.next_wakeup(true).is_none(), "写完不再排唤醒");
     let _ = std::fs::remove_dir_all(&dir);
   }
 
@@ -2062,7 +2104,7 @@ mod tests {
     let dir = std::env::temp_dir();
     let (tx, rx) = bounded(4);
     let mut state = ScrollbackState::new(None, Some(std::process::id()), 100);
-    assert!(state.next_wakeup().is_some(), "PEB 来源启动时先安排一次采样");
+    assert!(state.next_wakeup(true).is_some(), "PEB 来源启动时先安排一次采样");
 
     state.report_osc7(dir.clone(), &tx);
     assert!(
@@ -2076,7 +2118,7 @@ mod tests {
 
     // 接管后的输出不得重新打开采样定时器（回归：这里曾让 worker 永久 0 延时自旋）
     state.note_output();
-    assert!(state.next_wakeup().is_none(), "OSC 7 接管后不再排 PEB 采样定时器");
+    assert!(state.next_wakeup(true).is_none(), "OSC 7 接管后不再排 PEB 采样定时器");
 
     state.report_osc7(dir, &tx);
     assert!(rx.try_recv().is_err(), "相同目录不重复上报");
@@ -2090,12 +2132,12 @@ mod tests {
     let mut state = ScrollbackState::new(None, Some(std::process::id()), 100);
     let terminal = TerminalModel::new(20, 4);
 
-    assert!(state.next_wakeup().is_some(), "启动即排第一次采样");
+    assert!(state.next_wakeup(true).is_some(), "启动即排第一次采样");
     state.tick(&terminal, &tx, true);
-    assert!(state.next_wakeup().is_none(), "采样后没有新输出就不再醒来");
+    assert!(state.next_wakeup(true).is_none(), "采样后没有新输出就不再醒来");
 
     state.note_output();
-    let wait = state.next_wakeup().expect("新输出应重新排采样");
+    let wait = state.next_wakeup(true).expect("新输出应重新排采样");
     assert!(wait > Duration::ZERO, "采样间隔未到前不能返回 0");
 
     // 把上次采样时刻推回一个完整间隔，模拟到期（不 sleep 2 秒）
@@ -2104,9 +2146,9 @@ mod tests {
         .checked_sub(CWD_SAMPLE_INTERVAL + Duration::from_millis(1))
         .unwrap();
     }
-    assert_eq!(state.next_wakeup(), Some(Duration::ZERO), "到点后叫醒 tick 采样");
+    assert_eq!(state.next_wakeup(true), Some(Duration::ZERO), "到点后叫醒 tick 采样");
     state.tick(&terminal, &tx, true);
-    assert!(state.next_wakeup().is_none(), "采完即停，不排 0 延时唤醒");
+    assert!(state.next_wakeup(true).is_none(), "采完即停，不排 0 延时唤醒");
   }
 
   /// 本次测试进程专属的临时目录（已建好），调用方用完自行删除。

@@ -72,7 +72,7 @@
 - [ADR-046：会话在尺寸就绪后才开工](decisions/046-startup-size-gate.md)：worker 等 UI 首个 Resize（250ms 兜底）再开 PTY、建模型、灌回滚；恢复内容不被首次 resize 吸回视口。
 - [ADR-047：侧栏会话行手动重命名](decisions/047-sidebar-session-rename.md)：名字挂标签不挂格、右键菜单入口与 Esc 捕获、通用 Dialog prompt 首个消费方、随工作区落盘。
 - [ADR-048：连接弹窗列表优先、编辑与连接分离、连接名称](decisions/048-connect-modal-list-first-and-names.md)：行主体点击叠开编辑模态（行上只剩「连接」显式按钮）、仅密码条目叠密码框、校验错误随编辑即时消长（单字段贴输入框、组合结论与钥匙串失败进底栏）。2026-12-11 第二批修订：编辑模态改顶部 tab（见 ADR-073）、删除移入标题行「⋯」菜单、移除「保存并连接」；2026-12-12 修订：连接名称退役，列表标题统一用 `用户@主机:端口`。
-- [ADR-049：回滚恢复的尺寸信任与不变式守护](decisions/049-scrollback-restore-size-gate.md)：修订 ADR-046 的恢复口径，超时兜底尺寸此后只用于首次 PTY 建立、不再用于回滚重建，恢复格按落盘尺寸回放。
+- [ADR-049：回滚恢复的尺寸信任与不变式守护](decisions/049-scrollback-restore-size-gate.md)：修订 ADR-046 的恢复口径，超时兜底尺寸此后只用于首次 PTY 建立、不再用于回滚重建，恢复格按落盘尺寸回放。2026-12-26 修订：非活跃标签的格几何由布局直接预推（不再停在 fallback），门控关闭期间不排写盘唤醒（修掉非活跃会话 worker 满核自旋）。
 - [ADR-050：终端核心后端抽象与 termwiz 后端](decisions/050-terminal-backend-abstraction.md)：语义收共享层（快照/选区/搜索/转录只有一份）、字节→网格收后端（TerminalCore trait）；设置项选新会话后端、重连沿用原格；契约 + resize 差分测试保证换后端行为一致，已知有意分歧入表。终态 termwiz 已由 ADR-060 退役，现存 alacritty / ghostty 双后端。
 - [ADR-051：ghostty 后端——libghostty-vt 作为第三个终端核心](decisions/051-ghostty-vt-backend.md)：仓内薄绑定 ffi/ghostty-vt-sys（Zig 编译、绑定预生成提交）、批量视口物化 + grid_ref 慢路径、回看偏移映射进视口、同步输出定格、颜色查询应答转共享层；始终编译、macOS 先行验证。
 - [ADR-052：Resize 尾沿节流](decisions/052-resize-trailing-edge-throttle.md)：连续 resize 按 50ms 静默期节流（模型 reflow 与 PTY/SIGWINCH 同步节流、单次零延迟），投递失败回滚判重键；配套性能用例守住收敛上限。

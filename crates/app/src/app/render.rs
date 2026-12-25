@@ -216,7 +216,12 @@ impl ZhimaTermApp {
           // 区域变化才重画：分屏布局要用新矩形重新换算
           if area_sink.get() != rect {
             area_sink.set(rect);
-            app.update(cx, |_, cx| cx.notify());
+            app.update(cx, |this, cx| {
+              // 格区域变化时把布局几何推给非活动标签：它们不渲染、没有画布
+              // 回调，否则 worker 会一直停在 fallback 尺寸等激活
+              this.sync_inactive_pane_geometry(cx);
+              cx.notify();
+            });
           }
         })
       },

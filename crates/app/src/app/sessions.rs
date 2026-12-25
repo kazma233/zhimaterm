@@ -4,11 +4,12 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use gpui::{App, AppContext, Context, Entity, WeakEntity, Window};
+use gpui::{App, AppContext, Context, Entity, WeakEntity, Window, px, size};
 
-use crate::views::panes::PaneTree;
+use crate::views::grid;
+use crate::views::panes::{self, PaneTree};
 use crate::views::shell::{self, CloseTarget};
-use crate::views::terminal_view::{AgentOffer, TerminalView};
+use crate::views::terminal_view::{AgentOffer, TERMINAL_GRID_PADDING, TerminalView};
 use crate::workspace::{PaneId, SplitAxis};
 use zhimaterm_session::{LocalShell, SessionTarget, file_for};
 use zhimaterm_terminal::DEFAULT_SCROLLING_HISTORY;
@@ -291,6 +292,29 @@ impl ZhimaTermApp {
     }
   }
 
+  /// 非活动标签的格几何同步（ADR-049 修订）：非活动标签不参与渲染、拿不到
+  /// 画布回调里的 Resize，worker 会停在 fallback 尺寸，且回滚恢复门控
+  /// （ADR-049 的 Pending）会一直挂到用户切过去。格几何本来就是布局的纯
+  /// 函数（格区域 × 分屏树 × 格度量），在格区域变化或切换标签时直接推给
+  /// 全部非活动标签；活动标签仍由画布按实际 bounds 校准（阻塞提示块占用
+  /// 的高度只有渲染时才知道，不在这里猜）。
+  pub(super) fn sync_inactive_pane_geometry(&self, cx: &mut Context<Self>) {
+    let area = self.pane_area.get();
+    if area.width <= 0. || area.height <= 0. {
+      return;
+    }
+    for (tab_index, tab) in self.tabs.iter().enumerate() {
+      if tab_index == self.active {
+        continue;
+      }
+      for (pane, geometry) in pane_grid_geometries(&tab.tree, area, self.metrics) {
+        if let Some(view) = tab.views.get(&pane) {
+          view.update(cx, |view, _| view.set_grid_geometry(geometry));
+        }
+      }
+    }
+  }
+
   /// 点某一格：把树的焦点挪过去（键盘焦点由终端视图自己在按下时接管）。
   pub(super) fn focus_pane(&mut self, tab_index: usize, pane: PaneId, cx: &mut Context<Self>) {
     if let Some(tab) = self.tabs.get_mut(tab_index)
@@ -412,6 +436,9 @@ impl ZhimaTermApp {
     // 嵌套更新的 panic 报告靠这个 span 写得出「切标签时出的事」
     let _span = trace::span!("activate", from = self.active, index, focus_terminal);
     self.active = index;
+    // 切走的那一格（及其标签）从此不再渲染：把布局几何推给非活动标签，
+    // 让它们的 PTY 尺寸继续跟随布局，而不是停在最后一次画布校准的值
+    self.sync_inactive_pane_geometry(cx);
     self.sync_run_activation(cx);
     if focus_terminal {
       let focus = self.tabs[index].focused_view().map(|view| view.read(cx).focus_handle());
@@ -653,6 +680,26 @@ fn move_item<T>(items: &mut Vec<T>, from: usize, to: usize) {
   items.insert(to.min(items.len()), item);
 }
 
+/// 按格区域与分屏树换算各格的网格几何：格矩形内缩留白后按格像素换算行列
+/// 与格像素（与画布路径同一口径，见 `grid::GridGeometry::from_size`）。
+/// 纯函数，几何预推与单测共用。
+pub(super) fn pane_grid_geometries(
+  tree: &PaneTree,
+  area: panes::Rect,
+  metrics: zhimaterm_ui::font::CellMetrics,
+) -> Vec<(PaneId, grid::GridGeometry)> {
+  tree
+    .layout(area)
+    .into_iter()
+    .map(|(pane, rect)| {
+      let width = (rect.width - 2. * TERMINAL_GRID_PADDING).max(0.);
+      let height = (rect.height - 2. * TERMINAL_GRID_PADDING).max(0.);
+      let geometry = grid::GridGeometry::from_size(size(px(width), px(height)), metrics);
+      (pane, geometry)
+    })
+    .collect()
+}
+
 /// 排序后当前会话的新下标：被拖的会话跟着自己走，跨过它的会话整体偏移一格。
 fn active_after_move(active: usize, from: usize, to: usize) -> usize {
   if active == from {
@@ -804,6 +851,61 @@ mod tests {
     assert_eq!(active_after_cycle(2, 3, 1), Some(0), "末尾向前绕回第一个");
     assert_eq!(active_after_cycle(0, 3, -1), Some(2), "第一个向后绕回末尾");
     assert_eq!(active_after_cycle(1, 3, -1), Some(0));
+  }
+
+  /// 非活动标签的格几何由布局纯函数换算（ADR-049 修订）：格区域减侧栏
+  /// 与顶栏后的矩形 × 分屏树 × 格度量，内缩留白后与画布同一口径取整。
+  /// 回归点：非活动标签不渲染、拿不到画布 Resize，worker 停在 fallback
+  /// 尺寸且回滚恢复门控永久 Pending——曾导致每个非活动本地格占满一核。
+  #[test]
+  fn inactive_tab_geometry_matches_the_canvas_conversion() {
+    let metrics = zhimaterm_ui::font::CellMetrics::for_tests(8.6, 19.0);
+    let area = panes::Rect {
+      x: 340.,
+      y: 34.,
+      width: 1332.,
+      height: 845.,
+    };
+    let tree = PaneTree::new(1);
+    let geometries = pane_grid_geometries(&tree, area, metrics);
+    assert_eq!(geometries.len(), 1);
+    let (pane, geometry) = geometries[0];
+    assert_eq!(pane, 1);
+
+    // 与画布路径同口径：格矩形内缩留白后的尺寸交给 GridGeometry::from_size
+    let canvas_area = size(px(1332. - 12.), px(845. - 12.));
+    assert_eq!(geometry, grid::GridGeometry::from_size(canvas_area, metrics));
+    assert_eq!(geometry.cell_width, 9);
+    assert_eq!(geometry.cell_height, 19);
+    assert!(geometry.columns > 100, "非活动格应有真实列数：{geometry:?}");
+    assert!(geometry.lines > 30, "非活动格应有真实行数：{geometry:?}");
+  }
+
+  /// 分屏树里的每一格都有几何：并排对半后两格列数相同，都远大于 fallback。
+  #[test]
+  fn split_tab_geometry_covers_every_pane() {
+    let metrics = zhimaterm_ui::font::CellMetrics::for_tests(8.6, 19.0);
+    let area = panes::Rect {
+      x: 340.,
+      y: 34.,
+      width: 1332.,
+      height: 845.,
+    };
+    let mut tree = PaneTree::new(1);
+    let second = tree.split(1, SplitAxis::SideBySide).expect("可分割");
+    let geometries = pane_grid_geometries(&tree, area, metrics);
+    assert_eq!(geometries.len(), 2);
+    assert_eq!(geometries[0].0, 1);
+    assert_eq!(geometries[1].0, second);
+    assert_eq!(geometries[0].1.columns, geometries[1].1.columns, "对半分割两格同宽");
+    assert!(
+      geometries[1].1.columns > 50,
+      "分屏格仍应远大于 fallback：{:?}",
+      geometries[1].1
+    );
+    // 两格合计列宽不应超过整区列数（中间扣掉了分割条）
+    let whole = pane_grid_geometries(&PaneTree::new(1), area, metrics)[0].1.columns;
+    assert!(geometries[0].1.columns * 2 <= whole);
   }
 
   #[test]

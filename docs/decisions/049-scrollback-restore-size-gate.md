@@ -62,6 +62,40 @@ ADR-046 把「恢复发生在什么尺寸上」定为显式契约：等首个 Re
 - 灌入瞬间之后、首字节之前的跨帧布局抖动若与 shell 重绘输出竞争，残余
   1~2 行吸回，与用户手动 resize 同类，按标准语义豁免。
 
+## 修订（2026-12-26）：非活跃标签的几何由布局直接预推 + 门控关闭不排写盘唤醒
+
+ADR-049 原文把「非活跃 tab 等不到首帧 Resize」当作已知后果接受（§后果），
+但实测暴露出两条严重后果：
+
+1. **每个非活跃本地格各占满一核（CPU 37% 不降的根因）**：非活跃 tab 的
+   回滚内容挂在 `Pending`，而 `ScrollbackState::next_wakeup` 不看门控，只按
+   `generation != saved_generation` 排 2 秒空闲写盘定时器；到点后 `tick`
+   被门控跳过且不推进 `last_output`，下一次等待返回 0 延时，worker 主循环
+   无等待自旋（`smol::Timer::after(0)` 立即就绪）。
+2. **非活跃格的 PTY 永久停在 fallback 96×30**：切过去才发生一次 reflow 与
+   重灌，启动恢复出来的多标签工作区里大部分会话尺寸都不对。
+
+根因是「尺寸只在渲染回调里上报」：格几何本来是布局的纯函数（格区域 ×
+分屏树 × 格度量），非活跃标签只是不渲染，并不缺几何。修订如下：
+
+- **几何预推**：格区域变化（`panes::AreaChanged`）、切标签（`activate`）与
+  换字体（`apply_settings`）时，外壳按 `pane_grid_geometries` 把非活动标签
+  每格的几何直接投递给视图（`TerminalView::set_grid_geometry`）。换算与画布
+  路径同一口径（格矩形内缩 `TERMINAL_GRID_PADDING` 后走
+  `grid::GridGeometry::from_size`），判重键与画布共用 `last_size`，投递成功
+  才记键。活动标签仍由画布按实际 bounds 校准（阻塞提示块占用的高度只有
+  渲染时才知道，不在预推里猜）。
+- **门控关闭不排写盘唤醒**：`ScrollbackState::persist_wait(persist_allowed)`
+  是写盘到期判断的唯一来源，`next_wakeup` 与 `tick` 共用它；`Pending` 期间
+  不参与等待，门控打开（Resize 灌入）后恢复。写失败仍退避一个空闲周期。
+- ADR-046 §备选 3 的「非激活格推迟 open PTY」仍不采纳；非活跃格的 PTY
+  出生尺寸改为布局预推值（不再是 fallback），切标签时不再有 reflow 重排。
+
+验证：`pending_restore_gate_does_not_spin_scrollback_wakeups`（worker 回归）、
+`inactive_tab_geometry_matches_the_canvas_conversion` /
+`split_tab_geometry_covers_every_pane`（几何换算与画布同口径）、既有
+`restored_scrollback_waits_for_a_late_resize` 与 `scrollback_switch_stops_and_resumes_writes`。
+
 ## 验证
 
 - 单元：`size_trust_follows_the_size_source`、`restore_hold_pours_on_the_

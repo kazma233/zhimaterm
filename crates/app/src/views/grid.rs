@@ -14,8 +14,8 @@ use std::sync::Arc;
 
 use gpui::{
   App, BorderStyle, Bounds, Corners, Edges, Font, FontStyle, FontWeight, Hsla, Pixels, Point, RenderImage,
-  SharedString, StrikethroughStyle, TextAlign, TextRun, UnderlineStyle, Window, fill, point, px, quad, rgb, rgba, size,
-  transparent_black, underline_y_offset,
+  SharedString, Size, StrikethroughStyle, TextAlign, TextRun, UnderlineStyle, Window, fill, point, px, quad, rgb, rgba,
+  size, transparent_black, underline_y_offset,
 };
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthChar;
@@ -29,8 +29,14 @@ use zhimaterm_ui::font::CellMetrics;
 
 /// 由终端区域尺寸推算行列数，下限与终端模型一致（至少 2 列 1 行）。
 pub fn grid_size(bounds: Bounds<Pixels>, metrics: CellMetrics) -> (usize, usize) {
-  let columns = (f32::from(bounds.size.width) / metrics.width).floor().max(2.) as usize;
-  let lines = (f32::from(bounds.size.height) / metrics.height).floor().max(1.) as usize;
+  grid_size_for_area(bounds.size, metrics)
+}
+
+/// 行列换算的尺寸形态：渲染画布（`Bounds`）与布局预推（`Size`，非活动
+/// 标签没有画布）共用同一份向下取整与下限规则。
+fn grid_size_for_area(area: Size<Pixels>, metrics: CellMetrics) -> (usize, usize) {
+  let columns = (f32::from(area.width) / metrics.width).floor().max(2.) as usize;
+  let lines = (f32::from(area.height) / metrics.height).floor().max(1.) as usize;
   (columns, lines)
 }
 
@@ -48,7 +54,13 @@ pub struct GridGeometry {
 
 impl GridGeometry {
   pub fn from_bounds(bounds: Bounds<Pixels>, metrics: CellMetrics) -> Self {
-    let (columns, lines) = grid_size(bounds, metrics);
+    Self::from_size(bounds.size, metrics)
+  }
+
+  /// 只按像素尺寸换算：非活动标签不渲染、没有画布 bounds，外壳用分屏树
+  /// 算出的格矩形减掉留白后走这一入口，与画布路径同一份行列与格像素口径。
+  pub fn from_size(area: Size<Pixels>, metrics: CellMetrics) -> Self {
+    let (columns, lines) = grid_size_for_area(area, metrics);
     Self {
       columns,
       lines,

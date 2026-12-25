@@ -480,6 +480,8 @@ impl ZhimaTermApp {
       view.update(cx, |view, _| view.set_runtime_params(runtime));
       view.update(cx, |view, _| view.set_editor(editor.clone()));
     }
+    // 非活动标签没有画布回调：格度量变了，按新度量把布局几何重新推给它们
+    self.sync_inactive_pane_geometry(cx);
     // 界面字号 = rem 根：改一处，所有用 rem 标定的界面文字一起缩放
     self.ui_font_size = edited.ui_font_size;
     window.set_rem_size(px(edited.ui_font_size));

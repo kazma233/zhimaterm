@@ -59,7 +59,7 @@ const METRIC_HISTORY_CAPACITY: usize = run_panel::SPARKLINE_SLOTS;
 /// 网格内容与终端面边缘的留白：文字不贴着窗口边、分割条或焦点边框。
 /// 只内缩绘制/命中/PTY 用的矩形，留白区仍是终端底色；点击留白只聚焦
 /// 不产生终端输入（见 `handle_mouse_down` 的 bounds 闸门）。
-const TERMINAL_GRID_PADDING: f32 = 6.0;
+pub(crate) const TERMINAL_GRID_PADDING: f32 = 6.0;
 
 /// 回看标记的整体存活时长：最后一次滚动后 1 秒内线性淡出，到期整条消失。
 const SCROLL_MARKER_FADE: Duration = Duration::from_secs(1);
@@ -544,6 +544,28 @@ impl TerminalView {
   /// 单格标签恒为 false（没有第二个格可混淆）。
   pub fn set_pane_focus_ring(&mut self, focused: bool) {
     self.pane_focus_ring = focused;
+  }
+
+  /// 按布局推来的格几何（ADR-049 修订）：非活动标签不参与渲染、拿不到
+  /// 画布回调里的 Resize，外壳按格区域与分屏树换算后直接投递，保证不渲染
+  /// 的会话也拿到真实行列与格像素。判重键与画布共用 `last_size`；投递成功
+  /// 才记键，队列满时保留旧键，由下一帧画布重发（与画布路径同一恢复边界）。
+  pub fn set_grid_geometry(&mut self, geometry: grid::GridGeometry) {
+    if self.last_size.get() == geometry {
+      return;
+    }
+    if self
+      .session
+      .resize(
+        geometry.columns,
+        geometry.lines,
+        geometry.cell_width,
+        geometry.cell_height,
+      )
+      .is_ok()
+    {
+      self.last_size.set(geometry);
+    }
   }
 
   /// 左侧栏「运行」段是否正在展示本格：本地探针按它起停采样
