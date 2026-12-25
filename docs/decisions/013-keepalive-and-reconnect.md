@@ -94,3 +94,11 @@
 - `ReconnectPlanner::MAX_ATTEMPTS` 与 `reconnect_attempts` 字段删除；旧保存连接里的
   `reconnect_attempts` 加载时忽略、保存不再写出。手动重连仍用目标副本原地重建（代数
   隔离、新 PTY、本地转发重建）。
+
+## 修订（2026-12-24，[ADR-077](077-ssh-stack-russh.md)）：keepalive 与预算的底层实现
+
+- 心跳交给 russh：`keepalive_interval` 取连接的 keepalive 设置，`keepalive_max = 2`，
+  即连续 3 个间隔无入向数据判死，时长口径与本决策一致。判死由 russh 会话循环以
+  keepalive 超时结束，经断连回调归到 `ConnectionLost`，文案「连接无响应（keepalive
+  超时）」不变；「靠 socket 可读判活」的 pump 实现退役。
+- 监控通道不再占用连接期：它改由 pump 异步建立，5 秒上限只是它自己的打开预算。

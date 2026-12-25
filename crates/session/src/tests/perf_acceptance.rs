@@ -149,6 +149,32 @@ fn flood_command() -> String {
   .to_owned()
 }
 
+/// 清屏并停在「等一行输入」上（会话 B 的视口里只剩逐键回显），屏幕留下 `###`
+/// 标记。标记用字符码写出而不是字面量：字面量会先出现在命令回显里，让判据在清屏
+/// 之前就命中（runbook 记过同类「空白首帧假通过」的坑）。用三个井号是为了不撞上
+/// root 提示符的 `#`。
+#[cfg(unix)]
+fn wait_input_command() -> &'static str {
+  "printf '\\033[2J\\033[H'; printf \\043\\043\\043; read reply"
+}
+
+/// 同上（PowerShell）：`ReadLine` 就是等一行输入，回显由控制台宿主负责。
+#[cfg(windows)]
+fn wait_input_command() -> &'static str {
+  "[Console]::Clear(); [Console]::Write([char]35+[char]35+[char]35); $null=[Console]::ReadLine()"
+}
+
+/// 交互探针命令：输出里才拼出 `B-ALIVE-OK`，命令回显里没有，靠回显蒙不过去。
+#[cfg(unix)]
+fn alive_command() -> &'static str {
+  "printf 'B-ALIVE-%s\\n' OK"
+}
+
+#[cfg(windows)]
+fn alive_command() -> &'static str {
+  "Write-Output ('B-ALIVE-' + 'OK')"
+}
+
 /// 生成稀疏文件：内容无关紧要，体积才影响传输时长。
 fn make_sparse_file(path: &Path, length: u64) {
   let file = std::fs::File::create(path).expect("创建本地测试文件失败");
@@ -422,11 +448,21 @@ fn perf_gib_transfer_keeps_sessions_interactive() {
 
   // 会话 B：本地。清屏后停在 read 上，视口里只有逐键回显，延迟可判定
   let (session_b, events_b) = spawn(80, 24);
-  type_line(&session_b, "printf '\\033[2J\\033[H'; read reply");
+  type_line(&session_b, wait_input_command());
   let cleared = wait_for_frame(&events_b, Duration::from_secs(5), |snapshot| {
-    snapshot.rendered_text().trim().is_empty()
+    snapshot.rendered_text().contains("###")
   });
   assert!(cleared.is_some(), "会话 B 应清屏并进入等待输入状态");
+
+  // 会话 B 的首批按键含一次性冷启动成本（首帧、首包渲染；空调试构建实测可达
+  // 444ms，与传输无关），先按键把它走完再计时。预热字符与下面的计时字符集不重叠，
+  // 否则 `contains` 会被预热留下的回显直接命中，量出假的 0ms。
+  for character in "0123456789".chars() {
+    assert!(
+      key_echo_latency(&session_b, &events_b, character).is_some(),
+      "预热按键 {character} 未回显"
+    );
+  }
 
   let local = std::env::temp_dir().join(format!("zhimaterm-perf-gib-{}.bin", std::process::id()));
   let _ = std::fs::remove_file(&local);
@@ -434,7 +470,7 @@ fn perf_gib_transfer_keeps_sessions_interactive() {
   let remote = format!("/tmp/zhimaterm-perf-gib-up-{}.bin", std::process::id());
 
   let transfer_started = Instant::now();
-  let task = smol::block_on(sftp.start_upload(&local, &remote, false)).expect("启动上传");
+  let task = smol::block_on(sftp.start_upload(&local, remote.clone(), false)).expect("启动上传");
   let first = wait_for_first_progress(&task_events, Duration::from_secs(60));
   let first = first.expect("上传应开始推进");
   // 等传输进入稳态（32 MiB）：爬坡期测交互和吞吐都没有代表性
@@ -469,9 +505,9 @@ fn perf_gib_transfer_keeps_sessions_interactive() {
     latencies.iter().sum::<Duration>() / latencies.len() as u32
   );
 
-  // 回车让 read 返回、Shell 提示符恢复，随后完整跑一条命令：交互不只是回显
+  // 回车让等待输入的 ReadLine / read 返回，随后完整跑一条命令：交互不只是回显
   send_key(&session_b, "enter", None);
-  type_line(&session_b, "printf 'B-ALIVE-%s\\n' OK");
+  type_line(&session_b, alive_command());
   assert!(
     wait_for_frame(&events_b, Duration::from_secs(10), |snapshot| snapshot
       .rendered_text()
@@ -507,7 +543,7 @@ fn perf_gib_transfer_keeps_sessions_interactive() {
   );
 
   let _ = std::fs::remove_file(&local);
-  let _ = smol::block_on(sftp.remove_file(&remote));
+  let _ = smol::block_on(sftp.remove_file(remote.clone()));
   session_b.close();
   session_a.close();
 }
@@ -525,33 +561,48 @@ impl BlackHoleProxy {
   fn start(target: SocketAddr) -> std::io::Result<Self> {
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
     let port = listener.local_addr()?.port();
+    // 非阻塞：accept 循环要在退出标志置位后自己收尾，阻塞的 accept 会挂住 shutdown
+    listener.set_nonblocking(true)?;
     let forward = Arc::new(AtomicBool::new(true));
     let shutdown = Arc::new(AtomicBool::new(false));
 
     let accept_forward = Arc::clone(&forward);
     let accept_shutdown = Arc::clone(&shutdown);
+    // 一次连接尝试 = 一个 SSH 会话，但两段式主机信任会先关掉首握手再重连一次；
+    // 代理必须立刻转去 accept 下一条，否则第二次连接卡在 backlog 里
     let accept = thread::spawn(move || {
-      let Ok((client, _)) = listener.accept() else {
-        return;
-      };
-      let Ok(server) = TcpStream::connect(target) else {
-        return;
-      };
-      let (Ok(client_back), Ok(server_back)) = (client.try_clone(), server.try_clone()) else {
-        return;
-      };
-      let up = {
-        let forward = Arc::clone(&accept_forward);
-        let shutdown = Arc::clone(&accept_shutdown);
-        thread::spawn(move || Self::pump(client, server, &forward, &shutdown))
-      };
-      let down = {
-        let forward = Arc::clone(&accept_forward);
-        let shutdown = Arc::clone(&accept_shutdown);
-        thread::spawn(move || Self::pump(server_back, client_back, &forward, &shutdown))
-      };
-      let _ = up.join();
-      let _ = down.join();
+      loop {
+        if accept_shutdown.load(Ordering::SeqCst) {
+          return;
+        }
+        let (client, _) = match listener.accept() {
+          Ok(accepted) => accepted,
+          Err(error) if error.kind() == ErrorKind::WouldBlock => {
+            thread::sleep(Duration::from_millis(10));
+            continue;
+          }
+          Err(_) => return,
+        };
+        let Ok(server) = TcpStream::connect(target) else {
+          continue;
+        };
+        let (Ok(client_back), Ok(server_back)) = (client.try_clone(), server.try_clone()) else {
+          continue;
+        };
+        let up = {
+          let forward = Arc::clone(&accept_forward);
+          let shutdown = Arc::clone(&accept_shutdown);
+          thread::spawn(move || Self::pump(client, server, &forward, &shutdown))
+        };
+        let down = {
+          let forward = Arc::clone(&accept_forward);
+          let shutdown = Arc::clone(&accept_shutdown);
+          thread::spawn(move || Self::pump(server_back, client_back, &forward, &shutdown))
+        };
+        // 不 join：中止的握手会留下阻塞在 read 上的搬运线程，在这里等它们会把
+        // 下一次 accept 永远挡在门外。它们读到 socket 关闭或退出标志时自行结束。
+        let _ = (&up, &down);
+      }
     });
 
     Ok(Self {
@@ -646,7 +697,7 @@ fn perf_stalled_connection_fails_transfer_within_timeout() {
   make_sparse_file(&local, 512 * 1024 * 1024);
   let remote = format!("/tmp/zhimaterm-perf-stall-up-{}.bin", std::process::id());
 
-  let task = smol::block_on(sftp.start_upload(&local, &remote, false)).expect("启动上传");
+  let task = smol::block_on(sftp.start_upload(&local, remote.clone(), false)).expect("启动上传");
   let first = wait_for_first_progress(&task_events, Duration::from_secs(60));
   let first = first.expect("上传应开始推进");
 

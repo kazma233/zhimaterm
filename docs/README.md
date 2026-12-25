@@ -24,25 +24,25 @@
 
 ## 决策记录（`decisions/`，按编号）
 
-- [ADR-001：GPUI 与会话运行时边界](decisions/001-runtime-and-session-ownership.md)：worker 所有权、SSH 非阻塞调度与事件语义。
-- [ADR-002：SSH 信任、凭据与 SFTP 文件安全](decisions/002-ssh-and-sftp-safety.md)：主机密钥、凭据、覆盖与临时文件规则。2026-12-23 修订：两段式主机信任与 known_hosts 纯文件落盘；确认覆盖上传直写目标；递归删除退役。
+- [ADR-001：GPUI 与会话运行时边界](decisions/001-runtime-and-session-ownership.md)：worker 所有权、SSH pump 调度与事件语义。2026-12-24 修订：SSH 传输改由 pump 线程内的 tokio 运行时驱动（ADR-077）。
+- [ADR-002：SSH 信任、凭据与 SFTP 文件安全](decisions/002-ssh-and-sftp-safety.md)：主机密钥、凭据、覆盖与临时文件规则。2026-12-23 修订：两段式主机信任与 known_hosts 纯文件落盘；确认覆盖上传直写目标；递归删除退役。2026-12-24 修订：校验点移到 russh 的 `check_server_key`，行格式与语义不变。
 - [ADR-003：终端渲染与输入边界](decisions/003-terminal-rendering-and-input.md)：VT 状态、GPUI 视图、输入和 resize 的职责划分。
-- [ADR-004：SSH 传输接缝与 libssh2 单线程 pump](decisions/004-ssh-session-transport.md)：传输接缝、pump 调度与连接期确认。2026-12-23 修订：连接期询问只剩主机信任，移除跳板/agent 转发/LANG 结果与密码询问。
-- [ADR-005：SFTP 子系统与 SSH 会话生命周期解耦](decisions/005-sftp-subsystem-and-session-lifecycle.md)：pump 多路复用、shell 退出即结束会话（最终形态）、SFTP 命令契约。2026-12-23 修订：只保留单文件上传/下载与取消；10 秒单任务超时失败不关闭会话。
-- [ADR-006：Windows 构建的 OpenSSL 后端与 Strawberry Perl](decisions/006-windows-openssl-build.md)：vendored OpenSSL 的 Perl 依赖与构建路径。
-- [ADR-007：模块边界与依赖方向](decisions/007-module-boundaries.md)：模块分层、依赖方向与装配职责。2026-12-23 修订十五：删除 reconnect/jump/agent_forward/forward_form 模块。
+- [ADR-004：SSH 会话的传输层接缝与 libssh2 单线程 pump](decisions/004-ssh-session-transport.md)：传输接缝、pump 调度与连接期确认。2026-12-23 修订：连接期询问只剩主机信任，移除跳板/agent 转发/LANG 结果与密码询问。2026-12-24 修订：实现迁到 russh（ADR-077），接缝不变。
+- [ADR-005：SFTP 子系统与 SSH 会话生命周期解耦](decisions/005-sftp-subsystem-and-session-lifecycle.md)：pump 多路复用、shell 退出即结束会话（最终形态）、SFTP 命令契约。2026-12-23 修订：只保留单文件上传/下载与取消；10 秒单任务超时失败不关闭会话。2026-12-24 修订：调度改为 select 主循环 + 结构化并发（ADR-077）。
+- [ADR-006：Windows 构建的 OpenSSL 后端与 Strawberry Perl](decisions/006-windows-openssl-build.md)：vendored OpenSSL 的 Perl 依赖与构建路径。2026-12-24 修订：迁移 russh 后退役，Windows 不再需要 Strawberry Perl。
+- [ADR-007：模块边界与依赖方向](decisions/007-module-boundaries.md)：模块分层、依赖方向与装配职责。2026-12-23 修订十五：删除 reconnect/jump/agent_forward/forward_form 模块。2026-12-24 修订十六：删除 poll.rs、transport/tests.rs、base::wake 与 SSH/SFTP 探针。
 - [ADR-008：终端网格的立即模式渲染与字形回钉](decisions/008-terminal-grid-immediate-rendering.md)：逐帧网格绘制、字形定位与 resize 行为。
 - [ADR-009：文本输入组件](decisions/009-text-input.md)：编辑核心分层、掩码的字节对齐约定、粘贴清洗与单行回车放行。
-- [ADR-010：SSH 认证信息叠加与 agent 参与](decisions/010-auth-credentials-stack.md)：素材集合与尝试顺序、旧配置迁移、agent 非阻塞重试的硬约束。2026-12-23 修订：agent 只做认证（转发退役），密码只在连接前提供。
-- [ADR-011：SSH 端口转发（本地与远程）](decisions/011-port-forwarding.md)：规则语义、pump 桥接模型与状态上报。2026-12-23 修订：只保留本地 `-L`，连接时一次性配置、非阻塞监听进 pump；远程转发退役。
+- [ADR-010：SSH 认证信息叠加与 agent 参与](decisions/010-auth-credentials-stack.md)：素材集合与尝试顺序、旧配置迁移、agent 非阻塞重试的硬约束。2026-12-23 修订：agent 只做认证（转发退役），密码只在连接前提供。2026-12-24 修订：底层换成 russh 的 agent 密钥尝试。
+- [ADR-011：SSH 端口转发（本地与远程）](decisions/011-port-forwarding.md)：规则语义、pump 桥接模型与状态上报。2026-12-23 修订：只保留本地 `-L`，连接时一次性配置、非阻塞监听进 pump；远程转发退役。2026-12-24 修订：改为每条规则一个 accept 任务、每条连接一个双向搬运任务（ADR-077）。
 - [ADR-012：agent 转发的 FFI 桥接边界](decisions/012-agent-forwarding-ffi.md)：（已退役，见 ADR-076）libssh2 回调与最小 FFI、请求时机、Windows 现状。
-- [ADR-013：keepalive 心跳与断线自动重连](decisions/013-keepalive-and-reconnect.md)：判活标准与手动 `R` 重连。2026-12-11 修订：心跳 / 上限 / 连接预算改为连接级配置（ADR-073）；2026-12-23 修订：自动重连与 ReconnectPlanner 退役（ADR-076）。
+- [ADR-013：keepalive 心跳与断线自动重连](decisions/013-keepalive-and-reconnect.md)：判活标准与手动 `R` 重连。2026-12-11 修订：心跳 / 上限 / 连接预算改为连接级配置（ADR-073）；2026-12-23 修订：自动重连与 ReconnectPlanner 退役（ADR-076）；2026-12-24 修订：心跳交给 russh 计数，pump 的空闲等待预算退役。
 - [ADR-014：终端分屏](decisions/014-split-panes.md)：标签内的二分嵌套、新格会话类型、比例与键位（布局持久化见 ADR-037）。
 - [ADR-015：终端内搜索](decisions/015-terminal-search.md)：worker 侧搜索、单行匹配边界、搜索条与高亮。
 - [ADR-016：本地格不设底栏](decisions/016-local-pane-without-status-bar.md)：启动与故障信息进网格下方内联提示块；本地探针见 ADR-028（ADR-067 已迁至左侧栏运行段）。
 - [ADR-017：会话输出日志](decisions/017-session-output-log.md)：（已废止，见 ADR-066）只记输出、会话内运行时开关（底栏「记录」模态）、行转录与失败语义。
 - [ADR-018：记住密码](decisions/018-remember-password.md)：OS 安全凭据存储、按条目 id 的条目键与删除时机。2026-12-23 修订：连接期临时密码询问退役，仅保留连接前密码框/读取（ADR-076）。
-- [ADR-019：SSH 会话向远端发送 LANG](decisions/019-send-client-locale-env.md)：下发策略。2026-12-23 修订：尽力下发、不等回执、无运行段/底栏状态角标（ADR-076）。
+- [ADR-019：SSH 会话向远端发送 LANG](decisions/019-send-client-locale-env.md)：下发策略。2026-12-23 修订：尽力下发、不等回执、无运行段/底栏状态角标（ADR-076）。2026-12-24 修订：env 请求改由 russh 以 `want_reply = false` 下发。
 - [ADR-020：跳板机/ProxyJump（单级）](decisions/020-jump-host.md)：（已退役，见 ADR-076）回环桥、两次主机确认与凭据边界。
 - [ADR-021：WSL 会话是本地 Shell 的一种](decisions/021-wsl-local-shell.md)：发行版枚举口径、入口交互与本地格语义。
 - [ADR-022：主题系统](decisions/022-theme-system.md)：配色方案与 UI token 的推导模型、内嵌主题表与切换交互。
@@ -52,8 +52,8 @@
 - [ADR-026：连接表单深化](decisions/026-connect-form-deepening.md)：自持建造与类型化出口（编辑态基线已按 ADR-048 移除）。
 - [ADR-027：侧栏浮层与选择器类 UI 的归属](decisions/027-popover-species-ownership.md)：锚定浮层、主题选择器与实体化边界。
 - [ADR-028：本地进程探针与侧栏运行段](decisions/028-local-probe-sidebar.md)：本地默认 Shell 格的进程树与 LISTEN 端口采集、三平台口径与面板生命周期；ADR-067 起从右侧停靠列迁到左侧栏运行段。
-- [ADR-029：跨平台代码的模式档位与抽象时机](decisions/029-cross-platform-code-conventions.md)：cfg 分叉、平台抽象与验证要求。
-- [ADR-030：macOS 打包](decisions/030-macos-local-network-and-codesign.md)：本地网络权限声明与稳定签名身份。
+- [ADR-029：跨平台代码的模式档位与抽象时机](decisions/029-cross-platform-code-conventions.md)：cfg 分叉、平台抽象与验证要求。2026-12-24 修订：档 3 的 `poll.rs` 例子随 SSH 栈迁移删除。
+- [ADR-030：macOS 打包](decisions/030-macos-local-network-and-codesign.md)：本地网络权限声明与稳定签名身份。2026-12-24 修订：「进程内 ssh2 直连」改为 russh 直连，前提不变。
 - [ADR-031：按键修饰键编码](decisions/031-kitty-keyboard-and-modifier-encoding.md)：xterm 修饰参数与 kitty 键盘协议。
 - [ADR-032：终端保真补齐](decisions/032-terminal-fidelity-gaps.md)：F 键编码、文字属性进快照与两条绘制路径、备用屏滚轮、同步输出超时、光标形状与闪烁、COLORTERM。
 - [ADR-033：⌥ 作为 Alt](decisions/033-option-as-alt.md)：option 修饰的语义与中文输入。
@@ -98,8 +98,9 @@
 - [ADR-072：界面语义基座与设计规范](decisions/072-ui-semantics-and-design-system.md)：`clickable` 成为键盘语义基座（焦点环、Enter/Space、鼠标不抢焦点）、SVG 图标替代文字字形/emoji、`LINK_CURSOR` 只给外部链接、macOS 完整应用菜单、间距/圆角/动效尺度、`bg_pressed` 与 `SharedString` 标题；设置页复选框/下拉/后端单选进入 Tab 环并按焦点分派 Enter，SFTP 列表虚拟化且下载/重命名有 D/R 键盘入口；调试构建提供组件 gallery；Agent hooks 行内动作也可键盘到达。
 - [ADR-073：SSH 连接编辑模态分页与每条连接的行为设置](decisions/073-ssh-connection-behavior-settings.md)：编辑模态改为顶部 tab，一页一类、各页独立滚动、校验失败只打 tab 红点不切页；删除收进标题行「⋯」菜单；删除「保存并连接」，私钥口令列为 agent 限制；每条连接的保活 / 整次连接超时 / TERM / 压缩与备注，旧档兼容、只影响下次连接。2026-12-11 修订 ADR-013/020/048；2026-12-12 修订：自动打开 SFTP 开关退役、目标页并入认证页、连接名称退役；2026-12-23 修订（ADR-076）：三 tab（认证/转发/高级）、去跳板页/agent 转发/自动重连字段、连接期密码询问退役。
 - [ADR-074：界面尺寸束与默认紧凑密度](decisions/074-ui-size-bundles-and-compact-density.md)：`ui::size::ControlSize` 三档（XS 20 / SM 24 默认 / MD 28）把高度、内边距、行高、字号、图标、gap、圆角定成一束，等高契约由束定义承担（`CONTROL_HEIGHT` 废除）；tiny 是出厂默认档而非可选乘数，字号与命中区下限不进密度；行密度表（侧栏行 44→37、行卡 50→42、Card chrome 收紧）；彩底文字 token 化（`fg_on_*`）；`px(档位)`/`ui_rems(档位)` 双轨清理与主题入口等高失配修复。
-- [ADR-075：日志架构与编排追踪](decisions/075-logging-architecture-and-trace.md)：`log` 单门面单管线（不引 `tracing`）；级别 × 通道两轴与级别语义表；`ZHIMATERM_LOG` 按 target 的多条指令与运行时覆盖；日志行带线程列与 span 链；span 上下文恒在、进出两行受过滤；panic 报告带 `spans:` 快照；编排追踪通道 `zhimaterm_trace` 与会话根 span；传输层已知缺口记账。2026-12-18 修订：设置里该开关的显示名改为「排查日志」（入口在「基本」页，ADR-071 其六）；2026-12-23 修订：自动重连与跳板桥日志事件退役（ADR-076）。
-- [ADR-076：SSH/SFTP 前置降级与连接期退让](decisions/076-downgrade-scope-and-connection-concessions.md)：自动重连、远程/动态转发、运行中增删、agent 转发、跳板、目录树与递归删除退役；本地 `-L`、单文件传输与取消保留；两段式主机信任、密码只在连接前、LANG 尽力下发、覆盖上传直写、10 秒单任务超时不关会话；旧保存连接忽略已移除配置。
+- [ADR-075：日志架构与编排追踪](decisions/075-logging-architecture-and-trace.md)：`log` 单门面单管线（不引 `tracing`）；级别 × 通道两轴与级别语义表；`ZHIMATERM_LOG` 按 target 的多条指令与运行时覆盖；日志行带线程列与 span 链；span 上下文恒在、进出两行受过滤；panic 报告带 `spans:` 快照；编排追踪通道 `zhimaterm_trace` 与会话根 span；传输层已知缺口记账。2026-12-18 修订：设置里该开关的显示名改为「排查日志」（入口在「基本」页，ADR-071 其六）；2026-12-23 修订：自动重连与跳板桥日志事件退役（ADR-076）；2026-12-24 修订：认证/SFTP 失败原因文本换源，事件面按 ADR-077 调整。
+- [ADR-076：SSH/SFTP 前置降级与连接期退让](decisions/076-downgrade-scope-and-connection-concessions.md)：自动重连、远程/动态转发、运行中增删、agent 转发、跳板、目录树与递归删除退役；本地 `-L`、单文件传输与取消保留；两段式主机信任、密码只在连接前、LANG 尽力下发、覆盖上传直写、10 秒单任务超时不关会话；旧保存连接忽略已移除配置。2026-12-24：留给独立决策的栈选型由 ADR-077 落地。
+- [ADR-077：SSH 栈迁移到 russh + russh-sftp](decisions/077-ssh-stack-russh.md)：每会话一条 pump 线程承载 tokio current-thread 运行时（连接期与运行期同线程）；`RemoteFs` 用 RPITIT；SFTP 子系统懒初始化单飞、每任务独占文件句柄；取消/超时与清理预算。
 
 ## 背景与调研（`context/`）
 
@@ -127,4 +128,4 @@
 - [Alacritty 可借鉴项](archive/alacritty-lessons.md)：调研结论已全部落地或定型（kitty 键盘协议随 ADR-031 落地）；唯一未做项 APP_KEYPAD 已移入聚合待办功能池；damage 增量快照的否定结论体现在 ADR-003。
 - [tokio 迁移调研](archive/tokio-migration-research.md)：结论（不整体迁移、未来边界共存）由需求规格 §2 承接；事实段为 2026-10 快照。
 - [SSH 转发与跳板机 e2e 验证记录（WSL tester）](archive/ssh-e2e-wsl-tester-verification.md)：2026-10-24 一次性验证记录；三种环境形态已并入 `runbooks/ssh-e2e.md`，复现脚本转正于 `scripts/`。
-- [终端项目与 VT/PTY 库选型参考](archive/Ref.md)：立项期调研；技术栈已定型（gpui + alacritty_terminal + 自研 pty + ssh2），「portable-pty 首选」等推荐已被 ADR-025 替代。
+- [终端项目与 VT/PTY 库选型参考](archive/Ref.md)：立项期调研；技术栈已定型（gpui + alacritty_terminal + 自研 pty + russh），「portable-pty 首选」等推荐已被 ADR-025 替代。

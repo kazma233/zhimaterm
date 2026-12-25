@@ -79,28 +79,15 @@ USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 | 组件 | 版本 | 许可证 | 归属 | 来源 |
 |---|---|---|---|---|
-| OpenSSL | 3.6.3 | Apache-2.0 | The OpenSSL Project | 经 `openssl-src` 300.6.1，Windows 上 vendored 构建（ADR-006） |
-| libssh2 | 1.11.2（快照） | BSD-2-Clause | libssh2 项目（COPYING 中的各版权人见下） | 经 `libssh2-sys` 0.3.4 随 crate 分发 |
+| aws-lc（C 库） | 5.16.0 | ISC 与 Apache-2.0 等（以 crate 内 `aws-lc/LICENSE` 为准） | Amazon.com, Inc. 与 AWS-LC 贡献者 | 随 `aws-lc-sys` 0.48.0 vendored，构建期编译并静态链接；由 russh 默认 feature 引入，提供 SSH 密码学（ADR-077） |
 | libghostty-vt | 1.0.0 | MIT | Mitchell Hashimoto 与 Ghostty 贡献者 | 经仓内 `ffi/ghostty-vt-sys` 按 GHOSTTY.lock 固定源码包 vendored 构建（ADR-051） |
 
 仓内 `ffi/ghostty-vt-sys` 的 build.rs 改编自 libghostty-vt-sys 0.2.2（MIT OR Apache-2.0）；
 `crates/terminal/src/backend/ghostty/vt.rs` 的封装口径移植自 ghostty-vt 0.8.0（Apache-2.0）所用子集。
 
-libssh2 的 BSD-2-Clause 原文版权行（`libssh2/COPYING`）：
-
-```
-/* Copyright (C) 2004-2007 Sara Golemon <sarag@libssh2.org>
- * Copyright (C) 2005,2006 Mikhail Gusarov <dottedmag@dottedmag.net>
- * Copyright (C) 2006-2007 The Written Word, Inc.
- * Copyright (C) 2007 Eli Fant <elifantu@mail.ru>
- * Copyright (C) 2009-2023 Daniel Stenberg
- * Copyright (C) 2008, 2009 Simon Josefsson
- * Copyright (C) 2000 Markus Friedl
- * Copyright (C) 2015 Microsoft Corp.
- * All rights reserved.
-```
-
-OpenSSL 采用 Apache-2.0，与本项目的 MIT 许可兼容。
+aws-lc 的许可与版权声明随 `aws-lc-sys` crate 分发（`aws-lc/LICENSE`）；Rust 封装
+`aws-lc-rs` 1.20.0 自身按 `ISC AND (Apache-2.0 OR ISC)` 发布。本项目以源码构建方式把
+C 库链入发布二进制。
 
 ### 2.2 UI 框架
 
@@ -131,7 +118,8 @@ OpenSSL 采用 Apache-2.0，与本项目的 MIT 许可兼容。
 | image | 0.25 | MIT OR Apache-2.0 | kitty 图像 PNG 解码（ADR-065） |
 | keyring | 3 | MIT OR Apache-2.0 | OS 安全凭据存储 |
 | libc | 0.2 | MIT OR Apache-2.0 | Unix 系统调用绑定 |
-| libssh2-sys | =0.3.4 | MIT OR Apache-2.0 | libssh2 的 FFI 绑定 |
+| russh | =0.67.1 | Apache-2.0 | SSH 协议栈（ADR-077） |
+| russh-sftp | =4.0.0 | Apache-2.0 | SFTP 客户端（ADR-077） |
 | log | 0.4 | MIT OR Apache-2.0 | 进程诊断与会话日志（ADR-068） |
 | regex | 1 | MIT OR Apache-2.0 | 终端内搜索的正则模式 |
 | rfd（仅 Windows） | 0.15 | MIT | WSL 安装位置的目录选择（ADR-056） |
@@ -140,7 +128,8 @@ OpenSSL 采用 Apache-2.0，与本项目的 MIT 许可兼容。
 | sha2 | 0.10 | MIT OR Apache-2.0 | Agent 记录 MAC 与主机密钥指纹 |
 | smallvec | 1.6 | MIT OR Apache-2.0 | 终端网格渲染 |
 | smol | 2 | Apache-2.0 OR MIT | UI 侧异步设施 |
-| ssh2 | =0.9.7 | MIT OR Apache-2.0 | libssh2 的安全封装 |
+| tokio | =1.55.0 | MIT | SSH pump 线程内的运行时（ADR-077） |
+| tokio-util | =0.7.20 | MIT | task/取消令牌工具（ADR-077） |
 | unicode-segmentation | 1 | MIT OR Apache-2.0 | 字素簇切分 |
 | unicode-width | 0.2 | MIT OR Apache-2.0 | 组合文本按 wcwidth 折算占格 |
 | uuid | 1 | Apache-2.0 OR MIT | 保存连接条目的唯一 id |

@@ -2,7 +2,7 @@
 //! 连接（`connections`，按条目 id 原子落盘）与 OS 安全凭据（`keychain`，ADR-018
 //! 修订）。运行中增删转发的小表单已随 ADR-076 退役。
 //! 这里是连接的准备与管理（表单/持久化/凭据），**不实现 SSH 协议**——协议
-//! 本体（libssh2 会话、认证、pump）在 `zhimaterm-session` 的 `transport::ssh`。
+//! 本体（russh 会话、认证、pump）在 `zhimaterm-session` 的 `transport::ssh`。
 //! 依赖 `zhimaterm-session`（会话目标词汇）与 `zhimaterm-base`，只被外壳
 //! 与共享视图消费。
 

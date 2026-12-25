@@ -67,3 +67,14 @@ connect / list_identities / identities / userauth 每一步都回到同一个 Ag
   密码只能在连接前提供（表单、保存的钥匙串引用、仅密码未记住/读不到的连接前密码框）。
 - 没有静态素材时在连接前报错（列表直连退回编辑表单说明）；认证失败逐项报告原因，
   需重新连接前补齐或修改认证信息。
+
+## 修订（2026-12-24，[ADR-077](077-ssh-stack-russh.md)）：认证的底层实现
+
+- libssh2 非阻塞 agent 认证的缺陷（`userauth_agent` 续传 SIGSEGV，上文「刻意不用」
+  一节）随换栈消失：agent 认证改用 russh 的 `AgentClient` 与 `authenticate_publickey_with`，
+  「逐把钥匙尝试、钥匙被拒与服务端断开分开报」的口径不变。
+- agent 发现顺序不变（Windows 先 OpenSSH 代理的命名管道、再 Pageant；Unix 走
+  `SSH_AUTH_SOCK`），实现换成 russh 的 `AgentClient`。
+- 服务端方法列表改由 russh 的 `authenticate_none` 失败回执取得（查不到仍按「都试一遍」）；
+  键盘交互改为协议级 start / respond 循环，回答内容不变（每个提问都填已填口令）。
+- 私钥认证不再读取 `.pub` 旁车文件；RSA 私钥的签名哈希按服务端扩展协商选择。

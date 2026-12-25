@@ -59,3 +59,10 @@ macOS 真机到位后,ADR-028 的 unverified 项 libproc 结构体布局实机�
   `cargo test`」(platform-verification 的纪律,libproc 事件为其反面实证:
   交叉 check 抓类型错误,布局这类运行期契约只有实机暴露;`cargo check`
   不编译 `#[cfg(test)]` 也是盲区,`--all-targets` 必须带上)。
+
+## 修订（2026-12-24，[ADR-077](077-ssh-stack-russh.md)）：`poll.rs` 已删除
+
+- 档位表里的 `poll.rs` 已随 SSH 栈迁移删除（等待改由 tokio 的 IO 驱动承担）；档 3 的
+  现役例子是 `probe/` 与 `pty/{unix,win}.rs`。
+- 同轮新增的平台差异按档 2 落位：agent 连接路径（Unix 走 `SSH_AUTH_SOCK`，Windows 走
+  命名管道）是同一文件内的 cfg 变体函数，与 `client_lang()` 的 `apple_locale()` 同形。

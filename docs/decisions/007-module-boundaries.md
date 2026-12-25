@@ -462,3 +462,16 @@ ui → base`、`session → local`。
 `connections` 仍保留表单实体（gpui 例外）、本地转发草稿（`forward_draft.rs`/`connect/forward.rs`）、
 保存模型与钥匙串；`recording` 继续保持零 UI 框架依赖。完整现行清单见
 [development.md](../context/development.md)。
+
+## 修订（2026-12-24，十六）：SSH 栈迁移后的模块面
+
+配合 [ADR-077](077-ssh-stack-russh.md)，删除以下只服务 libssh2 等待机制的模块及其清单
+条目，分层与依赖方向不变：
+
+- `crates/session/src/transport/poll.rs` 与 `transport/tests.rs`：socket 等待原语及其集成用例；
+- `zhimaterm-base` 的 `wake` 模块（唤醒管道）：pump 直接 await smol 通道，不再需要「入队即唤醒」；
+- 探针二进制 `crates/session/src/bin/ssh_sftp_probe.rs`：它验证的是 libssh2 上 shell 与
+  SFTP 交替推进的可行性，结论随换栈作废；「探针按 `#[path]` 复用 `poll.rs`」的约定一并作废。
+
+`base` 随之去掉 `smol` 与 Unix `libc` 依赖（唯一使用者是 `wake`）。SSH 协议本体（russh
+会话、认证、pump）仍在 `zhimaterm-session` 的 `transport/ssh`；tokio 只出现在该 crate。

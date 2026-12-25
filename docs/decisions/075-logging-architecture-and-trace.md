@@ -183,3 +183,26 @@ hooks → AI」的口径：只改设置显示名，不改术语层）。入口�
   （`ssh_open` / `tcp` / `trust` / `auth`）、`ssh.*`、`forward.report` 与本地转发失败
   日志保留。隐私边界中「私钥路径（目标与跳板两份）」收缩为仅目标私钥路径；秘密/口令
   仍不落盘，主机名/端口/用户名仍允许出现。
+
+## 修订（2026-12-24，[ADR-077](077-ssh-stack-russh.md)）：失败原因文本换源
+
+- 认证与 SFTP 失败原因的文本改来自 russh / russh-sftp 的错误类型：仍是协议层静态
+  文本与服务端回的错误消息，私钥路径照旧不进错误链（读不到私钥只报 io 错误文本）。
+- 会话根 span 仍挂在 pump 线程入口；pump 线程上的 tokio 任务（russh 会话循环、SFTP、
+  转发中继）都在这条线程上被驱动，它们的日志同样带 `session{number=N}`。
+- 事件面随换栈调整（正文清单以本节为准）：新增 `sftp.ready`（子系统建立）、
+  `sftp.mkdir_mode_rejected`（服务端拒绝设置目录权限，目录已按默认权限建成）、
+  `forward.open_failed`（单条转发连接开通道失败）与
+  `ssh.auth_methods_query_failed`（服务端方法列表查询失败，退回「都试一遍」）；
+  `ssh.agent_forward_failed`、`jump.bridge_exit`（ADR-076 退役）与 `ssh.lang_applied`
+  （LANG 不再等回执、不报状态，ADR-076）已不存在。
+- **连接期不再挂跨 `.await` 的阶段 span**（§5 的规则在换栈后重新落实）：`ssh_open` 与
+  `auth` 两个 span 撤销，改为在阶段边界打事件——`ssh.open_attempt`（每次尝试连接）、
+  `ssh.open_awaiting_trust`（等待用户确认主机密钥）、`ssh.handshake_done`、
+  `ssh.auth_methods`、`ssh.auth_attempt`、`ssh.auth_ok`、`ssh.channel_open`、
+  `ssh.pty_ready`、`ssh.shell_started`。回调侧的两条改结构化事件：
+  `ssh.disconnect_received`（`reason_code`）与 `ssh.transport_ended`
+  （`keepalive_timeout`、`error`）。`tcp` 与 `trust` 两个短 span 保留：它们只包一次
+  系统调用或一次纯计算，不跨挂起点。
+- 阶段身份因此由事件序列表达：一次连接尝试可见「发起 → （可能）等信任 → 握手完成 →
+  认证方法 → 各次尝试 → 成功/失败」，不再需要一条横跨整个阶段的 span 链。

@@ -1725,9 +1725,14 @@ mod ssh {
     smol::block_on(sftp.mkdir(&format!("{base}/sub"), 0o755)).expect("重建子目录");
     let conflict = smol::block_on(sftp.rename(&format!("{base}/sub-renamed"), &format!("{base}/sub")))
       .expect_err("目标已存在时 rename 必须报错");
-    assert!(!conflict.is_empty(), "冲突原因不能为空");
+    assert!(conflict.contains("目标已存在或没有权限"), "{conflict}");
     let preserved = smol::block_on(sftp.stat(&format!("{base}/sub"))).expect("冲突目标仍在");
     assert_eq!(preserved.file_type, RemoteFileType::Dir);
+
+    // 非空目录不能删除（ADR-076）：错误文案给一句用户能对上号的原因，而不是协议的
+    // 原始 `Failure: Failure`
+    let non_empty = smol::block_on(sftp.remove_dir(&base)).expect_err("非空目录应拒绝删除");
+    assert!(non_empty.contains("目录非空或没有权限"), "{non_empty}");
 
     smol::block_on(sftp.remove_file(&format!("{base}/file.txt"))).expect("删除远端文件");
     smol::block_on(sftp.remove_dir(&format!("{base}/sub"))).expect("删除子目录");

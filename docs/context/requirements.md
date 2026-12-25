@@ -16,10 +16,10 @@ ZhimaTerm 是面向开发者的独立桌面终端应用，不是可嵌入组件�
 - UI 侧异步设施：`smol 2`，用于 UI 事件回投与通道等待。
 - VT 状态机：`alacritty_terminal` 与 libghostty-vt 双后端（ADR-051/060），默认 alacritty，负责文本终端状态与 ANSI/VT 序列解析；kitty 图像仅 ghostty 后端可用。
 - 本地 PTY：自研 `crates/local/src/pty` 模块（ADR-025，移植自 portable-pty 0.9.0 语义）；首次跨平台构建时必须完成 macOS/Linux 专项验证。
-- SSH/SFTP：Cargo crate `ssh2`（项目名 ssh2-rs），底层 `libssh2`。创建 `Cargo.toml` 时必须锁定 crate、TLS 后端和 vendored 构建 feature，并提交 `Cargo.lock`。可复现构建还依赖 Rust 工具链约定（`rust-toolchain.toml` 指定 stable 通道，编译期下限见 `Cargo.toml` 的 `rust-version`）和 macOS/Linux 构建矩阵，不能仅以 vendored `libssh2` 作为保证。
+- SSH/SFTP：Cargo crate `russh`（SSH 协议本体）与 `russh-sftp`（SFTP 子系统），加密后端为 russh 默认的 aws-lc-rs（ADR-077）。创建 `Cargo.toml` 时必须精确锁定这两个 crate 与 tokio 的版本，并提交 `Cargo.lock`。可复现构建还依赖 Rust 工具链约定（`rust-toolchain.toml` 指定 stable 通道，编译期下限见 `Cargo.toml` 的 `rust-version`）和 macOS/Linux 构建矩阵。
 - 序列化：`serde` 与 JSON。
 
-Tokio 不作为应用统一运行时。若未来某个底层依赖明确要求 Tokio，只允许将其限制在该依赖的专属 worker 内，不能在 GPUI 主线程运行。
+Tokio 不作为应用统一运行时。若某个底层依赖明确要求 Tokio，只允许将其限制在该依赖的专属 worker 内，不能在 GPUI 主线程运行；SSH 传输层（russh / russh-sftp，ADR-077）是当前唯一的使用方：每个 SSH 会话一条 pump 线程内的 current-thread 运行时，与 worker、UI 之间只经 smol 通道桥接。
 
 ## 3. 支持范围
 
@@ -66,9 +66,9 @@ Kitty 图像协议按静态图闭环接入（2026-11-29 决策，ADR-065）：�
 
 - GPUI 主线程只执行渲染、输入分发、状态更新和轻量事件合并；禁止同步 PTY、SSH、SFTP 或文件 IO。
 - 每个本地 PTY 会话由专属 worker 持有 PTY 与子进程资源。
-- 每个 SSH 会话由专属 worker 独占一个非阻塞 `ssh2::Session`；终端 channel 与 SFTP subsystem 只能经该 worker 串行调度。
+- 每个 SSH 会话由专属 pump 线程独占 russh 会话（ADR-004/077）；终端 channel、SFTP subsystem、监控与本地转发都是该线程上协作调度的异步任务，不出这条线程。
 - 远端 shell 退出即结束整个 SSH 会话（ADR-005 修订）：SFTP 面板随会话关闭，句柄立即失效；本地会话同样 shell 退出即结束。
-- SSH worker 以 socket 就绪事件驱动，在每轮循环中交替处理终端读写、SFTP 有界分块、命令和取消请求；不得以一次阻塞传输独占 worker。
+- SSH pump 不得以一次阻塞操作独占线程：远端 IO 一律是可取消的异步等待，SFTP 传输按分块推进，命令与取消请求随时可被处理。
 - UI 仅持有可克隆的会话命令句柄、订阅状态和只读屏幕快照，不持有底层 PTY、SSH 或 SFTP 的 Rust 借用。
 - worker 向 UI 发送有界事件；屏幕损伤更新可被新快照替换。关闭、认证、错误和传输终态属于控制事件，必须经不可合并的可靠路径传递；UI 订阅关闭时 worker 必须结束会话而不是无限等待发送。
 
@@ -150,7 +150,7 @@ WSL 格的 cwd 目前**不恢复**：`SavedNode::Wsl` 不存 cwd，启动命令�
 ## 9. 分阶段交付
 
 1. 本地终端核心：本地 PTY、VT 适配、屏幕损伤模型、GPUI 终端视图与 macOS/Linux 测试。
-2. SSH/SFTP：严格主机密钥校验、认证、远端 Shell、非阻塞 SSH worker、SFTP 任务调度、传输与错误处理。
+2. SSH/SFTP：严格主机密钥校验、认证、远端 Shell、SSH pump 线程、SFTP 任务调度、传输与错误处理。
 3. 工作区能力：多标签、SFTP 文件浏览、传输任务、配置持久化和安全凭据集成。
 4. 兼容性与性能：性能基准、资源泄漏测试、协议扩展与 Windows ConPTY（已落地为一等支持，原「评估」措辞失效）。
 

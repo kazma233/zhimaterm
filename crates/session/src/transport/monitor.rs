@@ -12,11 +12,24 @@
 //! disk <used_kib> <total_kib>        （根文件系统；df 不可用时该行缺失）
 //! ```
 //! 磁盘行到达即结算样本；下一周期 cpu 行到达时补结算缺了磁盘行的周期。
+//!
+//! 通道的建立与搬运是 pump 运行时上的一个任务（ADR-077）：它不再占连接期，
+//! 失败只上报 `MonitorEvent::Failed`，终端会话不受影响。
 
-use std::io::Read;
-use std::time::Instant;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
+use russh::client::{self, Msg};
+use russh::{Channel, ChannelMsg};
+use smol::channel::Sender;
+use tokio_util::sync::CancellationToken;
+
+use super::ssh::{ChannelReply, SessionHandler, await_channel_reply, within_budget};
 use crate::{MonitorEvent, MonitorSample};
+
+/// 监控通道打开的预算（ADR-013 修订）：它只是底栏的附加数据，不值得为它
+/// 拖住任何别的动作。
+const MONITOR_OPEN_BUDGET: Duration = Duration::from_secs(5);
 
 /// 采集脚本。POSIX sh + awk，只需 /proc 与 df 存在；不满足时脚本立即退出，
 /// 通道随之 EOF（pump 据此报"监控不可用"），终端会话不受影响。
@@ -144,50 +157,76 @@ impl MonitorAccum {
   }
 }
 
-/// 监控通道的工作状态：跨读次的行缓冲与跨周期的计数器。通道搬运（非阻塞
-/// 读、行切分、样本外发、终态上报）也住在这里——pump 每轮只调一次
-/// [`MonitorChannelState::pump_round`]，与 sftp_task.rs 同一模式：pump 只调度，
-/// 特征的实现在特征自己的模块。
-pub(super) struct MonitorChannelState {
-  channel: ssh2::Channel,
-  pending: Vec<u8>,
-  accum: MonitorAccum,
+/// 监控任务：打开 exec 通道、逐块切行并外发样本，通道结束即上报失败并返回。
+/// 会话结束时随取消令牌一起退出，不再发终态（事件通道随后关闭）。
+pub(super) async fn run(
+  handle: Arc<client::Handle<SessionHandler>>,
+  events: Sender<MonitorEvent>,
+  ended: CancellationToken,
+) {
+  let reason = match open_channel(&handle).await {
+    Err(reason) => reason,
+    Ok(mut channel) => match read_channel(&mut channel, &events, &ended).await {
+      Some(reason) => reason,
+      // 会话结束：没有可报告的失败，事件通道会随 pump 一起关闭
+      None => return,
+    },
+  };
+  zhimaterm_base::event!("zhimaterm_session", "ssh.monitor_failed", reason = &reason);
+  let _ = events.try_send(MonitorEvent::Failed(reason));
 }
 
-impl MonitorChannelState {
-  pub(super) fn new(channel: ssh2::Channel) -> Self {
-    Self {
-      channel,
-      pending: Vec::new(),
-      accum: MonitorAccum::default(),
-    }
+/// 打开监控 exec 通道。`want_reply` 开着：回执在这里消费掉，失败也就能说出原因。
+/// 回执等待同样受预算约束：服务端接下通道却不回答时，任务不能永远挂着。
+async fn open_channel(handle: &client::Handle<SessionHandler>) -> Result<Channel<Msg>, String> {
+  let mut channel = within_budget(MONITOR_OPEN_BUDGET, "打开监控通道", handle.channel_open_session())
+    .await
+    .map_err(|error| format!("打开监控通道失败：{error:#}"))?;
+  within_budget(MONITOR_OPEN_BUDGET, "启动远端监控", channel.exec(true, MONITOR_SCRIPT))
+    .await
+    .map_err(|error| format!("启动远端监控失败：{error:#}"))?;
+  match tokio::time::timeout(MONITOR_OPEN_BUDGET, await_channel_reply(&mut channel, true)).await {
+    Ok(Some(ChannelReply::Accepted)) => Ok(channel),
+    Ok(Some(ChannelReply::Rejected)) => Err("远端拒绝启动监控脚本".to_owned()),
+    // Eof/Close/None：脚本还没跑起来通道就没了，说明远端不受支持
+    Ok(None) => Err("监控通道在脚本启动前就关闭了".to_owned()),
+    Err(_) => Err("等待监控脚本回执超时".to_owned()),
   }
+}
 
-  /// 非阻塞搬运一轮：读通道、切行、喂解析器，样本 try_send 外发。
-  /// 返回结束时给人看的原因（调用方据此上报 `Failed` 并弃掉本状态）；
-  /// `None` 表示本轮没遇到终态。
-  pub(super) fn pump_round(
-    &mut self,
-    buffer: &mut [u8],
-    events: &smol::channel::Sender<MonitorEvent>,
-  ) -> Option<&'static str> {
-    loop {
-      match self.channel.read(buffer) {
-        Ok(0) => return Some("远端监控已结束（系统不受支持或脚本被终止）"),
-        Ok(read) => {
-          self.pending.extend_from_slice(&buffer[..read]);
-          while let Some(newline) = self.pending.iter().position(|&b| b == b'\n') {
-            let line: Vec<u8> = self.pending.drain(..=newline).collect();
-            let line = String::from_utf8_lossy(&line[..line.len() - 1]);
-            if let Some(sample) = self.accum.feed_line(&line, Instant::now()) {
-              // 样本是瞬态数据：通道满就丢，下一个采样周期自然补上
-              let _ = events.try_send(MonitorEvent::Sample(sample));
-            }
+/// 搬运通道输出：切行、喂解析器、样本尽力外发。会话结束时返回 None。
+async fn read_channel(
+  channel: &mut Channel<Msg>,
+  events: &Sender<MonitorEvent>,
+  ended: &CancellationToken,
+) -> Option<String> {
+  let mut accum = MonitorAccum::default();
+  let mut pending: Vec<u8> = Vec::new();
+  loop {
+    let message = tokio::select! {
+      biased;
+      _ = ended.cancelled() => return None,
+      message = channel.wait() => message,
+    };
+    match message {
+      Some(ChannelMsg::Data { data }) | Some(ChannelMsg::ExtendedData { data, .. }) => {
+        pending.extend_from_slice(&data);
+        while let Some(newline) = pending.iter().position(|&byte| byte == b'\n') {
+          let line: Vec<u8> = pending.drain(..=newline).collect();
+          let line = String::from_utf8_lossy(&line[..line.len() - 1]);
+          if let Some(sample) = accum.feed_line(&line, Instant::now()) {
+            // 样本是瞬态数据：通道满就丢，下一个采样周期自然补上
+            let _ = events.try_send(MonitorEvent::Sample(sample));
           }
         }
-        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return None,
-        Err(_) => return Some("远端监控通道已断开"),
       }
+      // Eof/Close：脚本自行结束（系统不受支持、被终止）
+      Some(ChannelMsg::Eof) | Some(ChannelMsg::Close) => {
+        return Some("远端监控已结束（系统不受支持或脚本被终止）".to_owned());
+      }
+      // 通道队列关闭：整条连接没了，由 shell 侧归类会话终态
+      None => return Some("远端监控通道已断开".to_owned()),
+      _ => {}
     }
   }
 }

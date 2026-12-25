@@ -113,6 +113,18 @@
 - Windows/Linux 在上述批次**无实机验证记录**（unverified）：Windows 侧编译门控
   未验证；升级 gpui-pre 后需 Rust ≥1.98 的工具链前提也未在两端复核。
 
+### 2026-12-24（ADR-077，SSH 栈迁移到 russh）
+
+- **Windows 实机**：`cargo fmt --check`、`cargo clippy --workspace --all-targets`
+  （0 warning）、`cargo test --workspace` 全绿；门控 SSH e2e 13 项全绿（WSL 内 sshd，
+  `127.0.0.1:2222/2223`）；性能验收 `--release` 7 项全绿。数字见
+  [ADR-077](../decisions/077-ssh-stack-russh.md) 的验证记录。
+- **macOS / Linux 仍未实机验证（unverified）**：本机无这两端的构建环境，交叉
+  `cargo check --target x86_64-unknown-linux-gnu` 因缺交叉 gcc 跑不通。按 ADR-029
+  的档位口径，本轮新增的平台差异只有 agent 发现路径（`cfg(unix)`/`cfg(windows)`
+  变体函数）与转发监听 socket 的 `SO_REUSEADDR` 分支——两处都只在对应平台编译，
+  Windows 侧看不到；macOS/Linux 首次实机构建时必须先过这两处。
+
 ## 待办
 
 已聚合至 `todo.md`（2026-10-21，唯一入口）。

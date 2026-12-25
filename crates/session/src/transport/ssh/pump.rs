@@ -1,116 +1,51 @@
-//! SSH pump：独占 libssh2 会话的照看线程——shell 收发、尺寸变化、结束
-//! 检测、SFTP 子系统分发与端口转发（ADR-005），非阻塞 + poll + 唤醒管道。
-//! 会话线程化的动机与生命周期见 `super`（ssh/mod.rs 头部）。
+//! SSH pump：独占 russh 会话的照看线程——连接期（握手、主机信任、认证、开 shell）
+//! 与运行期（shell 收发、尺寸变化、结束检测、SFTP、监控与转发）都在这一条线程、
+//! 同一个 tokio current-thread 运行时上（ADR-005/077）。
+//!
+//! 运行时必须在本线程创建：跨线程搬移运行时会让 IO 与定时器驱动留在原线程，会话
+//! 从此只写得出去、读不回来（实测过的坑）。
+//!
+//! 主循环是 `select!`：shell 读、shell 写、监控与转发是它持有的任务；请求-响应型
+//! SFTP 命令（列目录、stat 等）在命令分支里就地 await，各有 5 秒预算；传输任务归
+//! 单独的一组任务（`Transfers`）。终止只走一条路——主循环得出会话终态、触发
+//! 「会话结束」令牌并返回，线程随即释放运行时，任务、通道与 socket 一并回收。
 
+use std::collections::HashMap;
 use std::io::{ErrorKind, Read, Write};
-use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
+use russh::{ChannelMsg, ChannelReadHalf, Disconnect};
+use russh_sftp::client::SftpSession;
 use smol::channel::{Receiver, Sender};
-use ssh2::{ErrorCode, Session as SshSession};
+use tokio::io::AsyncWrite;
+use tokio::task::JoinSet;
+use tokio_util::sync::CancellationToken;
 
-use super::super::Control;
-use super::super::SessionExtras;
-use super::super::Transport;
-use super::super::forward::{self, ForwardSet};
-use super::super::monitor::MonitorChannelState;
-use super::super::poll::{Events, PollFd, RawSock, poll_sockets, shutdown_socket};
-use super::super::sftp_task::{RemoteFs, SshRemoteFs, StepOutcome, TransferTask};
-use super::{MONITOR_EVENT_CAPACITY, PIPE_CAPACITY, PUMP_STEP, STALL_TIMEOUT, block_events, is_eagain, retry_brief};
-use crate::sftp::{
-  RemoteEntry, RemoteFileType, SftpCommand, SftpEvent, SftpHandle, TaskId, TaskOutcome, TaskProgress, remote_join,
-};
-use crate::{ExitReason, ForwardEvent, ForwardRule, MonitorEvent, MonitorEvents, SessionExit};
-use zhimaterm_base::wake::{WakeupRead, WakingSender, wakeup_pair};
+use super::auth::{DisconnectCause, HandlerFindings};
+use super::sftp::Sftp;
+use super::{ConnectBudget, ConnectEvent, Established, connect_loop};
+use crate::sftp::{SftpCommand, SftpEvent, SftpHandle, TaskId};
+use crate::transport::forward;
+use crate::transport::monitor;
+use crate::transport::sftp_task::{self, SftpRemoteFs};
+use crate::transport::{Control, SessionExtras, Transport};
+use crate::{ExitReason, ForwardRule, SessionExit, SshTarget};
 
-/// 一次 pump 等待的结果。
-struct Waited {
-  /// 唤醒读端是否仍可用：写端全关后不要再依赖它
-  wakeup_alive: bool,
-  /// SSH socket 本次是否可读。keepalive 的"活着"判据（ADR-013）：keepalive
-  /// 响应会被 libssh2 内部消费，不体现在任何通道的读里，只能看 socket 事件。
-  socket_readable: bool,
-}
-
-/// 等 SSH socket、附加句柄与唤醒读端任一就绪；`timeout` 为 None 表示无限等待。
-///
-/// `extra` 是转发连接等需要一起等待的句柄（ADR-011）：事件结果留在各自的
-/// `PollFd` 里，由调用方检查。
-fn poll_with_wakeup(
-  socket: RawSock,
-  socket_events: Events,
-  extra: &mut [PollFd],
-  wakeup: Option<&mut WakeupRead>,
-  timeout: Option<Duration>,
-  operation: &str,
-) -> Result<Waited> {
-  // SSH socket 永远在第一位；extra 跟随；唤醒读端最后（读端仍在时才进集合）
-  let mut fds: Vec<PollFd> = Vec::with_capacity(2 + extra.len());
-  fds.push(PollFd::new(socket, socket_events));
-  fds.extend_from_slice(extra);
-  if let Some(read) = wakeup.as_ref() {
-    fds.push(PollFd::new(read.raw_sock(), Events::READ));
-  }
-
-  poll_sockets(&mut fds, timeout).context("等待 SSH socket 就绪失败")?;
-
-  let wakeup_slot = fds.len().checked_sub(if wakeup.is_some() { 1 } else { 0 });
-  let mut alive = true;
-  if let (Some(slot), Some(read)) = (wakeup_slot, wakeup) {
-    // 唤醒字节靠排空清除；排空顺带回答写端是否还活着
-    if fds[slot].ready() {
-      alive = read.drain();
-    }
-  }
-  if fds[0].disconnected() {
-    bail!("{operation} 期间 SSH 连接已断开");
-  }
-  Ok(Waited {
-    wakeup_alive: alive,
-    // 只认 READ 位：等待集合含 WRITE 时，仅可写（黑洞连接）不算有入站证据
-    socket_readable: fds[0].readable(),
-  })
-}
-
-/// 单轮等待预算；None = 无限（只等 socket 就绪或唤醒管道）。
-///
-/// `keepalive_due` 是距下次心跳的剩余时间（ADR-013）：空闲时等待上限收窄到
-/// 它——心跳开启后"空闲零唤醒"退化为"空闲最长一个心跳间隔醒一次"。
-fn wait_budget(
-  any_blocked: bool,
-  tasks: &[TransferTask],
-  sftp_backlog: bool,
-  wakeup_alive: bool,
-  keepalive_due: Option<Duration>,
-) -> Option<Duration> {
-  let budget = if any_blocked {
-    // 等 socket 的任务按僵死剩余额度设上限：poll 在就绪时即醒，超时才回到僵死检查
-    let longest = tasks
-      .iter()
-      .filter_map(|task| task.blocked_for())
-      .max()
-      .unwrap_or_default();
-    Some(STALL_TIMEOUT.saturating_sub(longest).max(Duration::from_millis(1)))
-  } else if !tasks.is_empty() || sftp_backlog {
-    // 有任务在推进或 SFTP 命令积压：不睡，立即回来继续。
-    // 积压来自每轮 SFTP_OPS_PER_ROUND 的消费上限，已入队的命令
-    // 不会再触发唤醒（poke 只在入队时发生），睡了就要等下次心跳。
-    Some(Duration::ZERO)
-  } else if wakeup_alive {
-    // 空闲：只等 socket 就绪、唤醒管道，或下一次心跳到点
-    keepalive_due
-  } else {
-    // 唤醒管道退化（写端全关）：退回限时轮拍兜底
-    Some(PUMP_STEP)
-  };
-  match (budget, keepalive_due) {
-    (Some(budget), Some(due)) => Some(budget.min(due)),
-    (budget, _) => budget,
-  }
-}
+/// pump ↔ worker 的字节队列深度：队列满即等待，shell 读端不会无限堆积。
+pub(super) const PIPE_CAPACITY: usize = 64;
+/// 监控事件通道深度：只有 2 秒一个的样本，事件满了丢弃等下一拍。
+const MONITOR_EVENT_CAPACITY: usize = 8;
+/// 会话结束时给传输任务上报终态与清理的宽限；超时即随运行时一起释放。
+const TRANSFER_END_GRACE: Duration = Duration::from_secs(2);
+/// 等断连原因回调就位的上限：russh 先关通道队列、后调 `disconnected`，不等这一下
+/// keepalive 判死会被说成笼统的「连接已断开」。
+const DISCONNECT_NOTE_WAIT: Duration = Duration::from_secs(2);
+/// 窗口尺寸变更的单次预算：写不动就跳过这次 resize，绝不占住主循环。
+const RESIZE_BUDGET: Duration = Duration::from_millis(500);
+/// 告别包的预算：它只是让服务端读到明确的断开原因；对端黑洞时不能为它无限等。
+const FAREWELL_BUDGET: Duration = Duration::from_secs(1);
 
 /// pump 与 worker 之间的控制命令。
 enum PumpCommand {
@@ -122,25 +57,32 @@ enum PumpCommand {
   Close,
 }
 
-/// 每轮处理的 SFTP 命令上限：命令风暴（比如批量展开目录）不能把 shell IO 挤出这一轮。
-const SFTP_OPS_PER_ROUND: usize = 8;
+/// shell 侧发生的事，由 shell 读写任务报给主循环；主循环据此得出会话终态。
+enum ShellEvent {
+  /// 远端 shell 结束（带 exit-status 时原样带出）
+  Exited(Option<u32>),
+  /// 通道队列在 EOF 之前关闭：整条连接没了
+  Broken,
+  /// worker 侧已不再消费或供给：会话已关闭
+  WorkerGone,
+}
 
 /// pump 的终态：会话（连接）结束的说明与原因；`None` 表示连接还在。
-/// shell 退出即会话结束（ADR-005 更新），不再有独立于连接的 shell 终态。
 #[derive(Default)]
 struct PumpState {
   exit: Option<SessionExit>,
 }
 
 struct SshControl {
-  /// 「入队即唤醒、控制端尽失即唤醒」由 [`WakingSender`] 保证。
-  commands: WakingSender<PumpCommand>,
+  commands: Sender<PumpCommand>,
   state: Arc<Mutex<PumpState>>,
-  pump: Option<thread::JoinHandle<()>>,
+  /// pump 线程退出时发一次：收尾用它确认运行时已释放（线程句柄在 worker 侧拿不到）
+  finished: Receiver<()>,
 }
 
 impl Control for SshControl {
   fn resize(&mut self, columns: usize, lines: usize, cell_size: (u16, u16)) -> Result<()> {
+    // 尺寸可合并：队列满就丢，下一帧的尺寸仍然是可信的最新值
     let _ = self.commands.try_send(PumpCommand::Resize {
       columns,
       lines,
@@ -154,664 +96,502 @@ impl Control for SshControl {
     Ok(state.exit.clone())
   }
 
-  fn shutdown(mut self: Box<Self>) {
-    // 先让 pump 停：Close 命令入队即唤醒（WakingSender），pump 可能正无限等待
-    let _ = self.commands.try_send(PumpCommand::Close);
-    if let Some(pump) = self.pump.take() {
-      let _ = pump.join();
-    }
+  fn shutdown(self: Box<Self>) {
+    // 入队即可唤醒 pump 的 select 主循环（它正等着命令或 shell 事件）
+    let _ = self.commands.send_blocking(PumpCommand::Close);
+    // 等运行期退出；写端随线程结束关闭时 recv 也会返回错误，同样是「已退出」
+    let _ = self.finished.recv_blocking();
   }
 }
 
-/// pump 与外界的全部通道：worker 的读写与控制、UI 的 SFTP 命令与任务事件、
-/// 远端监控事件，以及共享终态。
-struct PumpWiring {
+/// 起 pump 线程：运行时、连接期与运行期都在线程内完成（见模块头）。
+#[allow(clippy::too_many_arguments)] // 装配参数逐项列清比打包成结构体更好读
+pub(super) fn spawn(
+  target: SshTarget,
+  columns: usize,
+  lines: usize,
+  number: usize,
+  events: Sender<ConnectEvent>,
+  answers: Receiver<bool>,
+  finished_tx: Sender<()>,
+  finished_rx: Receiver<()>,
+) -> Result<()> {
+  std::thread::Builder::new()
+    .name("zhimaterm-ssh-pump".into())
+    .spawn(move || {
+      run(target, columns, lines, number, events, answers, finished_rx);
+      // 退出即通知：worker 的收尾据此确认运行时已释放
+      let _ = finished_tx.send_blocking(());
+    })
+    .context("创建 SSH pump 线程失败")?;
+  Ok(())
+}
+
+/// pump 线程的全部工作：建运行时 → 连接 → 交接传输层 → 运行期 → 写终态。
+fn run(
+  target: SshTarget,
+  columns: usize,
+  lines: usize,
+  number: usize,
+  events: Sender<ConnectEvent>,
+  answers: Receiver<bool>,
+  finished: Receiver<()>,
+) {
+  // 会话根 span（ADR-075 §8）：pump 线程上的事件与依赖库日志同样带
+  // session{number=N}，多会话并发时可归因
+  let _session = zhimaterm_base::span!("zhimaterm_session", "session", number);
+  let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+    Ok(runtime) => runtime,
+    Err(error) => {
+      let _ = events.send_blocking(ConnectEvent::Failed(
+        anyhow::Error::new(error).context("创建 SSH 运行时失败"),
+      ));
+      return;
+    }
+  };
+  let mut budget = ConnectBudget::new(target.behavior.connect_timeout);
+  let established = match runtime.block_on(connect_loop(&target, columns, lines, &mut budget, &events, &answers)) {
+    Ok(established) => established,
+    Err(error) => {
+      let _ = events.send_blocking(ConnectEvent::Failed(error));
+      return;
+    }
+  };
+
+  // 传输层的三端与附带产物先装配好交给 worker，主循环随后接管会话本身
+  let (transport, wiring) = match Wiring::build(established, target.forwards, finished) {
+    Ok(built) => built,
+    Err(error) => {
+      let _ = events.send_blocking(ConnectEvent::Failed(error));
+      return;
+    }
+  };
+  if events.send_blocking(ConnectEvent::Ready(Box::new(transport))).is_err() {
+    // worker 已经不要这个会话了（用户在连接期关掉了标签）：不再进入运行期
+    return;
+  }
+
+  zhimaterm_base::event!("zhimaterm_session", "ssh.pump_started");
+  let _exit = runtime.block_on(pump_loop(wiring));
+  // 先释放运行时：主循环触发过取消令牌，这里把剩余任务与通道一并确定性回收
+  drop(runtime);
+}
+
+/// pump 与 worker / UI / 主循环之间的全部通道与终态。
+struct Wiring {
+  state: Arc<Mutex<PumpState>>,
+  established: Established,
+  forwards: Vec<ForwardRule>,
   incoming: Sender<Vec<u8>>,
   outgoing: Receiver<Vec<u8>>,
   commands: Receiver<PumpCommand>,
   sftp_commands: Receiver<SftpCommand>,
   sftp_events: Sender<SftpEvent>,
-  monitor_events: Sender<MonitorEvent>,
-  /// 转发状态事件流：仅本地转发规则的状态与连接数（ADR-011/076）
-  forward_events: Sender<ForwardEvent>,
-  /// 唤醒的读端：与 socket 一起进 pump 的等待集合。
-  wakeup_read: WakeupRead,
+  monitor_events: Sender<crate::MonitorEvent>,
+  forward_events: Sender<crate::ForwardEvent>,
 }
 
-/// 起 pump 线程，并把它的收发两端、SFTP 句柄与事件流包成统一传输层。
-// 装配参数逐项列清比打包成结构体更好读。
-#[allow(clippy::too_many_arguments)]
-pub(super) fn spawn_pump(
-  session: SshSession,
-  socket: RawSock,
-  channel: ssh2::Channel,
-  monitor: Result<ssh2::Channel, String>,
-  forwards: Vec<ForwardRule>,
-  keepalive: Option<Duration>,
-  number: usize,
-) -> Result<Transport> {
-  let (wakeup, wakeup_read) = wakeup_pair().context("创建 SSH pump 唤醒管道失败")?;
-  let (incoming_tx, incoming_rx) = smol::channel::bounded(PIPE_CAPACITY);
-  let (outgoing_tx, outgoing_rx) = smol::channel::bounded(PIPE_CAPACITY);
-  let (command_tx, command_rx) = smol::channel::bounded(PIPE_CAPACITY);
-  let (sftp_handle, sftp_events_tx, sftp_events, sftp_rx) = SftpHandle::open(wakeup.clone());
-  let (monitor_tx, monitor_rx) = smol::channel::bounded(MONITOR_EVENT_CAPACITY);
-  let (forward_events_tx, forward_events_rx) = forward::forward_events_channel();
-  let state = Arc::new(Mutex::new(PumpState::default()));
+impl Wiring {
+  /// 建全部通道，并把 worker 侧的三端与附带产物包成传输层交出去。
+  fn build(established: Established, forwards: Vec<ForwardRule>, finished: Receiver<()>) -> Result<(Transport, Self)> {
+    let (incoming_tx, incoming_rx) = smol::channel::bounded(PIPE_CAPACITY);
+    let (outgoing_tx, outgoing_rx) = smol::channel::bounded(PIPE_CAPACITY);
+    let (command_tx, command_rx) = smol::channel::bounded(PIPE_CAPACITY);
+    let (sftp_handle, sftp_events_tx, sftp_events, sftp_rx) = SftpHandle::open();
+    let (monitor_tx, monitor_rx) = smol::channel::bounded(MONITOR_EVENT_CAPACITY);
+    let (forward_events_tx, forward_events_rx) = forward::forward_events_channel();
+    let state = Arc::new(Mutex::new(PumpState::default()));
 
-  let pump_state = state.clone();
-  let pump = thread::Builder::new()
-    .name("zhimaterm-ssh-pump".into())
-    .spawn(move || {
-      // 会话根 span（ADR-075 §8）：pump 线程上的事件与依赖库日志同样带
-      // session{number=N}，多会话并发时可归因
-      let _session = zhimaterm_base::span!("zhimaterm_session", "session", number);
-      zhimaterm_base::event!("zhimaterm_session", "ssh.pump_started");
-      let mut wiring = PumpWiring {
-        incoming: incoming_tx,
-        outgoing: outgoing_rx,
-        commands: command_rx,
-        sftp_commands: sftp_rx,
-        sftp_events: sftp_events_tx,
-        monitor_events: monitor_tx,
-        forward_events: forward_events_tx.clone(),
-        wakeup_read,
-      };
-      // 转发集合在 pump 线程里建立：本地监听 bind 归 pump 串行（ADR-011/076）
-      let mut forward = ForwardSet::establish(forwards, wiring.forward_events.clone(), &session, socket);
-      let exit = pump_loop(PumpLoop {
-        session: &session,
-        socket,
-        channel,
-        monitor,
-        forward: &mut forward,
-        wiring: &mut wiring,
-        keepalive,
-      });
-      if let Ok(mut state) = pump_state.lock() {
-        state.exit = Some(exit);
-      }
-    })
-    .expect("创建 SSH pump 线程失败");
+    let transport = Transport::new(
+      Box::new(ChannelReader {
+        incoming: incoming_rx,
+        pending: Vec::new(),
+      }),
+      Box::new(ChannelWriter { outgoing: outgoing_tx }),
+      Box::new(SshControl {
+        commands: command_tx,
+        state: state.clone(),
+        finished,
+      }),
+      SessionExtras {
+        sftp: Some((sftp_handle, sftp_events)),
+        monitor: Some(crate::MonitorEvents(monitor_rx)),
+        forward: Some(crate::ForwardEvents(forward_events_rx)),
+        probe: None,
+        foreground_probe: None,
+        shell_pid: None,
+        boot_title: None,
+        osc7577_token: None,
+      },
+    );
 
-  let transport = Transport::new(
-    Box::new(ChannelReader {
-      incoming: incoming_rx,
-      pending: Vec::new(),
-    }),
-    Box::new(ChannelWriter {
-      outgoing: WakingSender::new(outgoing_tx, wakeup.clone()),
-    }),
-    Box::new(SshControl {
-      commands: WakingSender::new(
-        command_tx,
-        // 最后一个克隆移进来，spawn 结束后不留游离句柄（否则多一次无谓唤醒）
-        wakeup,
-      ),
+    let wiring = Self {
       state,
-      pump: Some(pump),
-    }),
-    // 连接期附带产物一次装配：lang_status 在连接阶段得出（open 传入），
-    // 其余三个通道由 pump 的接线产生
-    SessionExtras {
-      sftp: Some((sftp_handle, sftp_events)),
-      monitor: Some(MonitorEvents(monitor_rx)),
-      forward: Some(crate::ForwardEvents(forward_events_rx)),
-      probe: None,
-      foreground_probe: None,
-      shell_pid: None,
-      boot_title: None,
-      osc7577_token: None,
-    },
-  );
-  Ok(transport)
+      established,
+      forwards,
+      incoming: incoming_tx,
+      outgoing: outgoing_rx,
+      commands: command_rx,
+      sftp_commands: sftp_rx,
+      sftp_events: sftp_events_tx,
+      monitor_events: monitor_tx,
+      forward_events: forward_events_tx,
+    };
+    Ok((transport, wiring))
+  }
 }
 
-/// pump 线程一轮生命期里不变的一组输入（连接句柄、通道与事件接线）。
-/// 收成一个结构，避免逐项穿透 `pump_loop` 的参数表。
-struct PumpLoop<'a> {
-  session: &'a SshSession,
-  socket: RawSock,
-  channel: ssh2::Channel,
-  monitor: Result<ssh2::Channel, String>,
-  forward: &'a mut ForwardSet,
-  wiring: &'a mut PumpWiring,
-  keepalive: Option<Duration>,
-}
-
-/// 一条线程里照看 shell 双向数据、SFTP 命令、尺寸变化、远端监控与结束检测；
-/// 返回给用户看的会话结束描述。
-fn pump_loop(task: PumpLoop<'_>) -> SessionExit {
-  let PumpLoop {
-    session,
-    socket,
-    channel,
-    monitor,
-    forward,
-    wiring,
-    keepalive,
-  } = task;
-  let PumpWiring {
+/// 会话主循环：照看 shell 双向数据、命令、SFTP 命令与传输任务、监控与转发，
+/// 得出会话终态后返回。
+async fn pump_loop(wiring: Wiring) -> SessionExit {
+  let Wiring {
+    state,
+    established,
+    forwards,
     incoming,
     outgoing,
     commands,
     sftp_commands,
     sftp_events,
     monitor_events,
-    // 转发事件已由 ForwardSet 持有发送端（spawn 阶段传入），这里不再解构
-    forward_events: _,
-    wakeup_read,
+    forward_events,
   } = wiring;
-  // 通道没建成时也要把原因发给 UI：让底栏解释监控为什么缺席，而不是永远等
-  let mut monitor = match monitor {
-    Ok(channel) => Some(MonitorChannelState::new(channel)),
-    Err(reason) => {
-      zhimaterm_base::event!("zhimaterm_session", "ssh.monitor_failed", reason = &reason);
-      let _ = monitor_events.try_send(MonitorEvent::Failed(reason));
-      None
-    }
-  };
-  // 唤醒读端：和 socket 一起进等待集合，命令/resize/关闭/SFTP 操作靠它即刻打断等待
-  let mut wakeup_alive = true;
-  let mut channel = channel;
-  let mut buffer = [0u8; 8192];
-  // 上次没写完的字节：留在本地继续补，避免回塞队列打乱顺序
-  let mut pending_out: Option<Vec<u8>> = None;
-  // SFTP subsystem 与任务共用的远端文件面：句柄必须跨轮存活，全会话只建一次；
-  // 没有任何 SFTP 活动时 subsystem 不会被启动
-  let mut fs = SshRemoteFs::new(session, socket);
-  // 进行中的传输任务与任务 id 分配器
-  let mut tasks: Vec<TransferTask> = Vec::new();
-  let mut next_task_id: TaskId = 1;
-  // keepalive（ADR-013/073）：want_reply 开着，服务端的响应表现为 socket 可读。
-  // 关闭时不发心跳、不按静默判死，等待预算回到只等 socket / 唤醒。
-  let silence = keepalive.map(|interval| interval * 3);
-  if let Some(interval) = keepalive {
-    session.set_keepalive(true, interval.as_secs() as u32);
-  }
-  let mut last_inbound = Instant::now();
-  let mut next_keepalive = keepalive.map(|interval| Instant::now() + interval);
+  let Established {
+    handle,
+    shell,
+    findings,
+  } = established;
+  let events = sftp_task::Events::new(sftp_events.clone());
+  let sftp = Sftp::new(handle.clone());
+  let ended = CancellationToken::new();
+  // 基础设施任务（shell、监控、转发）：会话结束由主循环统一取消
+  let mut tasks: JoinSet<()> = JoinSet::new();
+  // 传输任务单独一组：它们需要上报终态，结束时还要回收取消令牌
+  let mut transfers = Transfers::new(events.clone(), ended.clone());
+  let (shell_event_tx, shell_events) = smol::channel::bounded(4);
+  let (read_half, write_half) = shell.split();
+  let write_half = Arc::new(write_half);
+  // 主循环留一份读端发送句柄：shell 读任务退出时会丢掉它自己那份，若这里不持有，
+  // worker 的输出流会先于会话终态 EOF，于是把「远端 shell 退出」误报成「输出流已关闭」。
+  // 只有本函数返回（终态已写进共享状态）才释放
+  let incoming_hold = incoming.clone();
+  tasks.spawn(shell_reader(read_half, incoming, shell_event_tx.clone()));
+  tasks.spawn(shell_writer(
+    Box::pin(write_half.make_writer()),
+    outgoing,
+    ended.clone(),
+    shell_event_tx,
+  ));
+  // 监控与转发都是 pump 运行时上的任务：监控不再占连接期（ADR-013 修订），
+  // 转发按规则各起 accept 任务（ADR-011 修订）
+  tasks.spawn(monitor::run(handle.clone(), monitor_events, ended.clone()));
+  forward::start(forwards, forward_events, handle.clone(), ended.clone(), &mut tasks);
 
-  loop {
-    // 1) 控制命令：尺寸变化立刻生效，关闭命令立刻退出
-    let mut closing = false;
-    while let Ok(command) = commands.try_recv() {
-      match command {
-        PumpCommand::Resize {
-          columns,
-          lines,
-          cell_size,
-        } => {
+  // SFTP 命令通道：UI 丢弃全部句柄后 recv 会立即返回 Err，必须先把这一臂停掉，
+  // 否则它会永远就绪、把主循环变成忙等（定时器与其它臂都排不上）
+  let mut sftp_open = true;
+  let exit = loop {
+    tokio::select! {
+      biased;
+      // shell 侧的终态来源：远端退出、连接断掉、worker 退出
+      event = shell_events.recv() => match event {
+        Ok(ShellEvent::Exited(status)) => {
+          let description = match status {
+            Some(status) => format!("远端 Shell 已退出（状态码 {status}）"),
+            None => "远端 Shell 已退出".to_owned(),
+          };
+          break SessionExit { description, reason: ExitReason::ShellExit };
+        }
+        Ok(ShellEvent::Broken) => break connection_lost(&findings).await,
+        Ok(ShellEvent::WorkerGone) => break SessionExit {
+          description: "会话已关闭".to_owned(),
+          reason: ExitReason::Closed,
+        },
+        // 事件通道关闭只可能是各任务都已退出：按断连收尾
+        Err(_) => break connection_lost(&findings).await,
+      },
+      command = commands.recv() => match command {
+        Ok(PumpCommand::Resize { columns, lines, cell_size }) => {
           let cols = columns.min(u32::MAX as usize) as u32;
           let rows = lines.min(u32::MAX as usize) as u32;
-          // ssh2 只暴露 request_pty_size，服务端对已存在的 PTY 会按 window-change 处理
-          let _ = channel.request_pty_size(
-            cols,
-            rows,
-            Some(cols.saturating_mul(cell_size.0 as u32)),
-            Some(rows.saturating_mul(cell_size.1 as u32)),
+          let pixels = (
+            cols.saturating_mul(u32::from(cell_size.0)),
+            rows.saturating_mul(u32::from(cell_size.1)),
           );
+          // 窗口尺寸变更绝不阻塞主循环：socket 写不动就跳过这一次。对端窗口为 0 时
+          // 挂起的写不会自己醒（russh #866），所以与「会话结束」令牌配对。
+          let _ = tokio::select! {
+            biased;
+            _ = ended.cancelled() => None,
+            changed = tokio::time::timeout(
+              RESIZE_BUDGET,
+              write_half.window_change(cols, rows, pixels.0, pixels.1),
+            ) => Some(changed),
+          };
         }
-        PumpCommand::Close => closing = true,
-      }
-    }
-    if closing {
-      return finish_session(session, socket, "会话已关闭", ExitReason::Closed);
-    }
-
-    // 2) SFTP 命令：请求-响应型当场回执，任务型注册进任务表（ADR-005）。
-    //    shell 存活期间始终消费；shell 退出即整个会话结束（ADR-005 最终形态）。
-    for _ in 0..SFTP_OPS_PER_ROUND {
-      let Ok(command) = sftp_commands.try_recv() else {
-        break;
-      };
-      match command {
-        SftpCommand::StartUpload {
-          local,
-          remote,
-          overwrite,
-          reply,
-        } => register_task(&mut tasks, &mut next_task_id, sftp_events, reply, |id| {
-          TransferTask::upload(id, local, remote, overwrite)
-        }),
-        SftpCommand::StartDownload {
-          remote,
-          local,
-          overwrite,
-          reply,
-        } => register_task(&mut tasks, &mut next_task_id, sftp_events, reply, |id| {
-          TransferTask::download(id, remote, local, overwrite)
-        }),
-        SftpCommand::Cancel { task } => {
-          if let Some(task) = tasks.iter_mut().find(|t| t.id() == task) {
-            task.cancel();
-          }
+        Ok(PumpCommand::Close) | Err(_) => break SessionExit {
+          description: "会话已关闭".to_owned(),
+          reason: ExitReason::Closed,
+        },
+      },
+      command = sftp_commands.recv(), if sftp_open => match command {
+        Ok(command) => transfers.handle(command, &sftp).await,
+        // UI 侧丢弃了句柄：SFTP 随会话一起结束，但 shell 不因此关闭
+        Err(_) => sftp_open = false,
+      },
+      finished = transfers.tasks.join_next(), if !transfers.tasks.is_empty() => {
+        if let Some(Ok(id)) = finished {
+          transfers.cancels.remove(&id);
         }
-        other => handle_sftp_command(&mut fs, session, socket, other),
-      }
-    }
-
-    // 3) 传输任务每轮各推进一步；有任务在等 socket 时按僵死预算设置等待上限，
-    //    有任务在推进时不睡，让传输吞吐不被其他等待拖住（见 wait_budget）
-    let mut any_blocked = false;
-    if !tasks.is_empty() {
-      let mut finished = Vec::new();
-      for task in tasks.iter_mut() {
-        match task.step(&mut fs) {
-          StepOutcome::Blocked => any_blocked = true,
-          StepOutcome::Progressed { done, total } => {
-            // 进度可合并：通道满就丢，终态一定送达
-            let _ = sftp_events.try_send(SftpEvent::Progress(TaskProgress {
-              task: task.id(),
-              done,
-              total,
-            }));
-          }
-          StepOutcome::Finished(outcome) => {
-            // 最后一步往往直接返回终态、不再发进度事件，任务行的数字会
-            // 停在倒数第二步；收尾前补发一次最终计数（中间进度允许丢，
-            // 这一发不允许）。
-            let (done, total) = task.final_progress();
-            let _ = sftp_events.send_blocking(SftpEvent::Progress(TaskProgress {
-              task: task.id(),
-              done,
-              total,
-            }));
-            finished.push((task.id(), outcome));
-          }
-        }
-      }
-      if !finished.is_empty() {
-        // 任务结束即放弃残留的远端文件句柄（失败/取消路径可能没走到 close）
-        fs.abandon();
-      }
-      tasks.retain(|task| !finished.iter().any(|(id, _)| *id == task.id()));
-      for (task, outcome) in finished {
-        zhimaterm_base::event!(
-          "zhimaterm_session",
-          "sftp.task_finished",
-          task,
-          outcome = outcome_kind(&outcome)
-        );
-        let _ = sftp_events.send_blocking(SftpEvent::Finished { task, outcome });
-      }
-    }
-    // 事件通道已关闭（UI 侧丢弃）：没有结果可报告的对象，取消所有任务并清理
-    if sftp_events.is_closed() {
-      for task in &mut tasks {
-        task.cancel();
-      }
-    }
-    // 传输超时（ADR-076，放宽自原 2 秒僵死）：任务连续 10 秒无进展只让它
-    // 自身失败终态并从任务表移除，不再强制关闭整个 SSH 会话。
-    let stalled: Vec<TaskId> = tasks
-      .iter()
-      .filter(|task| task.blocked_for().is_some_and(|duration| duration > STALL_TIMEOUT))
-      .map(|task| task.id())
-      .collect();
-    if !stalled.is_empty() {
-      fs.abandon();
-      let mut finished_outcomes = Vec::new();
-      for task in tasks.iter_mut() {
-        if stalled.contains(&task.id()) {
-          let outcome = task.timeout_failure(&mut fs);
-          finished_outcomes.push((task.id(), outcome));
-        }
-      }
-      tasks.retain(|task| !finished_outcomes.iter().any(|(id, _)| *id == task.id()));
-      for (id, outcome) in finished_outcomes {
-        zhimaterm_base::event!(
-          "zhimaterm_session",
-          "sftp.task_finished",
-          task = id,
-          outcome = outcome_kind(&outcome)
-        );
-        let _ = sftp_events.send_blocking(SftpEvent::Finished { task: id, outcome });
-      }
-    }
-
-    // 3) 发送：本轮把待发消息尽量排空，socket 写不动才留下轮。
-    //    只取一条的话，逐键输入（每键一条消息）会在队列里积压满，
-    //    与读路径互相等待形成死锁——这里必须循环排空。
-    loop {
-      if pending_out.is_none() {
-        match outgoing.try_recv() {
-          Ok(bytes) => pending_out = Some(bytes),
-          Err(smol::channel::TryRecvError::Closed) => {
-            // 写端被丢弃：worker 已结束，收尾退出
-            return finish_session(session, socket, "会话已关闭", ExitReason::Closed);
-          }
-          Err(smol::channel::TryRecvError::Empty) => break,
-        }
-      }
-      let Some(bytes) = pending_out.take() else {
-        unreachable!("上一分支保证了 pending_out 有值");
-      };
-      match channel.write(&bytes) {
-        Ok(written) if written == bytes.len() => {}
-        Ok(written) => {
-          // 剩余的留下轮继续（pending_out 非空会让 poll 也等可写）
-          pending_out = Some(bytes[written..].to_vec());
-          break;
-        }
-        Err(error) if error.kind() == ErrorKind::WouldBlock => {
-          pending_out = Some(bytes);
-          break;
-        }
-        Err(_) => {
-          return finish_session(session, socket, "SSH 连接已断开", ExitReason::ConnectionLost);
-        }
-      }
-    }
-
-    // 4) 接收
-    match channel.read(&mut buffer) {
-      Ok(0) => {}
-      Ok(read) => {
-        if incoming.send_blocking(buffer[..read].to_vec()).is_err() {
-          return finish_session(session, socket, "会话已关闭", ExitReason::Closed);
-        }
-      }
-      // 暂时没数据不是错误：可读性始终在 poll 集合里，来数据自然唤醒
-      Err(error) if error.kind() == ErrorKind::WouldBlock => {}
-      Err(_) => {
-        return finish_session(session, socket, "SSH 连接已断开", ExitReason::ConnectionLost);
-      }
-    }
-
-    // 5) shell 结束检测：远端 Shell 退出后通道会 EOF，整个会话随之结束——
-    //    SFTP 面板与进行中的任务一起关闭，不给后台连接留存活通道（ADR-005）。
-    if channel.eof() {
-      let status = channel.exit_status().unwrap_or(-1);
-      let description = if status >= 0 {
-        format!("远端 Shell 已退出（状态码 {status}）")
-      } else {
-        "远端 Shell 已退出".to_owned()
-      };
-      let _ = channel.close();
-      for task in tasks.drain(..) {
-        zhimaterm_base::event!(
-          "zhimaterm_session",
-          "sftp.task_finished",
-          task = task.id(),
-          outcome = "failed"
-        );
-        let _ = sftp_events.send_blocking(SftpEvent::Finished {
-          task: task.id(),
-          outcome: TaskOutcome::Failed("会话已结束，任务已终止".to_owned()),
-        });
-      }
-      return finish_session(session, socket, &description, ExitReason::ShellExit);
-    }
-
-    // 6) 监控通道：与 shell/SFTP 共用同一条 socket，属于它的包常在 shell 读写时
-    //    就被 libssh2 收进内部队列（socket 本身可能不再可读），因此每轮 poll 前
-    //    都要读它一次，不能只靠 socket 可读驱动。搬运实现在 monitor.rs。
-    if let Some(state) = monitor.as_mut()
-      && let Some(reason) = state.pump_round(&mut buffer, monitor_events)
-    {
-      zhimaterm_base::event!("zhimaterm_session", "ssh.monitor_failed", reason);
-      let _ = monitor_events.try_send(MonitorEvent::Failed(reason.to_owned()));
-      monitor = None;
-    }
-
-    // 7) 端口转发（ADR-011）：接新连接、accept 远端监听、逐条有限量搬运。
-    //    channel 侧不进等待集合（数据随会话 socket 到达，这里无条件读）。
-    if !forward.is_idle() {
-      forward.pump_round(session, socket);
-    }
-    // 8) keepalive（ADR-013/073）：到点发一拍；连续 3 个间隔没有任何入向数据
-    //    （keepalive 响应、shell 输出都算）判定连接死亡，走与断线同一出路。
-    //    EAGAIN（socket 暂时写不动）顺延 1 秒重试，不占预算。关闭时不发心跳。
-    if let Some(next) = next_keepalive
-      && Instant::now() >= next
-    {
-      if silence.is_some_and(|silence| last_inbound.elapsed() >= silence) {
-        return finish_session(
-          session,
-          socket,
-          "连接无响应（keepalive 超时）",
-          ExitReason::ConnectionLost,
-        );
-      }
-      match session.keepalive_send() {
-        Ok(_) => {
-          next_keepalive = keepalive.map(|interval| Instant::now() + interval);
-        }
-        Err(error) if is_eagain(&error) => {
-          next_keepalive = Some(Instant::now() + Duration::from_secs(1));
-        }
-        Err(_) => {
-          return finish_session(session, socket, "SSH 连接已断开", ExitReason::ConnectionLost);
-        }
-      }
-    }
-
-    // 9) 等 socket、附加句柄或唤醒读端：
-    //    - 可读性始终在集合里：shell 输出与所有 SFTP 回包都靠它唤醒；
-    //    - 有待发字节（shell 输入）时加可写；
-    //    - 被阻塞方向的判断只有此刻可信（libssh2 的方向来自刚刚失败的
-    //      那次 socket 操作；空闲时的方向是脏的，不能拿来做等待集合）；
-    //    - 等待量见 wait_budget：空闲时等到下次心跳，命令靠唤醒即刻打断。
-    let mut events = Events::READ;
-    if pending_out.is_some() {
-      events |= Events::WRITE;
-    }
-    if any_blocked {
-      events |= block_events(session);
-    }
-    let keepalive_due = next_keepalive.and_then(|next| next.checked_duration_since(Instant::now()));
-    let sftp_backlog = !sftp_commands.is_empty();
-    let timeout = wait_budget(any_blocked, &tasks, sftp_backlog, wakeup_alive, keepalive_due);
-    let wakeup = wakeup_alive.then_some(&mut *wakeup_read);
-    let mut extra = forward.poll_fds();
-    if let Ok(waited) = poll_with_wakeup(socket, events, &mut extra, wakeup, timeout, "SSH 通道") {
-      wakeup_alive = waited.wakeup_alive;
-      if waited.socket_readable {
-        last_inbound = Instant::now();
-      }
-    }
-  }
-}
-
-/// 处理一条请求-响应型 SFTP 命令：subsystem 尚未启动就先启动（懒初始化），
-/// 操作在 SFTP_OP_TIMEOUT 内同步完成，失败原样回执。
-fn handle_sftp_command(fs: &mut SshRemoteFs, session: &SshSession, socket: RawSock, command: SftpCommand) {
-  // subsystem 启动失败也要给这条命令一个答复，否则调用方永远等下去
-  let sftp = match fs.sftp() {
-    Ok(sftp) => sftp,
-    Err(error) => {
-      zhimaterm_base::event!(
-        "zhimaterm_session",
-        "sftp.command_failed",
-        operation = "启动 SFTP 子系统",
-        error = &format!("{error:#}")
-      );
-      return command.fail(format!("SFTP 子系统不可用：{error:#}"));
+      },
     }
   };
 
-  match command {
-    SftpCommand::Realpath { path, reply } => {
-      let _ = reply.send_blocking(run_sftp(session, socket, "解析远端路径", || sftp.realpath(&path)));
-    }
-    SftpCommand::ReadDir { path, reply } => {
-      // ssh2 的 Sftp::readdir 用宿主平台的 Path::join 拼目录与文件名，
-      // Windows 宿主会插 `\`，服务端把它当普通字符，后续操作会指到错误
-      // 位置。自己 opendir 逐条 readdir 拿裸文件名，再用 POSIX 语义拼回。
-      let mut dir = None;
-      let mut entries = Vec::new();
-      let _ = reply.send_blocking(run_sftp(session, socket, "读取远端目录", || {
-        loop {
-          if dir.is_none() {
-            dir = Some(sftp.opendir(&path)?);
-          }
-          match dir.as_mut().expect("上一行刚完成初始化").readdir() {
-            Ok((name, stat)) => {
-              if let Some(entry) = dir_entry(&path, &name, &stat) {
-                entries.push(entry);
-              }
-            }
-            // EAGAIN 中途让出后重进闭包：dir 句柄与已收条目都在，
-            // libssh2 的目录游标会从断点继续
-            Err(error) if is_eagain(&error) => return Err(error),
-            // 目录读完：ssh2 0.9.6 的 File::readdir 以 LIBSSH2_ERROR_FILE
-            // 报 EOF（"no more files"），与上游 Sftp::readdir 的终止判据一致
-            Err(error)
-              if matches!(
-                  error.code(),
-                  ErrorCode::Session(code) if code == libssh2_sys::LIBSSH2_ERROR_FILE
-              ) =>
-            {
-              return Ok(std::mem::take(&mut entries));
-            }
-            Err(error) => return Err(error),
-          }
-        }
-      }));
-    }
-    SftpCommand::Stat { path, reply } => {
-      let _ = reply.send_blocking(
-        run_sftp(session, socket, "读取远端元信息", || sftp.stat(&path)).map(|stat| stat_entry(&path, &stat)),
-      );
-    }
-    SftpCommand::Mkdir { path, mode, reply } => {
-      let _ = reply.send_blocking(run_sftp(session, socket, "创建远端目录", || {
-        sftp.mkdir(&path, mode as i32)
-      }));
-    }
-    SftpCommand::RemoveFile { path, reply } => {
-      let _ = reply.send_blocking(run_sftp(session, socket, "删除远端文件", || sftp.unlink(&path)));
-    }
-    SftpCommand::RemoveDir { path, reply } => {
-      let _ = reply.send_blocking(run_sftp(session, socket, "删除远端目录", || sftp.rmdir(&path)));
-    }
-    SftpCommand::Rename { from, to, reply } => {
-      // 不带 OVERWRITE：重命名不得静默覆盖既有目标（ADR-002）
-      let _ = reply.send_blocking(run_sftp(session, socket, "重命名远端条目", || {
-        sftp.rename(&from, &to, None)
-      }));
-    }
-    // 任务型命令由 pump 的任务调度分支处理，走不到这里；回执错误以防调用方挂等
-    SftpCommand::StartUpload { reply, .. } | SftpCommand::StartDownload { reply, .. } => {
-      let _ = reply.send_blocking(Err("任务命令没有进入调度".to_owned()));
-    }
-    SftpCommand::Cancel { .. } => {}
-  }
-}
-
-/// 注册一个传输任务并回执任务 id。事件通道已关闭时任务无处报告结果，直接拒绝。
-fn register_task(
-  tasks: &mut Vec<TransferTask>,
-  next_id: &mut TaskId,
-  events: &Sender<SftpEvent>,
-  reply: Sender<Result<TaskId, String>>,
-  build: impl FnOnce(TaskId) -> TransferTask,
-) {
-  if events.is_closed() {
-    let _ = reply.send_blocking(Err("SFTP 事件通道已关闭，任务无法报告结果".to_owned()));
-    return;
-  }
-  let id = *next_id;
-  *next_id += 1;
-  tasks.push(build(id));
-  let _ = reply.send_blocking(Ok(id));
-}
-
-/// SFTP 操作的统一封装：EAGAIN 重试 + 错误格式化成用户可读文本。
-fn run_sftp<T>(
-  session: &SshSession,
-  socket: RawSock,
-  operation: &str,
-  action: impl FnMut() -> Result<T, ssh2::Error>,
-) -> Result<T, String> {
-  // 请求-响应型操作的失败漏斗：面板会显示错误文本，日志里也留一条，事后
-  // 才对得上「当时做过什么」；操作名与 libssh2 错误文本足以定位，路径不进
-  retry_brief(session, socket, operation, action).map_err(|error| {
-    zhimaterm_base::event!(
-      "zhimaterm_session",
-      "sftp.command_failed",
-      operation,
-      error = &error.to_string()
-    );
-    format!("{error:#}")
-  })
-}
-
-/// 结束会话前的统一收尾：告别包 + 掐断底层 socket，返回终态（说明与原因）。
-///
-/// 必须先掐断 socket 再让 pump 返回，原因是 ssh2-rs 在 drop `File`/`Sftp` 句柄时
-/// 会把会话**临时切回阻塞模式**再调 libssh2，阻塞模式下 libssh2 遇到 EAGAIN 会
-/// 等 socket 就绪；连接无响应（僵死、黑洞）时这个等待会拖住 pump 数秒到无限，
-/// 会话级终态因此发不出去（实测黑洞代理下 3 秒起，彻底僵死时无上限）。
-/// socket 一旦掐断：读立刻 EOF、写立刻报错，libssh2 的等待全部立即解开。
-fn finish_session(session: &SshSession, socket: RawSock, description: &str, reason: ExitReason) -> SessionExit {
-  // 终态收口一行：说明与原因类别随会话结束进诊断日志——只看日志也能回答
-  // 「这条 SSH 连接最后是怎么死的」；说明里只有固定文案与退出状态码
+  // 收尾：先取消「会话结束」，让传输任务在宽限内上报终态，再释放其余任务
   zhimaterm_base::event!(
     "zhimaterm_session",
     "ssh.session_finished",
-    reason = reason,
-    description
+    reason = exit.reason,
+    description = &exit.description
   );
-  let _ = session.disconnect(None, description, None);
-  shutdown_socket(socket);
+  ended.cancel();
+  transfers.finish().await;
+  // 终态先落进共享状态，再让通道与任务退场：worker 下一次 poll_exit 就能读到
+  // 真正的结束原因，而不是先看到输出流 EOF、把伴随现象当成终态
+  if let Ok(mut state) = state.lock() {
+    state.exit = Some(exit.clone());
+  }
+  // 告别包：服务端能看到明确的断开原因，而不是读超时。它只是礼貌，不值得为它
+  // 无限等——对端黑洞时这行会挂到会话任务自己放弃为止。预算之内送不出去就算了：
+  // 会话终态已经写进共享状态，socket 随运行时释放照常关闭。
+  let _ = tokio::time::timeout(
+    FAREWELL_BUDGET,
+    handle.disconnect(Disconnect::ByApplication, &exit.description, ""),
+  )
+  .await;
+  tasks.abort_all();
+  transfers.tasks.abort_all();
+  // 终态已经写进共享状态，这时才允许 worker 看到输出流 EOF
+  drop(incoming_hold);
+  exit
+}
+
+/// 会话断掉时的终态：keepalive 判死与普通断线要分开说（ADR-013 修订）。
+async fn connection_lost(findings: &HandlerFindings) -> SessionExit {
+  let cause = findings.await_disconnect(DISCONNECT_NOTE_WAIT).await;
+  let description = match cause {
+    Some(DisconnectCause::Failed {
+      keepalive_timeout: true,
+    }) => "连接无响应（keepalive 超时）".to_owned(),
+    _ => "SSH 连接已断开".to_owned(),
+  };
   SessionExit {
-    description: description.to_owned(),
-    reason,
+    description,
+    reason: ExitReason::ConnectionLost,
   }
 }
 
-/// 传输任务的终态归类：日志只记种类，不记消息原文——终态消息可能带
-/// 传输路径（ADR-002），那些属于 UI 与任务行，不进诊断日志。
-fn outcome_kind(outcome: &TaskOutcome) -> &'static str {
-  match outcome {
-    TaskOutcome::Completed(_) => "completed",
-    TaskOutcome::Failed(_) => "failed",
-    TaskOutcome::Cancelled(_) => "cancelled",
+/// shell 读任务：把远端输出交给 worker，并把通道终态报给主循环。
+async fn shell_reader(mut read: ChannelReadHalf, incoming: Sender<Vec<u8>>, events: Sender<ShellEvent>) {
+  let mut exit_status = None;
+  loop {
+    match read.wait().await {
+      // 带 PTY 的会话里 stderr 与 stdout 是同一个输出流；扩展数据一并并入
+      // （ADR-077 记录的行为差异），不单独再开一条 stderr 通道
+      Some(ChannelMsg::Data { data }) | Some(ChannelMsg::ExtendedData { data, .. }) => {
+        if data.is_empty() {
+          continue;
+        }
+        let sent = incoming.send(data.to_vec()).await;
+        if sent.is_err() {
+          let _ = events.send(ShellEvent::WorkerGone).await;
+          return;
+        }
+      }
+      Some(ChannelMsg::ExitStatus { exit_status: status }) => exit_status = Some(status),
+      // exit-signal 只说明被杀：与无状态码的退出同形
+      Some(ChannelMsg::ExitSignal { .. }) => {}
+      Some(ChannelMsg::Eof) | Some(ChannelMsg::Close) => {
+        let _ = events.send(ShellEvent::Exited(exit_status)).await;
+        return;
+      }
+      // 通道队列关闭而没有 EOF：整条连接没了
+      None => {
+        let _ = events.send(ShellEvent::Broken).await;
+        return;
+      }
+      _ => {}
+    }
   }
 }
 
-/// 单条目录项转成 UI 条目；`.` 与 `..` 由客户端给导航语义，直接滤掉，
-/// 留着会出现指向自身的重复条目。名字原样保留——`\` 在服务端是合法的文件名
-/// 字符，不能按分隔符解释；完整路径按 POSIX 语义拼出，整条链路分隔符只有 `/`。
-fn dir_entry(dir: &Path, name: &Path, stat: &ssh2::FileStat) -> Option<RemoteEntry> {
-  let name = name.to_string_lossy();
-  if name == "." || name == ".." {
-    return None;
-  }
-  let path = remote_join(dir, &name);
-  Some(RemoteEntry {
-    name: name.into_owned(),
-    path,
-    file_type: remote_file_type(stat.file_type()),
-    size: stat.size,
-    perm: stat.perm,
-  })
-}
-
-/// stat 结果转 UI 条目：路径由调用方给出（发往服务端的原文），
-/// 名字取末段——客户端拼出的路径分隔符始终是 `/`，两平台都能正确切分。
-fn stat_entry(path: &Path, stat: &ssh2::FileStat) -> RemoteEntry {
-  let name = path
-    .file_name()
-    .map(|name| name.to_string_lossy().into_owned())
-    .unwrap_or_else(|| path.to_string_lossy().into_owned());
-  RemoteEntry {
-    name,
-    path: path.to_owned(),
-    file_type: remote_file_type(stat.file_type()),
-    size: stat.size,
-    perm: stat.perm,
+/// shell 写任务：把 worker 的输入写到远端。所有写都与「会话结束」令牌 `select!`
+/// 配对——对端窗口为 0 时挂起的写在通道关闭后不会醒（russh #866），不能只靠它。
+async fn shell_writer(
+  mut writer: std::pin::Pin<Box<dyn AsyncWrite + Send>>,
+  outgoing: Receiver<Vec<u8>>,
+  ended: CancellationToken,
+  events: Sender<ShellEvent>,
+) {
+  loop {
+    let bytes = tokio::select! {
+      biased;
+      _ = ended.cancelled() => return,
+      bytes = outgoing.recv() => bytes,
+    };
+    let Ok(bytes) = bytes else {
+      let _ = events.send(ShellEvent::WorkerGone).await;
+      return;
+    };
+    let written = tokio::select! {
+      biased;
+      _ = ended.cancelled() => return,
+      written = tokio::io::AsyncWriteExt::write_all(&mut writer, &bytes) => written,
+    };
+    if written.is_err() {
+      let _ = events.send(ShellEvent::Broken).await;
+      return;
+    }
   }
 }
 
-fn remote_file_type(file_type: ssh2::FileType) -> RemoteFileType {
-  match file_type {
-    ssh2::FileType::Directory => RemoteFileType::Dir,
-    ssh2::FileType::RegularFile => RemoteFileType::File,
-    ssh2::FileType::Symlink => RemoteFileType::Symlink,
-    _ => RemoteFileType::Other,
+/// SFTP 命令分支的全部可变状态：传输任务表、取消令牌与任务 id 分配器。
+///
+/// 三者总是一起进出这个分支（登记任务时要同时动三样），收成一个类型后主循环
+/// 只需把它和会话级的只读上下文一起递给命令处理。
+struct Transfers {
+  tasks: JoinSet<TaskId>,
+  cancels: HashMap<TaskId, CancellationToken>,
+  next_id: TaskId,
+  events: sftp_task::Events,
+  ended: CancellationToken,
+}
+
+impl Transfers {
+  fn new(events: sftp_task::Events, ended: CancellationToken) -> Self {
+    Self {
+      tasks: JoinSet::new(),
+      cancels: HashMap::new(),
+      next_id: 1,
+      events,
+      ended,
+    }
+  }
+
+  /// 处理一条 SFTP 命令：请求-响应型起独立任务（各自 5 秒预算，见 `sftp.rs`），
+  /// 任务型登记后交给 pump 运行时上的传输任务。
+  async fn handle(&mut self, command: SftpCommand, sftp: &Sftp) {
+    match command {
+      // 取消是单向通知，不需要子系统
+      SftpCommand::Cancel { task } => {
+        if let Some(token) = self.cancels.get(&task) {
+          token.cancel();
+        }
+      }
+      SftpCommand::StartUpload {
+        local,
+        remote,
+        overwrite,
+        reply,
+      } => {
+        let Some(session) = transfer_session(sftp, &reply).await else {
+          return;
+        };
+        self.register(
+          session,
+          |id| sftp_task::TransferTask::upload(id, local, remote, overwrite),
+          reply,
+        );
+      }
+      SftpCommand::StartDownload {
+        remote,
+        local,
+        overwrite,
+        reply,
+      } => {
+        let Some(session) = transfer_session(sftp, &reply).await else {
+          return;
+        };
+        self.register(
+          session,
+          |id| sftp_task::TransferTask::download(id, remote, local, overwrite),
+          reply,
+        );
+      }
+      // 请求-响应型：子系统不可用与超时都由它按人话回执
+      other => sftp.run_command(other).await,
+    }
+  }
+
+  /// 起一个传输任务并回执任务 id。事件通道已关闭时任务无处报告结果，直接拒绝。
+  fn register(
+    &mut self,
+    session: Arc<SftpSession>,
+    build: impl FnOnce(TaskId) -> sftp_task::TransferTask,
+    reply: Sender<Result<TaskId, String>>,
+  ) {
+    if self.events.is_closed() {
+      let _ = reply.try_send(Err("SFTP 事件通道已关闭".to_owned()));
+      return;
+    }
+    let id = self.next_id;
+    self.next_id += 1;
+    let cancel = CancellationToken::new();
+    self.cancels.insert(id, cancel.clone());
+    let driver_events = self.events.clone();
+    let ended = self.ended.clone();
+    let task = build(id);
+    self.tasks.spawn(async move {
+      sftp_task::drive(task, SftpRemoteFs::new(session), driver_events, cancel, ended).await;
+      id
+    });
+    let _ = reply.try_send(Ok(id));
+  }
+
+  /// 会话收尾：先取消全部任务，再在宽限内等它们上报终态；超时的随运行时释放。
+  async fn finish(&mut self) {
+    for token in self.cancels.values() {
+      token.cancel();
+    }
+    let deadline = tokio::time::Instant::now() + TRANSFER_END_GRACE;
+    while !self.tasks.is_empty() {
+      match tokio::time::timeout_at(deadline, self.tasks.join_next()).await {
+        Ok(Some(_)) => {}
+        // 超时或已空：剩下的任务随运行时释放
+        _ => break,
+      }
+    }
+  }
+}
+
+/// 传输任务需要的 SFTP 会话；拿不到时按基线文案回执，调用方不必等。
+async fn transfer_session(sftp: &Sftp, reply: &Sender<Result<TaskId, String>>) -> Option<Arc<SftpSession>> {
+  match sftp.session().await {
+    Ok(session) => Some(session),
+    Err(error) => {
+      let _ = reply.send(Err(error)).await;
+      None
+    }
+  }
+}
+
+/// 写端：交给 pump 发送。`flush` 是空操作，字节一入队就交给了 pump；
+/// 队列满时在这里等待（有界背压，与迁移前同形）。
+struct ChannelWriter {
+  outgoing: Sender<Vec<u8>>,
+}
+
+impl Write for ChannelWriter {
+  fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+    self
+      .outgoing
+      .send_blocking(bytes.to_vec())
+      .map_err(|_| std::io::Error::new(ErrorKind::BrokenPipe, "SSH pump 已退出"))?;
+    Ok(bytes.len())
+  }
+
+  fn flush(&mut self) -> std::io::Result<()> {
+    Ok(())
   }
 }
 
@@ -839,91 +619,13 @@ impl Read for ChannelReader {
   }
 }
 
-/// 写端：交给 pump 发送。`flush` 是空操作，字节一入队就交给了 pump。
-/// 「入队即唤醒、写端尽失即唤醒」由 [`WakingSender`] 保证。
-struct ChannelWriter {
-  outgoing: WakingSender<Vec<u8>>,
-}
-
-impl Write for ChannelWriter {
-  fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-    self
-      .outgoing
-      .send_blocking(bytes.to_vec())
-      .map_err(|_| std::io::Error::new(ErrorKind::BrokenPipe, "SSH pump 已退出"))?;
-    Ok(bytes.len())
-  }
-
-  fn flush(&mut self) -> std::io::Result<()> {
-    Ok(())
-  }
-}
-
 #[cfg(test)]
 mod tests {
-  use std::path::Path;
-  use std::time::Duration;
+  use super::PIPE_CAPACITY;
 
-  use super::{PUMP_STEP, dir_entry, wait_budget};
-  use ssh2::FileStat;
-
-  /// 测试用的心跳间隔（默认值 30s，ADR-013）。
-  const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(30);
-
-  /// keepalive 预算（ADR-013）：空闲等待收窄到下次心跳；唤醒退化时仍按轮拍兜底；
-  /// 未启用时维持"空闲无限等待"。任务分支无法廉价构造真实 TransferTask，
-  /// 其与心跳的取短组合由调用处的 `min` 保证，这里不重复覆盖。
+  /// 有界背压：队列深度是常量契约（requirements §4），改动要走 ADR。
   #[test]
-  fn wait_budget_narrows_idle_waits_to_the_next_keepalive() {
-    assert_eq!(wait_budget(false, &[], false, true, None), None);
-    assert_eq!(
-      wait_budget(false, &[], false, true, Some(KEEPALIVE_INTERVAL)),
-      Some(KEEPALIVE_INTERVAL)
-    );
-    assert_eq!(
-      wait_budget(false, &[], false, false, Some(KEEPALIVE_INTERVAL)),
-      Some(PUMP_STEP)
-    );
-  }
-
-  /// SFTP 命令积压（每轮 SFTP_OPS_PER_ROUND 消费上限的剩余批次）不产生等待：
-  /// 已入队的命令不会再触发唤醒（poke 只在入队时发生），睡了就要等下次心跳。
-  #[test]
-  fn wait_budget_does_not_sleep_while_sftp_commands_are_backlogged() {
-    assert_eq!(
-      wait_budget(false, &[], true, true, Some(KEEPALIVE_INTERVAL)),
-      Some(std::time::Duration::ZERO)
-    );
-  }
-
-  /// 目录条目必须滤掉 `.` 与 `..`（导航语义由客户端自己给），完整路径按
-  /// POSIX 语义拼出且不受宿主平台分隔符影响，名字原样保留。
-  #[test]
-  fn dir_entries_use_posix_paths_and_drop_dot_and_dotdot() {
-    let file = file_stat(Some(4));
-    let dir = Path::new("/root");
-    assert!(dir_entry(dir, Path::new("."), &file).is_none());
-    assert!(dir_entry(dir, Path::new(".."), &file).is_none());
-    let entry = dir_entry(dir, Path::new("payload.txt"), &file).expect("普通条目应保留");
-    assert_eq!(entry.name, "payload.txt");
-    assert_eq!(entry.path.to_string_lossy(), "/root/payload.txt");
-    // stat 的权限位随条目带到 UI，目录行尾才能显示权限
-    assert_eq!(entry.perm, Some(0o100644));
-    // `\` 是服务端合法的文件名字符：名字不动，也不把它当分隔符解释
-    let entry = dir_entry(dir, Path::new("a\\b.txt"), &file).expect("带反斜杠的名字应保留");
-    assert_eq!(entry.name, "a\\b.txt");
-    assert_eq!(entry.path.to_string_lossy(), "/root/a\\b.txt");
-  }
-
-  /// FileStat 没实现 Default，测试里用最小构造。
-  fn file_stat(size: Option<u64>) -> FileStat {
-    FileStat {
-      size,
-      uid: None,
-      gid: None,
-      perm: Some(0o100644),
-      atime: None,
-      mtime: None,
-    }
+  fn pipe_capacity_is_bounded() {
+    assert_eq!(PIPE_CAPACITY, 64);
   }
 }

@@ -1,10 +1,13 @@
 //! SFTP 协议层：UI 与 SSH pump 之间的命令契约（见 ADR-005）。
 //!
-//! SFTP subsystem 与终端 channel 共享同一个 `ssh2::Session`，所有 libssh2 调用都归
-//! pump 线程串行执行。这里只定义两侧的契约：UI 持有可克隆的 `SftpHandle`，
-//! 命令经有界通道直达 pump，结果经 oneshot 通道返回。错误一律是格式化好的
-//! 用户可读文本——协议层不跨线程传播结构化错误。
+//! SFTP subsystem 与终端 channel 共享同一个 russh 会话，协议调用都归 pump 线程上的
+//! 异步任务执行。这里只定义两侧的契约：UI 持有可克隆的 `SftpHandle`，命令经有界
+//! 通道直达 pump，结果经 oneshot 通道返回。错误一律是格式化好的用户可读原因短语——
+//! 不含「xxx失败：」的动作前缀（由调用方按场景拼接），协议层不跨线程传播结构化错误。
 
+use std::borrow::Cow;
+use std::ffi::OsStr;
+use std::fmt;
 use std::path::{Path, PathBuf};
 
 use smol::channel::{Receiver, Sender, bounded};
@@ -21,32 +24,156 @@ pub enum RemoteFileType {
   Other,
 }
 
+/// 远端路径：按原始字节保存 SFTP 线上的 POSIX 路径。
+///
+/// 服务端不保证文件名是 UTF-8（russh-sftp 的 `raw-string` 就为此存在），所以路径
+/// 不能落在 `PathBuf` 上：Windows 的 `Path` 要求合法 UTF-16，把非 UTF-8 字节塞进去
+/// 只能是有损或未定义。这里保存线上的字节，只有展示时才做有损转换。
+///
+/// 分隔符固定 `/`：`std::path::Path::join` 走宿主平台语义，Windows 上会插入 `\`，
+/// 而服务端把 `\` 当普通文件名字符，拼出来的路径会指向错误的远端位置。
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct RemotePath(Vec<u8>);
+
+impl RemotePath {
+  pub fn from_bytes(bytes: impl Into<Vec<u8>>) -> Self {
+    Self(bytes.into())
+  }
+
+  /// 线上字节；发往服务端的唯一形态。
+  pub fn as_bytes(&self) -> &[u8] {
+    &self.0
+  }
+
+  /// 展示形态：非 UTF-8 字节按替换字符显示。只用于 UI 与错误文案，不用于回发。
+  pub fn display(&self) -> Cow<'_, str> {
+    String::from_utf8_lossy(&self.0)
+  }
+
+  /// 按 POSIX 语义拼接子项名（目录为空时落到根）。
+  pub fn join(&self, name: impl AsRef<[u8]>) -> Self {
+    let name = name.as_ref();
+    let trimmed = self.0.strip_suffix(b"/").unwrap_or(&self.0);
+    if trimmed.is_empty() {
+      let mut joined = Vec::with_capacity(name.len() + 1);
+      joined.push(b'/');
+      joined.extend_from_slice(name);
+      return Self(joined);
+    }
+    let mut joined = Vec::with_capacity(trimmed.len() + name.len() + 1);
+    joined.extend_from_slice(trimmed);
+    joined.push(b'/');
+    joined.extend_from_slice(name);
+    Self(joined)
+  }
+
+  /// 父目录。根没有父目录；相对路径没有分隔符时也没有。
+  pub fn parent(&self) -> Option<Self> {
+    let trimmed = self.0.strip_suffix(b"/").unwrap_or(&self.0);
+    let index = trimmed.iter().rposition(|&byte| byte == b'/')?;
+    if index == 0 {
+      return Some(Self(b"/".to_vec()));
+    }
+    Some(Self(trimmed[..index].to_vec()))
+  }
+
+  /// 最后一段的名字字节；根与空路径没有名字。
+  pub fn file_name(&self) -> Option<&[u8]> {
+    let trimmed = self.0.strip_suffix(b"/").unwrap_or(&self.0);
+    if trimmed.is_empty() {
+      return None;
+    }
+    let name = match trimmed.iter().rposition(|&byte| byte == b'/') {
+      Some(index) => &trimmed[index + 1..],
+      None => trimmed,
+    };
+    (!name.is_empty()).then_some(name)
+  }
+
+  /// 本地路径的字节形态：Unix 取原始字节，Windows 取 WTF-8 编码。
+  /// 上传时需要把本地文件名当远端名字用，这一步是两者的接缝。
+  pub fn name_of(path: &Path) -> Vec<u8> {
+    path.file_name().unwrap_or(path.as_os_str()).as_encoded_bytes().to_vec()
+  }
+}
+
+impl fmt::Display for RemotePath {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.write_str(&self.display())
+  }
+}
+
+impl From<Vec<u8>> for RemotePath {
+  fn from(bytes: Vec<u8>) -> Self {
+    Self(bytes)
+  }
+}
+
+impl From<&[u8]> for RemotePath {
+  fn from(bytes: &[u8]) -> Self {
+    Self(bytes.to_vec())
+  }
+}
+
+impl From<&str> for RemotePath {
+  fn from(path: &str) -> Self {
+    Self(path.as_bytes().to_vec())
+  }
+}
+
+impl From<String> for RemotePath {
+  fn from(path: String) -> Self {
+    Self(path.into_bytes())
+  }
+}
+
+impl From<&String> for RemotePath {
+  fn from(path: &String) -> Self {
+    Self(path.as_bytes().to_vec())
+  }
+}
+
+impl From<&RemotePath> for RemotePath {
+  fn from(path: &RemotePath) -> Self {
+    path.clone()
+  }
+}
+
+impl From<&&str> for RemotePath {
+  fn from(path: &&str) -> Self {
+    Self(path.as_bytes().to_vec())
+  }
+}
+
+impl From<&Path> for RemotePath {
+  fn from(path: &Path) -> Self {
+    Self(OsStr::as_encoded_bytes(path.as_os_str()).to_vec())
+  }
+}
+
+impl From<PathBuf> for RemotePath {
+  fn from(path: PathBuf) -> Self {
+    Self::from(path.as_path())
+  }
+}
+
+impl From<&PathBuf> for RemotePath {
+  fn from(path: &PathBuf) -> Self {
+    Self::from(path.as_path())
+  }
+}
+
 /// 远端目录条目或 stat 结果。路径按远端（POSIX）语义解释，不落本地文件系统。
 #[derive(Clone, Debug)]
 pub struct RemoteEntry {
-  /// 文件名（不含目录部分）
+  /// 文件名的展示形态（非 UTF-8 字节按替换字符显示）
   pub name: String,
-  /// 完整远端路径
-  pub path: PathBuf,
+  /// 完整远端路径；回发服务端时只用它，展示走 `path.display()`
+  pub path: RemotePath,
   pub file_type: RemoteFileType,
   pub size: Option<u64>,
   /// POSIX mode（含文件类型位，展示权限时只取低 12 位）；服务端未提供时为 None
   pub perm: Option<u32>,
-}
-
-/// 按远端（POSIX）语义拼接路径：分隔符固定 `/`。
-///
-/// `std::path::Path::join` 走宿主平台语义，Windows 上会插入 `\`；SFTP 服务端
-/// 把 `\` 当普通文件名字符，拼出来的路径会指向错误的远端位置。**发往服务端的
-/// 路径一律走这里**，本地路径继续用 `join`。
-pub fn remote_join(dir: &Path, name: &str) -> PathBuf {
-  let dir = dir.to_string_lossy();
-  let trimmed = dir.trim_end_matches('/');
-  if trimmed.is_empty() {
-    PathBuf::from(format!("/{name}"))
-  } else {
-    PathBuf::from(format!("{trimmed}/{name}"))
-  }
 }
 
 /// 请求-响应类命令的回执通道；pump 恰好发送一次。
@@ -60,54 +187,55 @@ pub type TaskId = u64;
 /// 递归删除已随 ADR-076 退役。
 pub(crate) enum SftpCommand {
   Realpath {
-    path: PathBuf,
-    reply: Reply<PathBuf>,
+    path: RemotePath,
+    reply: Reply<RemotePath>,
   },
   ReadDir {
-    path: PathBuf,
+    path: RemotePath,
     reply: Reply<Vec<RemoteEntry>>,
   },
   Stat {
-    path: PathBuf,
+    path: RemotePath,
     reply: Reply<RemoteEntry>,
   },
   Mkdir {
-    path: PathBuf,
+    path: RemotePath,
     mode: u32,
     reply: Reply<()>,
   },
   /// 删除文件或符号链接（不跟随链接）
   RemoveFile {
-    path: PathBuf,
+    path: RemotePath,
     reply: Reply<()>,
   },
   /// 删除空目录；非空时由服务端报错（ADR-002/076）
   RemoveDir {
-    path: PathBuf,
+    path: RemotePath,
     reply: Reply<()>,
   },
   /// 重命名：不得覆盖既有目标，目标存在时报错（ADR-002）
   Rename {
-    from: PathBuf,
-    to: PathBuf,
+    from: RemotePath,
+    to: RemotePath,
     reply: Reply<()>,
   },
   /// 上传本地文件到远端。覆盖已确认的目标必须传 `overwrite = true`，
   /// false 时目标已存在即失败（ADR-002）。回执任务 id，结果走事件流。
   StartUpload {
     local: PathBuf,
-    remote: PathBuf,
+    remote: RemotePath,
     overwrite: bool,
     reply: Reply<TaskId>,
   },
   /// 下载远端文件到本地。提交规则与上传对称。
   StartDownload {
-    remote: PathBuf,
+    remote: RemotePath,
     local: PathBuf,
     overwrite: bool,
     reply: Reply<TaskId>,
   },
-  /// 请求取消任务：当前分块完成后进入取消终态。
+  /// 请求取消任务：在途一步在宽限内走到终态即认它的结果（可能是完成），
+  /// 否则进入取消清理（ADR-077）。
   Cancel {
     task: TaskId,
   },
@@ -116,36 +244,35 @@ pub(crate) enum SftpCommand {
 impl SftpCommand {
   /// 以错误回执这条命令：用于 subsystem 无法启动、事件通道已关闭等
   /// 命令本身执行不了的场景，调用方不该因此永远等不到回执。
-  pub(crate) fn fail(self, message: String) {
-    // pump 是同步线程：send 是 async，不 await 就丢弃等于没发。
+  pub(crate) async fn fail(self, message: String) {
     // 各变体的回执类型不同，不能并成同一个 match 臂。
     match self {
       SftpCommand::Realpath { reply, .. } => {
-        let _ = reply.send_blocking(Err(message));
+        let _ = reply.send(Err(message)).await;
       }
       SftpCommand::ReadDir { reply, .. } => {
-        let _ = reply.send_blocking(Err(message));
+        let _ = reply.send(Err(message)).await;
       }
       SftpCommand::Stat { reply, .. } => {
-        let _ = reply.send_blocking(Err(message));
+        let _ = reply.send(Err(message)).await;
       }
       SftpCommand::Mkdir { reply, .. } => {
-        let _ = reply.send_blocking(Err(message));
+        let _ = reply.send(Err(message)).await;
       }
       SftpCommand::RemoveFile { reply, .. } => {
-        let _ = reply.send_blocking(Err(message));
+        let _ = reply.send(Err(message)).await;
       }
       SftpCommand::RemoveDir { reply, .. } => {
-        let _ = reply.send_blocking(Err(message));
+        let _ = reply.send(Err(message)).await;
       }
       SftpCommand::Rename { reply, .. } => {
-        let _ = reply.send_blocking(Err(message));
+        let _ = reply.send(Err(message)).await;
       }
       SftpCommand::StartUpload { reply, .. } => {
-        let _ = reply.send_blocking(Err(message));
+        let _ = reply.send(Err(message)).await;
       }
       SftpCommand::StartDownload { reply, .. } => {
-        let _ = reply.send_blocking(Err(message));
+        let _ = reply.send(Err(message)).await;
       }
       // 取消是单向通知，没有回执可失败
       SftpCommand::Cancel { .. } => {}
@@ -195,36 +322,25 @@ impl SftpEvents {
   }
 }
 
-/// 任务事件通道上限：进度可丢弃（try_send），终态用阻塞发送保证送达。
+/// 任务事件通道上限：进度可丢弃（try_send），终态用等待发送保证送达。
 pub(crate) const EVENT_QUEUE_CAPACITY: usize = 64;
 
 /// SSH 会话的 SFTP 句柄：可克隆，随会话存活；会话关闭后调用报明确错误。
-/// 「命令入队即唤醒、句柄尽失即唤醒」由 [`WakingSender`] 保证。
 #[derive(Clone)]
 pub struct SftpHandle {
-  commands: zhimaterm_base::wake::WakingSender<SftpCommand>,
+  commands: Sender<SftpCommand>,
 }
 
 impl SftpHandle {
   /// 建全部通道：句柄与事件流给 UI，事件发送端与命令接收端交给 pump。
-  /// 唤醒句柄来自 pump 的唤醒管道，与命令通道成对包进 [`WakingSender`]。
-  pub(crate) fn open(
-    wakeup: zhimaterm_base::wake::WakeupHandle,
-  ) -> (Self, Sender<SftpEvent>, SftpEvents, Receiver<SftpCommand>) {
+  pub(crate) fn open() -> (Self, Sender<SftpEvent>, SftpEvents, Receiver<SftpCommand>) {
     let (sender, commands) = bounded(COMMAND_QUEUE_CAPACITY);
     let (event_tx, event_rx) = bounded(EVENT_QUEUE_CAPACITY);
-    (
-      Self {
-        commands: zhimaterm_base::wake::WakingSender::new(sender, wakeup),
-      },
-      event_tx,
-      SftpEvents::new(event_rx),
-      commands,
-    )
+    (Self { commands: sender }, event_tx, SftpEvents::new(event_rx), commands)
   }
 
   /// 解析远端路径（` "." ` 通常是登录目录）。
-  pub async fn realpath(&self, path: impl Into<PathBuf>) -> Result<PathBuf, String> {
+  pub async fn realpath(&self, path: impl Into<RemotePath>) -> Result<RemotePath, String> {
     let (reply, receiver) = bounded(1);
     self
       .send(SftpCommand::Realpath {
@@ -235,7 +351,7 @@ impl SftpHandle {
     self.receive(receiver).await
   }
 
-  pub async fn list(&self, path: impl Into<PathBuf>) -> Result<Vec<RemoteEntry>, String> {
+  pub async fn list(&self, path: impl Into<RemotePath>) -> Result<Vec<RemoteEntry>, String> {
     let (reply, receiver) = bounded(1);
     self
       .send(SftpCommand::ReadDir {
@@ -246,7 +362,7 @@ impl SftpHandle {
     self.receive(receiver).await
   }
 
-  pub async fn stat(&self, path: impl Into<PathBuf>) -> Result<RemoteEntry, String> {
+  pub async fn stat(&self, path: impl Into<RemotePath>) -> Result<RemoteEntry, String> {
     let (reply, receiver) = bounded(1);
     self
       .send(SftpCommand::Stat {
@@ -257,7 +373,7 @@ impl SftpHandle {
     self.receive(receiver).await
   }
 
-  pub async fn mkdir(&self, path: impl Into<PathBuf>, mode: u32) -> Result<(), String> {
+  pub async fn mkdir(&self, path: impl Into<RemotePath>, mode: u32) -> Result<(), String> {
     let (reply, receiver) = bounded(1);
     self
       .send(SftpCommand::Mkdir {
@@ -269,7 +385,7 @@ impl SftpHandle {
     self.receive(receiver).await
   }
 
-  pub async fn remove_file(&self, path: impl Into<PathBuf>) -> Result<(), String> {
+  pub async fn remove_file(&self, path: impl Into<RemotePath>) -> Result<(), String> {
     let (reply, receiver) = bounded(1);
     self
       .send(SftpCommand::RemoveFile {
@@ -280,7 +396,7 @@ impl SftpHandle {
     self.receive(receiver).await
   }
 
-  pub async fn remove_dir(&self, path: impl Into<PathBuf>) -> Result<(), String> {
+  pub async fn remove_dir(&self, path: impl Into<RemotePath>) -> Result<(), String> {
     let (reply, receiver) = bounded(1);
     self
       .send(SftpCommand::RemoveDir {
@@ -291,7 +407,7 @@ impl SftpHandle {
     self.receive(receiver).await
   }
 
-  pub async fn rename(&self, from: impl Into<PathBuf>, to: impl Into<PathBuf>) -> Result<(), String> {
+  pub async fn rename(&self, from: impl Into<RemotePath>, to: impl Into<RemotePath>) -> Result<(), String> {
     let (reply, receiver) = bounded(1);
     self
       .send(SftpCommand::Rename {
@@ -307,7 +423,7 @@ impl SftpHandle {
   pub async fn start_upload(
     &self,
     local: impl Into<PathBuf>,
-    remote: impl Into<PathBuf>,
+    remote: impl Into<RemotePath>,
     overwrite: bool,
   ) -> Result<TaskId, String> {
     let (reply, receiver) = bounded(1);
@@ -325,7 +441,7 @@ impl SftpHandle {
   /// 开始下载。立即返回任务 id；进度与终态经 [`SftpEvents`] 报告。
   pub async fn start_download(
     &self,
-    remote: impl Into<PathBuf>,
+    remote: impl Into<RemotePath>,
     local: impl Into<PathBuf>,
     overwrite: bool,
   ) -> Result<TaskId, String> {
@@ -341,13 +457,13 @@ impl SftpHandle {
     self.receive(receiver).await
   }
 
-  /// 请求取消任务。当前分块完成后进入取消终态；任务不存在时无效果。
+  /// 请求取消任务。在途一步若在宽限内走到终态（可能是完成）就认它的结果，
+  /// 否则进入取消清理；任务不存在时无效果（ADR-077）。
   pub fn cancel_task(&self, task: TaskId) {
     let _ = self.commands.try_send(SftpCommand::Cancel { task });
   }
 
   async fn send(&self, command: SftpCommand) -> Result<(), String> {
-    // 入队成功即唤醒：pump 空闲时停在无限等待里，靠这一下立刻回来取命令
     self
       .commands
       .send(command)
@@ -362,15 +478,13 @@ impl SftpHandle {
 
 #[cfg(test)]
 mod tests {
-  use std::path::Path;
-
-  use super::{SftpHandle, remote_join};
+  use super::{RemotePath, SftpHandle};
 
   /// pump 侧通道关闭后（会话结束），句柄调用必须立刻报错而不是挂起：
   /// 「会话关闭后 SFTP 句柄立即失效」是 requirements 的硬性要求。
   #[test]
   fn commands_fail_fast_after_the_pump_side_is_dropped() {
-    let (handle, _event_tx, _events, commands) = SftpHandle::open(zhimaterm_base::wake::WakeupHandle::for_test());
+    let (handle, _event_tx, _events, commands) = SftpHandle::open();
     drop(commands);
 
     let error = smol::block_on(handle.realpath(".")).expect_err("应报会话已关闭");
@@ -381,7 +495,7 @@ mod tests {
   /// 送进通道：这是 UI 到 pump 的唯一取消路径，pump 侧语义另有 e2e 覆盖。
   #[test]
   fn cancel_task_queues_a_cancel_command_with_the_task_id() {
-    let (handle, _event_tx, _events, commands) = SftpHandle::open(zhimaterm_base::wake::WakeupHandle::for_test());
+    let (handle, _event_tx, _events, commands) = SftpHandle::open();
 
     handle.cancel_task(7);
 
@@ -389,18 +503,43 @@ mod tests {
     assert!(matches!(command, super::SftpCommand::Cancel { task: 7 }));
   }
 
-  /// 远端路径拼接固定 `/` 分隔：Windows 宿主语义的 `\` 会被服务端当文件名字符。
-  /// 断言比较字符串——Windows 的 `Path` 等值判断把 `\` 与 `/` 视为等价，测不出错误。
+  /// 远端路径拼接固定 `/`：宿主平台语义（Windows 的 `\`）绝不能插进来，服务端
+  /// 把 `\` 当普通文件名字符。
   #[test]
-  fn remote_join_always_uses_posix_separators() {
+  fn remote_paths_always_use_posix_separators() {
+    let work = RemotePath::from("/work");
+    assert_eq!(work.join("a.txt").as_bytes(), b"/work/a.txt");
+    assert_eq!(RemotePath::from("/work/").join("a.txt").as_bytes(), b"/work/a.txt");
+    assert_eq!(RemotePath::from("/").join("a.txt").as_bytes(), b"/a.txt");
+    assert_eq!(RemotePath::default().join("a.txt").as_bytes(), b"/a.txt");
+  }
+
+  /// 非 UTF-8 的远端名字按原始字节往返，只有展示形态是有损的（ADR-077 的
+  /// `raw-string` 承诺）：有损过的路径回发出去会指向不存在的名字。
+  #[test]
+  fn remote_paths_keep_non_utf8_bytes() {
+    let name = b"caf\xe9.txt";
+    let path = RemotePath::from("/home").join(name);
+    assert_eq!(path.as_bytes(), b"/home/caf\xe9.txt");
+    assert_eq!(path.file_name(), Some(name.as_slice()));
+    assert_eq!(path.display(), "/home/caf\u{fffd}.txt");
     assert_eq!(
-      remote_join(Path::new("/work"), "a.txt").to_string_lossy(),
-      "/work/a.txt"
+      path.parent().map(|parent| parent.as_bytes().to_vec()),
+      Some(b"/home".to_vec())
     );
+    // 再拼一次仍然是原始字节：有损只发生在 Display
+    assert_eq!(path.join(b"x").as_bytes(), b"/home/caf\xe9.txt/x");
+  }
+
+  /// 父目录与文件名的边界：根没有父目录，末尾分隔符不参与判定。
+  #[test]
+  fn remote_path_parent_and_name_stop_at_the_root() {
+    assert_eq!(RemotePath::from("/").parent(), None);
+    assert_eq!(RemotePath::from("/").file_name(), None);
     assert_eq!(
-      remote_join(Path::new("/work/"), "a.txt").to_string_lossy(),
-      "/work/a.txt"
+      RemotePath::from("/a").parent().map(|p| p.as_bytes().to_vec()),
+      Some(b"/".to_vec())
     );
-    assert_eq!(remote_join(Path::new("/"), "a.txt").to_string_lossy(), "/a.txt");
+    assert_eq!(RemotePath::from("/a/b/").file_name(), Some(b"b".as_slice()));
   }
 }

@@ -101,9 +101,9 @@ APP_KEYPAD 编码（GPUI 不区分小键盘按键，缺能力；自 alacritty-le
 
 ## 明确不做 / 后置 / 不管
 
-- **已决议（2026-12-23，ADR-076）**：SFTP 确认覆盖上传正式接受直接截断写目标（非原子），
-  不再要求 posix-rename 原子覆盖（vendored libssh2 1.11.2 不分发该扩展）；新文件上传仍走
-  临时文件 + 不覆盖 rename 提交。该语义不再是待办或后置项。
+- **已决议（2026-12-23，ADR-076；2026-12-24 随 ADR-077 复核）**：SFTP 确认覆盖上传正式
+  接受直接截断写目标（非原子），不再要求 posix-rename 原子覆盖（russh-sftp 不经该扩展）；
+  新文件上传仍走临时文件 + 不覆盖 rename 提交。该语义不再是待办或后置项。
 - **不管（2026-10-21 决定）**：CI 三平台 matrix（requirements §2 的要求保留，不排期）。
 - **已落地（2026-10-30，后续调整为 stable 通道）**：Rust 工具链约定
   （`rust-toolchain.toml` 指定 stable，编译期下限见 `Cargo.toml` 的 `rust-version`）

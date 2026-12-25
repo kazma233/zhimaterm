@@ -63,3 +63,9 @@ attach/take 模式,worker 在 `Started` 后发射)。底栏信息区尾部展示
   `ControlEvent::LangStatus` 与运行段/底栏 LANG 状态角标（ADR-067 的运行段也同步去掉）。
 - 服务端拒绝或超时不阻断连接，不影响其他功能；`client_lang()` 的推导与发送顺序
   （pty → env → shell）不变。
+
+## 修订（2026-12-24，[ADR-077](077-ssh-stack-russh.md)）：env 请求不等回执
+
+- env 请求改经 russh 通道以 `want_reply = false` 发送：入队即返回、顺序仍先于 shell
+  请求，不再有「等回包」的往返与 5 秒预算；上文「每次连接多一个 env 请求往返」不再成立。
+  下发与否、是否被拒均不上报，与 ADR-076 修订一致。
