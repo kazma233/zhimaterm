@@ -27,6 +27,8 @@ use zhimaterm_terminal::{
 };
 use zhimaterm_ui::font::CellMetrics;
 
+use crate::settings::PaddingColorMode;
+
 /// 由终端区域尺寸推算行列数，下限与终端模型一致（至少 2 列 1 行）。
 pub fn grid_size(bounds: Bounds<Pixels>, metrics: CellMetrics) -> (usize, usize) {
   grid_size_for_area(bounds.size, metrics)
@@ -140,6 +142,185 @@ fn scroll_marker_trail(marker: ScrollMarker, rows: usize) -> Vec<(usize, f32)> {
   trail
 }
 
+/// 边缘格的段摘要：留白颜色推导只需要颜色与形状标记，不需要文本。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EdgeRun {
+  pub background: u32,
+  pub foreground: u32,
+  pub columns: usize,
+  /// 该段是整块 █（U+2588）几何段：留白延伸取前景色（UX-30），它画满
+  /// 整格，边缘像素就是前景。
+  pub full_block: bool,
+  /// 该段含 Powerline 字形（U+E0B0–U+E0B7）：所在行不做纵向延伸（UX-27）。
+  pub powerline: bool,
+}
+
+impl EdgeRun {
+  /// 从快照 run 提取摘要（渲染帧每行每段一次，纯字段拷贝）。
+  pub fn of(run: &TerminalRun) -> Self {
+    Self {
+      background: run.background,
+      foreground: run.foreground,
+      columns: run.columns,
+      full_block: run.block && run.text.chars().all(|ch| ch == '\u{2588}'),
+      // Powerline 字形（U+E0B0–E0B7）不在模型的块元素几何表里，走字形
+      // 路径，run.block 为假——只能看文本
+      powerline: run.text.chars().any(|ch| ('\u{E0B0}'..='\u{E0B7}').contains(&ch)),
+    }
+  }
+}
+
+/// 一块留白延伸矩形：网格局部像素坐标（网格左上角为原点，y 向上为负），
+/// 与网格底色 quad 共用像素边界（UX-31）。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PaddingRect {
+  pub x: f32,
+  pub y: f32,
+  pub width: f32,
+  pub height: f32,
+  pub color: u32,
+}
+
+/// 四条留白的延伸矩形集合；空 Vec = 该侧不延伸（保持终端底色）。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PaddingRects {
+  pub top: Vec<PaddingRect>,
+  pub bottom: Vec<PaddingRect>,
+  pub left: Vec<PaddingRect>,
+  pub right: Vec<PaddingRect>,
+}
+
+/// 边缘格的颜色：整块 █ 取前景色（UX-30），其余取段底色。宽字符的占位
+/// （后半）格与主格共用同一段样式，天然取「前半格的底色」（UX-30 的
+/// 另一半）；尾段没铺到的格是默认底色，延伸它等于终端底色，无视觉差。
+fn edge_run_color(run: &EdgeRun) -> u32 {
+  if run.full_block { run.foreground } else { run.background }
+}
+
+/// 一行在第 `column` 列的边缘色：找覆盖该列的段；行是空段序列（行尾默认
+/// 样式段被省掉的常态）时回落默认底色。
+fn edge_color_at(runs: &[EdgeRun], column: usize, default_background: u32) -> u32 {
+  let mut start = 0usize;
+  for run in runs {
+    if column >= start && column < start + run.columns {
+      return edge_run_color(run);
+    }
+    start += run.columns;
+  }
+  default_background
+}
+
+/// 一行的纵向延伸资格（UX-26/27/28，只对上下两条留白）：
+/// `extend-always` 与备用屏不设启发式，一律延伸；`extend` 下提示符行不
+/// 向上延伸，Powerline 行与混有默认底色的行不向上/下延伸。
+fn row_extends_vertically(
+  runs: &[EdgeRun],
+  mode: PaddingColorMode,
+  alt_screen: bool,
+  prompt_row: bool,
+  default_background: u32,
+) -> bool {
+  match mode {
+    PaddingColorMode::Background => false,
+    PaddingColorMode::ExtendAlways => true,
+    PaddingColorMode::Extend => {
+      if prompt_row && !alt_screen {
+        return false;
+      }
+      if alt_screen {
+        return true;
+      }
+      !runs
+        .iter()
+        .any(|run| run.powerline || run.background == default_background)
+    }
+  }
+}
+
+/// 留白延伸矩形（UX-25–31，纯函数，绘制与单测共用）。参数按渲染帧的
+/// 不可变输入列全（段摘要、几何、模式与启发式旗标）——打包成结构体只会
+/// 让调用侧多一层无名字段，参数上限对它放行。
+///
+/// - 左右两条留白按行的边缘格底色逐行延伸，无条件（UX-25/26/27）；
+/// - 上下两条按首行/末行的资格与启发式逐段延伸（UX-26/27/28）；
+/// - 矩形与网格共用像素边界：上下矩形贴着 y=0 与 y=rows×格高，不取整
+///   （UX-31，f32 直写，无发丝缝）。
+///
+/// `padding` 为 0 时返回空集。行列尺寸由调用方的格度量给出。
+#[allow(clippy::too_many_arguments)]
+pub fn padding_rects(
+  rows: &[Vec<EdgeRun>],
+  columns: usize,
+  cell_width: f32,
+  cell_height: f32,
+  padding: f32,
+  default_background: u32,
+  mode: PaddingColorMode,
+  alt_screen: bool,
+  top_row_is_prompt: bool,
+) -> PaddingRects {
+  let mut rects = PaddingRects::default();
+  if padding <= 0. || rows.is_empty() || columns == 0 || mode == PaddingColorMode::Background {
+    // background 模式保持现状（UX-29）：四条留白全是终端底色
+    return rects;
+  }
+  // 左右：每行的边缘格各一块（UX-25）
+  for (row_index, runs) in rows.iter().enumerate() {
+    let y = cell_height * row_index as f32;
+    let left = edge_color_at(runs, 0, default_background);
+    rects.left.push(PaddingRect {
+      x: -padding,
+      y,
+      width: padding,
+      height: cell_height,
+      color: left,
+    });
+    let right = edge_color_at(runs, columns - 1, default_background);
+    rects.right.push(PaddingRect {
+      x: cell_width * columns as f32,
+      y,
+      width: padding,
+      height: cell_height,
+      color: right,
+    });
+  }
+  // 上下：按首行/末行的段逐段延伸（UX-28 的 extend-always 逐格口径同构）
+  let extend = |runs: &[EdgeRun], prompt_row: bool| -> Vec<PaddingRect> {
+    if !row_extends_vertically(runs, mode, alt_screen, prompt_row, default_background) {
+      return Vec::new();
+    }
+    let mut column = 0usize;
+    runs
+      .iter()
+      .map(|run| {
+        let rect = PaddingRect {
+          x: cell_width * column as f32,
+          // y/height 由调用侧按边（上贴 0、下贴 rows×格高）回填
+          y: 0.,
+          width: cell_width * run.columns as f32,
+          height: 0.,
+          color: edge_run_color(run),
+        };
+        column += run.columns;
+        rect
+      })
+      .collect()
+  };
+  let first = rows.first().map(Vec::as_slice).unwrap_or(&[]);
+  for mut rect in extend(first, top_row_is_prompt) {
+    rect.y = -padding;
+    rect.height = padding;
+    rects.top.push(rect);
+  }
+  let last = rows.last().map(Vec::as_slice).unwrap_or(&[]);
+  for mut rect in extend(last, false) {
+    rect.y = cell_height * rows.len() as f32;
+    rect.height = padding;
+    rects.bottom.push(rect);
+  }
+  rects
+}
+
 /// 「run 文本 → 每格起始字节偏移」的跨帧缓存（见 [`GridPainter`]）。
 /// 行内容不变时钉位绘制免去每帧重复的 grapheme 聚类；键是内容哈希加
 /// 文本长度——与 gpui `shape_line_by_hash` 同思路、同量级的碰撞概率。
@@ -152,6 +333,47 @@ pub struct OffsetsCache {
 
 /// 缓存条目上限：一屏 run 至多数百，4096 覆盖多格共享一份缓存的余量。
 const OFFSETS_CACHE_CAP: usize = 4096;
+
+/// 最小对比度调整的跨帧缓存（UX-23）：按（前景, 底色）缓存调整结果，
+/// 同一对颜色只算一次；设定值变化时整体失效。由视图持有（跨帧复用），
+/// 绘制器每帧经 Rc 带入。
+#[derive(Default)]
+pub struct ContrastCache {
+  /// 缓存对应的设定值：变化即整表失效（键里不含它，省一次比较）
+  minimum: f32,
+  entries: HashMap<(u32, u32), u32>,
+  /// 实际执行调整的次数（UX-23 的断言入口）
+  #[cfg(test)]
+  computations: usize,
+}
+
+impl ContrastCache {
+  /// 同步设定值：值变了清缓存（不同设定下同一对颜色的结果不同）。
+  pub fn set_minimum(&mut self, minimum: f32) {
+    if self.minimum != minimum {
+      self.entries.clear();
+      self.minimum = minimum;
+    }
+  }
+
+  /// 查或算：已达标与关闭（minimum ≤ 1）的调整结果是原色，同样走缓存
+  /// （命中比判断便宜，且 UX-23 只要求「只算一次」）。
+  pub fn get_or_compute(&mut self, foreground: u32, background: u32) -> u32 {
+    *self.entries.entry((foreground, background)).or_insert_with(|| {
+      #[cfg(test)]
+      {
+        self.computations += 1;
+      }
+      zhimaterm_base::theme::adjust_for_minimum_contrast(foreground, background, self.minimum)
+    })
+  }
+
+  /// 已执行调整的次数（仅测试可见）。
+  #[cfg(test)]
+  pub fn computations(&self) -> usize {
+    self.computations
+  }
+}
 
 impl OffsetsCache {
   /// 查或算：命中给 Rc 克隆，未命中聚类后存入。None（簇数与格数对不上，
@@ -269,6 +491,10 @@ pub struct GridPainter {
   /// 悬停命中的链接目标：跨行折断的同一 URL 各段共享它，悬停任一段
   /// 时整条链接（含折到其他行的段）一起亮，不只亮指针所在的一段。
   pub hovered_link: Option<TerminalLink>,
+  /// 悬停链接来自 worker 的悬停识别（UX-10 相对路径）：它不在任何快照
+  /// run 的 link 字段里，下划线按「悬停格所在段」画——worker 的事件只带
+  /// 链接不带 token 跨度，段的边界是视图能拿到的最近似范围。
+  pub worker_link_hover: bool,
   /// 输入法组合中的文本：画在光标格上，下划线提示尚未提交。
   pub preedit: Option<String>,
   /// 当前搜索匹配的高亮（ADR-015）：命中的行与列区间。
@@ -289,6 +515,14 @@ pub struct GridPainter {
   pub cursor_hollow: bool,
   /// 格偏移的跨帧缓存：由视图持有（绘制器每帧重组），Rc 带进本帧。
   pub offsets: Rc<RefCell<OffsetsCache>>,
+  /// 最小对比度设定（UX-18–24）：> 1.0 时文字色按实际画出的颜色对调整，
+  /// 结果走跨帧缓存。1.0（默认关）时绘制路径不进缓存。
+  pub minimum_contrast: f32,
+  /// 对比度调整的跨帧缓存（UX-23）：视图持有、Rc 带进本帧。
+  pub contrast_cache: Rc<RefCell<ContrastCache>>,
+  /// 留白延伸矩形（UX-25–31）：视图按当前帧快照与设置算好，绘制器照画。
+  /// 空 = 保持终端底色（background 模式或没有可延伸的边缘行）。
+  pub padding: Vec<PaddingRect>,
 }
 
 /// 逐段绘制的一遍：背景衬底、字形装饰与光标分三趟，中间让图像层按上游
@@ -314,6 +548,18 @@ impl GridPainter {
     window: &mut Window,
     cx: &mut App,
   ) {
+    // 留白延伸（UX-25–31）最先画：它是网格底色向留白的延续，在一切图像
+    // 与网格内容之下。矩形坐标是网格局部系（原点 = 网格左上角），换算到
+    // 画布时不取整，与网格底色 quad 共用像素边界（UX-31）
+    for rect in &self.padding {
+      window.paint_quad(fill(
+        Bounds::new(
+          point(bounds.origin.x + px(rect.x), bounds.origin.y + px(rect.y)),
+          size(px(rect.width), px(rect.height)),
+        ),
+        rgb(rect.color),
+      ));
+    }
     self.paint_image_layer(bounds, snapshot, textures, ImageLayer::BelowBackground, window);
     self.paint_grid_pass(bounds, snapshot, GridPass::Backgrounds, window, cx);
     self.paint_image_layer(bounds, snapshot, textures, ImageLayer::BelowText, window);
@@ -405,6 +651,14 @@ impl GridPainter {
         } else {
           (run.foreground, run.background)
         };
+        // 最小对比度（UX-19/22）按实际画出的颜色对调整：选区/块光标反相
+        // 之后的那一对就是屏上真实的一对。调整走跨帧缓存（UX-23），关闭
+        // （默认 1.0）时不进缓存、不付哈希代价
+        let foreground = if self.minimum_contrast > 1.0 {
+          self.contrast_cache.borrow_mut().get_or_compute(foreground, background)
+        } else {
+          foreground
+        };
         let block = if block_cursor {
           snapshot.cursor_color
         } else {
@@ -419,11 +673,18 @@ impl GridPainter {
           .hovered_link
           .as_ref()
           .is_some_and(|link| run.link.as_ref() == Some(link));
-        let underline = if run.underline == UnderlineKind::None && hovered_here && run.link.is_some() {
-          UnderlineKind::Single
-        } else {
-          run.underline
-        };
+        // worker 悬停识别的链接（相对路径）：悬停格所在段画下划线
+        let hovered_here = hovered_here
+          || (self.worker_link_hover
+            && self.hovered.is_some_and(|(hovered_column, hovered_row)| {
+              hovered_row == row_index && hovered_column >= column && hovered_column < column + run.columns
+            }));
+        let underline =
+          if run.underline == UnderlineKind::None && hovered_here && (run.link.is_some() || self.worker_link_hover) {
+            UnderlineKind::Single
+          } else {
+            run.underline
+          };
         match pass {
           GridPass::Backgrounds => {
             window.paint_quad(fill(
@@ -1223,11 +1484,33 @@ mod tests {
   use gpui::{Bounds, size};
 
   use super::{
-    BlockGeometry, CellMetrics, CellSide, GridGeometry, ScrollMarker, UnderlineKind, block_geometry, cell_at,
-    cell_start_bytes, grid_size, preedit_clusters, preedit_columns, scroll_marker_trail, underline_segments,
+    BlockGeometry, CellMetrics, CellSide, ContrastCache, EdgeRun, GridGeometry, PaddingColorMode, ScrollMarker,
+    UnderlineKind, block_geometry, cell_at, cell_start_bytes, grid_size, padding_rects, preedit_clusters,
+    preedit_columns, scroll_marker_trail, underline_segments,
   };
+  use zhimaterm_terminal::TerminalRun;
 
   const METRICS: CellMetrics = CellMetrics::for_tests(8.6, 19.0);
+
+  /// 留白摘要测试用的段构造：只填颜色/形状相关字段，其余取中性默认。
+  fn test_run(text: &str, foreground: u32, background: u32, block: bool) -> TerminalRun {
+    TerminalRun {
+      text: text.to_owned(),
+      columns: text.chars().count(),
+      foreground,
+      background,
+      bold: false,
+      italic: false,
+      strikethrough: false,
+      hidden: false,
+      underline: UnderlineKind::None,
+      underline_color: None,
+      selected: false,
+      cursor: false,
+      block,
+      link: None,
+    }
+  }
 
   /// resize 判重键 = 完整几何：行列相同但格像素变了（换字体）也必须
   /// 判为不同，否则纯像素变化会被吞掉，前台程序拿不到新的格尺寸。
@@ -1594,5 +1877,307 @@ mod tests {
       )
       .is_empty()
     );
+  }
+
+  /// 留白延伸的段摘要：整块 █ 段与 Powerline 段的形状标记（UX-30/27）。
+  #[test]
+  fn edge_run_marks_full_block_and_powerline() {
+    let block = test_run("██", 0xff0000, 0x101010, true);
+    let summary = EdgeRun::of(&block);
+    assert!(summary.full_block);
+    assert!(!summary.powerline);
+
+    let powerline = test_run("\u{E0B0}\u{E0B2}", 0x00ff00, 0x101010, false);
+    let summary = EdgeRun::of(&powerline);
+    assert!(!summary.full_block, "Powerline 字形不是块元素，走字形路径");
+    assert!(summary.powerline);
+
+    let plain = test_run("ok", 0xffffff, 0x101010, false);
+    let summary = EdgeRun::of(&plain);
+    assert!(!summary.full_block && !summary.powerline);
+  }
+
+  /// 默认把边缘格底色延伸到留白（UX-25）：上方留白取首行底色、下方取
+  /// 末行底色，左右逐行取首格/末格底色。
+  #[test]
+  fn padding_extends_edge_cells_by_default() {
+    let blue = 0x0000c0;
+    let green = 0x00c000;
+    let rows = vec![
+      vec![EdgeRun {
+        background: blue,
+        foreground: 0xffffff,
+        columns: 10,
+        full_block: false,
+        powerline: false,
+      }],
+      vec![EdgeRun {
+        background: 0x101010,
+        foreground: 0xdddddd,
+        columns: 10,
+        full_block: false,
+        powerline: false,
+      }],
+      vec![EdgeRun {
+        background: green,
+        foreground: 0x111111,
+        columns: 10,
+        full_block: false,
+        powerline: false,
+      }],
+    ];
+    let rects = padding_rects(&rows, 10, 8., 19., 6., 0x101010, PaddingColorMode::Extend, false, false);
+    // 上方留白是首行的蓝，下方留白是末行的绿
+    assert_eq!(rects.top.len(), 1);
+    assert_eq!(rects.top[0].color, blue);
+    assert_eq!(rects.bottom.len(), 1);
+    assert_eq!(rects.bottom[0].color, green);
+    // 左右逐行取边缘格底色
+    assert_eq!(
+      rects.left.iter().map(|rect| rect.color).collect::<Vec<_>>(),
+      vec![blue, 0x101010, green]
+    );
+    assert_eq!(
+      rects.right.iter().map(|rect| rect.color).collect::<Vec<_>>(),
+      vec![blue, 0x101010, green]
+    );
+    // 左右矩形的高度是一行、纵向铺满行序列
+    assert_eq!(rects.left.len(), 3);
+    assert!((rects.left[1].y - 19.).abs() < 1e-6);
+  }
+
+  /// 提示符行不向上延伸（UX-26）：首行是提示符（OSC 133 的 PromptStart
+  /// 落在视口首行）时上方留白保持终端底色，左右留白照常延伸。
+  #[test]
+  fn prompt_rows_do_not_extend_upward() {
+    let rows = vec![vec![EdgeRun {
+      background: 0xc000c0,
+      foreground: 0xffffff,
+      columns: 8,
+      full_block: false,
+      powerline: false,
+    }]];
+    let rects = padding_rects(&rows, 8, 8., 19., 6., 0x101010, PaddingColorMode::Extend, false, true);
+    assert!(rects.top.is_empty(), "提示符行不向上延伸");
+    assert_eq!(rects.left.len(), 1, "左右留白照常延伸");
+    // 启发式只挡向上：同一行在末行位置向下延伸
+    let rects = padding_rects(&rows, 8, 8., 19., 6., 0x101010, PaddingColorMode::Extend, false, false);
+    assert_eq!(rects.bottom.len(), 1);
+  }
+
+  /// Powerline 行与混有默认底色的行不向上/下延伸（UX-27），左右留白
+  /// 照常延伸。
+  #[test]
+  fn powerline_and_default_rows_do_not_extend() {
+    let powerline_row = vec![EdgeRun {
+      background: 0xc00000,
+      foreground: 0xffffff,
+      columns: 8,
+      full_block: false,
+      powerline: true,
+    }];
+    let mixed_row = vec![
+      EdgeRun {
+        background: 0xc00000,
+        foreground: 0xffffff,
+        columns: 4,
+        full_block: false,
+        powerline: false,
+      },
+      EdgeRun {
+        background: 0x101010,
+        foreground: 0xffffff,
+        columns: 4,
+        full_block: false,
+        powerline: false,
+      },
+    ];
+    for row in [powerline_row, mixed_row] {
+      let rects = padding_rects(
+        std::slice::from_ref(&row),
+        8,
+        8.,
+        19.,
+        6.,
+        0x101010,
+        PaddingColorMode::Extend,
+        false,
+        false,
+      );
+      assert!(rects.top.is_empty());
+      assert!(rects.bottom.is_empty());
+      assert_eq!(rects.left.len(), 1, "左右留白照常延伸");
+    }
+  }
+
+  /// 备用屏与 extend-always 不设启发式（UX-28）：备用屏整行紫底向上延伸；
+  /// extend-always 连混有默认底色的行也延伸首行各格底色。
+  #[test]
+  fn alt_screen_and_extend_always_skip_heuristics() {
+    let purple = 0x800080;
+    let row = vec![EdgeRun {
+      background: purple,
+      foreground: 0xffffff,
+      columns: 8,
+      full_block: false,
+      powerline: false,
+    }];
+    // 备用屏 + extend + 提示符标记在场：仍然延伸（备用屏没有提示符语义）
+    let rects = padding_rects(
+      std::slice::from_ref(&row),
+      8,
+      8.,
+      19.,
+      6.,
+      0x101010,
+      PaddingColorMode::Extend,
+      true,
+      true,
+    );
+    assert_eq!(rects.top.len(), 1);
+    assert_eq!(rects.top[0].color, purple);
+
+    // extend-always：混有默认底色的行也逐段延伸
+    let mixed = vec![
+      EdgeRun {
+        background: 0xc00000,
+        foreground: 0xffffff,
+        columns: 4,
+        full_block: false,
+        powerline: false,
+      },
+      EdgeRun {
+        background: 0x101010,
+        foreground: 0xffffff,
+        columns: 4,
+        full_block: false,
+        powerline: false,
+      },
+    ];
+    let rects = padding_rects(
+      &[mixed],
+      8,
+      8.,
+      19.,
+      6.,
+      0x101010,
+      PaddingColorMode::ExtendAlways,
+      false,
+      false,
+    );
+    assert_eq!(
+      rects.top.iter().map(|rect| rect.color).collect::<Vec<_>>(),
+      vec![0xc00000, 0x101010]
+    );
+  }
+
+  /// background 模式保持现状（UX-29）：四条留白全不延伸。
+  #[test]
+  fn padding_background_keeps_terminal_background() {
+    let row = vec![EdgeRun {
+      background: 0xc00000,
+      foreground: 0xffffff,
+      columns: 8,
+      full_block: false,
+      powerline: false,
+    }];
+    let rects = padding_rects(
+      &[row],
+      8,
+      8.,
+      19.,
+      6.,
+      0x101010,
+      PaddingColorMode::Background,
+      false,
+      false,
+    );
+    assert_eq!(rects, Default::default());
+  }
+
+  /// 全块字形取前景色、宽字符占位格取前一格的底色（UX-30）：左缘的 █ 段
+  /// 底色默认时左留白取红前景；右缘宽字符（占两格的一段）的占位半格与
+  /// 主格同段，取该段底色。
+  #[test]
+  fn full_block_uses_foreground_and_wide_tail_uses_previous_cell() {
+    let rows = vec![vec![
+      EdgeRun {
+        background: 0x101010,
+        foreground: 0xff0000,
+        columns: 1,
+        full_block: true,
+        powerline: false,
+      },
+      EdgeRun {
+        background: 0x00c000,
+        foreground: 0xffffff,
+        columns: 2,
+        full_block: false,
+        powerline: false,
+      },
+    ]];
+    let rects = padding_rects(&rows, 3, 8., 19., 6., 0x101010, PaddingColorMode::Extend, false, false);
+    assert_eq!(rects.left[0].color, 0xff0000, "全块段取前景色");
+    assert_eq!(rects.right[0].color, 0x00c000, "宽字符占位半格取该段（前半格）的底色");
+  }
+
+  /// 延伸矩形与格底色共用像素边界（UX-31）：上方矩形贴着 y=0（y+高度
+  /// 精确为 0），下方矩形从 rows×格高精确起——不取整、不发丝缝。
+  #[test]
+  fn padding_rects_share_pixel_edges() {
+    // 格高取非整像素值：缩放与 DPI 下常见
+    let cell_height = 19.4;
+    let rows = vec![vec![EdgeRun {
+      background: 0xc00000,
+      foreground: 0xffffff,
+      columns: 8,
+      full_block: false,
+      powerline: false,
+    }]];
+    let rects = padding_rects(
+      &rows,
+      8,
+      8.6,
+      cell_height,
+      6.,
+      0x101010,
+      PaddingColorMode::Extend,
+      false,
+      false,
+    );
+    assert_eq!(
+      rects.top[0].y + rects.top[0].height,
+      0.0,
+      "上方矩形与网格顶边共用像素边界"
+    );
+    assert_eq!(rects.bottom[0].y, cell_height, "下方矩形与网格底边共用像素边界");
+    assert_eq!(
+      rects.left[0].x + rects.left[0].width,
+      0.0,
+      "左侧矩形与网格左边共用像素边界"
+    );
+  }
+
+  /// 最小对比度调整按（前景, 底色）只算一次（UX-23）：同一对颜色跨帧
+  /// 复用；设定值变化整表失效重算。
+  #[test]
+  fn contrast_is_cached_per_color_pair() {
+    let mut cache = ContrastCache::default();
+    cache.set_minimum(4.5);
+    let first = cache.get_or_compute(0x000080, 0x000000);
+    let again = cache.get_or_compute(0x000080, 0x000000);
+    assert_eq!(first, again);
+    assert_eq!(cache.computations(), 1, "同一对颜色只算一次");
+    // 另一对颜色各算各的
+    cache.get_or_compute(0xffffff, 0x000000);
+    assert_eq!(cache.computations(), 2);
+    // 设定值变了：缓存失效，同一对重算
+    cache.set_minimum(8.0);
+    cache.get_or_compute(0x000080, 0x000000);
+    assert_eq!(cache.computations(), 3);
+    // 设定值没变（每帧重复同步）：不清缓存
+    cache.set_minimum(8.0);
+    cache.get_or_compute(0x000080, 0x000000);
+    assert_eq!(cache.computations(), 3);
   }
 }

@@ -57,8 +57,9 @@ wezterm 上光标错乱（「随机高亮、消失与幽灵字符」）。这是
   应答「永久开启」，让应用可检测。
 
 mode 2027 谱系：Contour（christianparpart）立 spec（terminal-unicode-core）
-→ wezterm/foot/contour 可查 → **ghostty 默认开启**（ADR-051 买到的口径）
-→ Windows Terminal 正确处理。
+→ wezterm/foot/contour 可查 → **Ghostty 应用层默认开启** → Windows Terminal
+正确处理。（libghostty-vt 1.0.0 库自身默认关，本仓构造显式开启——见
+[vt-support-matrix §0](vt-support-matrix.md) 与 ADR-051 2026-12-27 修订段。）
 
 ## 4. libghostty-vt 1.0（2026-11-06，[公告](https://mitchellh.com/writing/libghostty-1-0)）
 

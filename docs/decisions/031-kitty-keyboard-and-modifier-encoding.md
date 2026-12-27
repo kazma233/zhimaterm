@@ -69,7 +69,7 @@ pi 的实际行为(源码核实):启动时发 `CSI > 7 u`(push flags)+ `CSI ? u`
 ## 修订(2026-11-10):legacy 下纯 alt 的左右方向键发 meta 形态
 
 决策 3 的「功能键 alt 并入修饰参数」在裸 shell 行编辑器上失效(实测
-见 [context/alt-arrow-word-motion.md](../context/alt-arrow-word-motion.md)):
+见 [archive/alt-arrow-word-motion.md](../archive/alt-arrow-word-motion.md)):
 zsh 默认键表只绑 `^[b`/`^[f`(meta 形态)→ 按词移动,`\e[1;3D` 无绑定,
 zle 把序列尾巴当字面插入(用户看到 "D");后果段「ctrl+left 发
 `\x1b[1;5D/C`,zsh/bash/fish 按词移动」的断言对 zsh 不成立——裸 zsh 对
@@ -85,3 +85,14 @@ keybind 层把 alt+←/→ 翻译成 `esc:b`/`esc:f`(普适,嵌套与远端同�
 (编码层 `terminal::input::encode_key`,本地与远端同时生效);ctrl/shift
 组合维持修饰 CSI(meta 形态表达不了 ctrl);kitty disambiguate 激活时
 不翻译——协商了键盘协议的程序要标准形式,它们本来就自己解析。
+
+## 修订（2026-12-26）：模拟与翻译退役（ADR-078）
+
+本 ADR 的三条决策整体被 [ADR-078](078-core-native-terminal-capabilities.md)
+取代：共享编码层里的 kitty flag 1 模拟（决策 2）与 Alt+方向键 meta 翻译
+（2026-11-10 修订）删除。ghostty 后端的键盘编码交给 libghostty-vt
+KeyEncoder（kitty 协议五 flag 与 modifyOtherKeys 全部核心原生）；alacritty
+后端保留最小编码但不做协议模拟、不翻译 meta 等价物——Alt+←/→ 发标准
+修饰序列 `\x1b[1;3D`。裸 shell 按词移动回到用户自己的键位绑定；排障记录
+（alt-arrow-word-motion.md）的翻译口径随之作废，文件保留作实测证据与各家
+路线参考。

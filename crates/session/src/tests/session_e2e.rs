@@ -226,7 +226,7 @@ fn local_scrollback_is_restored_by_the_next_session() {
   let probe =
     r##"$e=[char]27; Write-Output "$e[1;31mscrollback-probe-4321$e[0m $e[38;2;18;52;86mtruecolor-probe$e[0m""##;
   #[cfg(not(windows))]
-  let probe = "printf '\\033[1;31mscrollback-probe-4321\\033[0m \\033[38;2;18;52;86mtruecolor-probe\\033[0m\\n'";
+  let probe = "printf '\\033[1;31mscrollback-probe-4321\\033[0m \\033[38;2;18;52;86mtruecolor-probe\\033[0m\n'";
   type_line(&session, probe);
   // 必须等到命令真正执行后的彩色输出，而不是刚敲下的命令行回显：
   // 后者也含探针文本，提前 close 会把输出行漏在回滚文件之外。
@@ -344,7 +344,7 @@ fn restored_scrollback_opens_at_the_delivered_size() {
   #[cfg(windows)]
   let probe = r##"$e=[char]27; Write-Output "$e[1;31msize-probe-4321$e[0m""##;
   #[cfg(not(windows))]
-  let probe = "printf '\\033[1;31msize-probe-4321\\033[0m\\n'";
+  let probe = "printf '\\033[1;31msize-probe-4321\\033[0m\n'";
   type_line(&session, probe);
   wait_for_frame(&events, Duration::from_secs(10), output_visible).expect("探针输出应出现在画面上");
   session.close();
@@ -389,6 +389,106 @@ fn restored_scrollback_opens_at_the_delivered_size() {
   let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// ghostty 本地会话的快照落盘与恢复（RS-01/RS-03/RS-06/07/08 的 e2e 半边）：
+/// 配置路径按命名契约给 `.log`，worker 为 ghostty 换写 `<编号>.snapshot`；
+/// 退出补写最后一屏（RS-03）；重启后旧内容进历史区、视口干净（RS-07），
+/// Windows 的 ConPTY 开机清屏不冲掉恢复的历史（RS-08）。
+#[test]
+fn ghostty_snapshot_is_written_on_exit_and_restored() {
+  let dir = std::env::temp_dir().join(format!("zhimaterm-snapshot-e2e-{}", std::process::id()));
+  let _ = std::fs::remove_dir_all(&dir);
+  std::fs::create_dir_all(&dir).unwrap();
+  let configured = dir.join("11.log");
+  let snapshot_file = dir.join("11.snapshot");
+
+  let spawn_ghostty = |path: std::path::PathBuf| {
+    spawn_local(SessionConfig {
+      size: StartupSize::Fixed(80, 24),
+      target: SessionTarget::Local {
+        shell: LocalShell::Default { cwd: None },
+      },
+      backend: zhimaterm_terminal::backend::BackendKind::Ghostty,
+      history: 10_000,
+      scrollback: Some(path),
+      number: 0,
+      agent_record: None,
+      cwd_integration: false,
+    })
+  };
+
+  let scheme = zhimaterm_base::theme::default_theme().scheme;
+  let output_visible = |snapshot: &TerminalSnapshot| {
+    snapshot
+      .rows
+      .iter()
+      .flatten()
+      .any(|run| run.text == "snapshot-probe-4321" && run.foreground == scheme.ansi[1] && run.bold)
+  };
+
+  // 上一个会话：彩色探针输出后退出
+  let (session, events) = spawn_ghostty(configured.clone());
+  #[cfg(windows)]
+  let probe = r##"$e=[char]27; Write-Output "$e[1;31msnapshot-probe-4321$e[0m""##;
+  #[cfg(not(windows))]
+  let probe = "printf '\\033[1;31msnapshot-probe-4321\\033[0m\n'";
+  type_line(&session, probe);
+  wait_for_frame(&events, Duration::from_secs(10), output_visible).expect("探针输出应出现在画面上");
+  session.close();
+  wait_for_exit(&events, Duration::from_secs(10)).expect("会话应结束");
+
+  // 退出补写（RS-03）：等到 <编号>.snapshot 出现；配置的 .log 不应存在
+  let deadline = Instant::now() + Duration::from_secs(5);
+  let saved = loop {
+    if let Ok(bytes) = std::fs::read(&snapshot_file) {
+      break bytes;
+    }
+    assert!(Instant::now() < deadline, "退出后应写出 <编号>.snapshot");
+    std::thread::sleep(Duration::from_millis(50));
+  };
+  assert!(!configured.exists(), "ghostty 会话不写 .log（RS-17 互斥）");
+  let header_end = saved.iter().position(|&byte| byte == b'\n').expect("快照应有首行");
+  assert!(
+    String::from_utf8_lossy(&saved[..header_end]).starts_with("#zhimaterm-snapshot v1 lib="),
+    "落盘的是核心快照格式（RS-01）"
+  );
+
+  // 新会话：恢复——探针进历史区，视口干净；历史里找得到分界行与探针
+  let (session, events) = spawn_ghostty(configured.clone());
+  let restored = wait_for_frame(&events, Duration::from_secs(10), |snapshot| snapshot.history_size > 0)
+    .expect("恢复内容应进入滚动历史");
+  assert!(
+    !restored.rendered_text().contains("snapshot-probe-4321"),
+    "恢复内容不应钉在当前屏幕上：{}",
+    restored.rendered_text()
+  );
+
+  // 回看历史：分界行是历史最末一行，探针贴在推入的整屏内容里；回看约一屏
+  // 让两者同框（ConPTY 开机清屏后依然在，RS-08）
+  let wheel = |count: i32| MouseGesture {
+    action: MouseAction::Wheel(WheelDirection::Up, count),
+    column: 0,
+    row: 0,
+    side: CellSide::Left,
+    modifiers: GestureModifiers::default(),
+  };
+  session.mouse(wheel(24));
+  let scrolled = wait_for_frame(&events, Duration::from_secs(10), |snapshot| {
+    snapshot.rendered_text().contains("上次会话结束于") && snapshot.rendered_text().contains("snapshot-probe-4321")
+  })
+  .expect("滚回历史后应看到分界行与恢复的探针");
+  let runs: Vec<_> = scrolled.rows.iter().flatten().collect();
+  let red = runs
+    .iter()
+    .find(|run| run.text == "snapshot-probe-4321")
+    .expect("历史里应有探针输出");
+  assert_eq!(red.foreground, scheme.ansi[1], "颜色应保留");
+  assert!(red.bold, "粗体应保留");
+
+  session.close();
+  wait_for_exit(&events, Duration::from_secs(10)).expect("会话应结束");
+  let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// 迟到的尺寸上报（ADR-049）：兜底尺寸开工的会话不灌回滚——空窗跨过空闲
 /// 写回周期也不得覆盖回滚文件；首个 Resize（真实尺寸）到达才灌入，恢复
 /// 契约（内容进历史、视口干净）在那一刻成立，不被任何后续 resize 破坏。
@@ -425,7 +525,7 @@ fn restored_scrollback_waits_for_a_late_resize() {
   #[cfg(windows)]
   let probe = r##"$e=[char]27; Write-Output "$e[1;31mlate-probe-4321$e[0m""##;
   #[cfg(not(windows))]
-  let probe = "printf '\\033[1;31mlate-probe-4321\\033[0m\\n'";
+  let probe = "printf '\\033[1;31mlate-probe-4321\\033[0m\n'";
   type_line(&session, probe);
   wait_for_frame(&events, Duration::from_secs(10), output_visible).expect("探针输出应出现在画面上");
   session.close();
@@ -479,6 +579,131 @@ fn restored_scrollback_waits_for_a_late_resize() {
 
   session.close();
   wait_for_exit(&events, Duration::from_secs(10)).expect("会话应结束");
+  let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// UX-43 的本地半边：alacritty 会话的 JumpMark 无动作——命令被接受，
+/// 但视口不动、不置脏（静默会话无新帧）。ghostty 半边（有动作）经 SSH
+/// 门控用例覆盖：Windows 本地 ConPTY 不转发程序输出的 OSC 序列（与
+/// ADR-065 的 APC 同源），OSC 133 到不了核心。
+#[test]
+fn alacritty_jump_mark_is_a_noop_through_the_session() {
+  let (session, events) = spawn_local(SessionConfig {
+    size: StartupSize::Fixed(80, 24),
+    target: SessionTarget::Local {
+      shell: LocalShell::Default { cwd: None },
+    },
+    backend: zhimaterm_terminal::backend::BackendKind::Alacritty,
+    history: 10_000,
+    scrollback: None,
+    number: 0,
+    agent_record: None,
+    cwd_integration: false,
+  });
+  #[cfg(windows)]
+  let filler = "for ($i=0; $i -lt 40; $i++) { Write-Output \"still-$i\" }";
+  #[cfg(not(windows))]
+  let filler = "for i in $(seq 0 39); do echo \"still-$i\"; done";
+  type_line(&session, filler);
+  wait_for_frame(&events, Duration::from_secs(10), |snapshot| {
+    snapshot.rendered_text().contains("still-39")
+  })
+  .expect("输出应上屏");
+  session.mouse(MouseGesture {
+    action: MouseAction::Wheel(WheelDirection::Up, 40),
+    column: 0,
+    row: 0,
+    side: CellSide::Left,
+    modifiers: GestureModifiers::default(),
+  });
+  let _scrolled = wait_for_frame(&events, Duration::from_secs(10), |snapshot| {
+    snapshot.rendered_text().contains("still-0")
+  })
+  .expect("滚轮应先回看历史");
+  // 等画面静默：启动期残余输出不该算进「无动作」的判定窗
+  let _ = wait_for_settled_frame(&events, Duration::from_secs(3), None);
+
+  session
+    .jump_mark(zhimaterm_terminal::MarkDirection::Previous)
+    .expect("命令应被接受");
+  let quiet = wait_session_event(&events, Duration::from_millis(500), Some);
+  assert!(quiet.is_none(), "alacritty 的 JumpMark 不应有任何动作");
+  session.close();
+}
+
+/// UX-10/14/15/16 的 e2e（worker 半边）：链接目录来自会话启动目录，悬停
+/// 解析出的相对路径经 HoveredLink 上报并去重——同处再悬停不重发，换到
+/// 空白处 None 也要发。
+#[test]
+fn hover_cell_reports_relative_links_from_the_startup_directory() {
+  let dir = std::env::temp_dir().join(format!("zhimaterm-hover-e2e-{}", std::process::id()));
+  let _ = std::fs::remove_dir_all(&dir);
+  std::fs::create_dir_all(&dir).unwrap();
+  std::fs::write(dir.join("a.txt"), "x").unwrap();
+
+  let (session, events) = spawn_local(SessionConfig {
+    size: StartupSize::Fixed(80, 24),
+    target: SessionTarget::Local {
+      shell: LocalShell::Default { cwd: Some(dir.clone()) },
+    },
+    backend: zhimaterm_terminal::backend::BackendKind::Alacritty,
+    history: 10_000,
+    scrollback: None,
+    number: 0,
+    agent_record: None,
+    cwd_integration: false,
+  });
+  #[cfg(windows)]
+  let line = "Write-Output \"see a.txt here\"";
+  #[cfg(not(windows))]
+  let line = "echo \"see a.txt here\"";
+  type_line(&session, line);
+  let settled = wait_for_frame(&events, Duration::from_secs(10), |snapshot| {
+    snapshot.rendered_text().contains("see a.txt here")
+  })
+  .expect("输出行应上屏");
+  // 从底往上找：命令回显行也含 "a.txt"，但它引号里的 token 是一个整体
+  //（"see a.txt here"），悬停语义会把它当一个不存在的文件名——悬停的
+  // 必须是输出行
+  let (row, column) = settled
+    .rows
+    .iter()
+    .enumerate()
+    .rev()
+    .find_map(|(row, runs)| {
+      let line_text: String = runs.iter().map(|run| run.text.as_str()).collect();
+      line_text.find("a.txt").map(|column| (row, column))
+    })
+    .expect("输出行应在画面上");
+
+  // 首次悬停：报出 FilePath 链接（目录来自启动目录）
+  session.hover_cell(column, row);
+  let link = wait_session_event(&events, Duration::from_secs(10), |event| match event {
+    SessionEvent::Control(ControlEvent::HoveredLink(link)) => Some(link),
+    _ => None,
+  })
+  .expect("首次悬停应报链接");
+  let Some(zhimaterm_terminal::TerminalLink::FilePath { path, .. }) = &link else {
+    panic!("相对路径应是 FilePath：{link:?}");
+  };
+  assert_eq!(path.as_ref(), "a.txt");
+
+  // 同处再悬停：去重，不重发（静默会话连帧都不会有）
+  session.hover_cell(column, row);
+  let duplicate = wait_session_event(&events, Duration::from_millis(500), |event| match event {
+    SessionEvent::Control(ControlEvent::HoveredLink(_)) => Some(()),
+    _ => None,
+  });
+  assert!(duplicate.is_none(), "同一结果不应重发");
+
+  // 换到行尾空白：None 也要发（从「是链接」变「不是链接」）
+  session.hover_cell(column + 20, row);
+  let none = wait_session_event(&events, Duration::from_secs(10), |event| match event {
+    SessionEvent::Control(ControlEvent::HoveredLink(None)) => Some(()),
+    _ => None,
+  });
+  assert!(none.is_some(), "移出链接应报 None");
+  session.close();
   let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -543,7 +768,7 @@ fn local_session_accepts_input_and_reports_shell_output() {
   #[cfg(windows)]
   type_line(&session, "Write-Output 'zhimaterm-local-session-ready'");
   #[cfg(not(windows))]
-  type_line(&session, "printf 'zhimaterm-local-session-ready\\n'");
+  type_line(&session, "printf 'zhimaterm-local-session-ready\n'");
 
   let output = wait_for_frame(&events, Duration::from_secs(5), |snapshot| {
     snapshot.rendered_text().contains("zhimaterm-local-session-ready")
@@ -703,7 +928,7 @@ fn selection_copy_round_trips_through_the_worker() {
   #[cfg(windows)]
   type_line(&session, "Write-Output 'zhimaterm-copy-me'");
   #[cfg(not(windows))]
-  type_line(&session, "printf 'zhimaterm-copy-me\\n'");
+  type_line(&session, "printf 'zhimaterm-copy-me\n'");
   assert!(
     wait_for_frame(&events, Duration::from_secs(5), |snapshot| {
       snapshot.rendered_text().contains("zhimaterm-copy-me")
@@ -1227,13 +1452,13 @@ mod ssh {
   use std::path::PathBuf;
   use std::time::{Duration, Instant};
 
-  use super::{type_line, wait_for_control, wait_for_exit, wait_for_frame};
+  use super::{type_line, wait_for_control, wait_for_exit, wait_for_frame, wait_for_settled_frame, wait_session_event};
   use crate::tests::support::{
     SshSetup, ssh_session, ssh_session_with, ssh_setup, trust_and_start, wait_for_sftp, wait_for_task,
   };
   use crate::{
-    ControlEvent, ExitReason, ForwardEvent, ForwardEvents, ForwardRule, Session, SessionConfig, SessionEvent,
-    SessionEvents, SessionTarget, SshAuth, SshTarget, StartupSize, spawn,
+    ControlEvent, ExitReason, ForwardEvent, ForwardEvents, ForwardRule, PointerShape, Session, SessionConfig,
+    SessionEvent, SessionEvents, SessionTarget, SshAuth, SshTarget, StartupSize, spawn as session_spawn,
   };
 
   /// 支持密码与键盘交互的服务端（`ZHIMATERM_SSH_PASSWORD_*`，容器里那台）。
@@ -1262,12 +1487,134 @@ mod ssh {
 
   /// 连上之后跑一条远端命令，确认通道真的能收发。
   fn remote_marker(session: &Session, events: &SessionEvents, marker: &str) {
-    type_line(session, &format!("printf 'SSH-%s\\n' {marker}"));
+    type_line(session, &format!("printf 'SSH-%s\n' {marker}"));
     let expected = format!("SSH-{marker}");
     let frame = wait_for_frame(events, Duration::from_secs(20), |snapshot| {
       snapshot.rendered_text().contains(&expected)
     });
     assert!(frame.is_some(), "远端命令应有输出：{expected}");
+  }
+
+  /// ghostty 会话跑在 SSH 传输上的 e2e 构造（远端输出不经 ConPTY，
+  /// OSC 序列原样到达核心）。
+  fn ghostty_ssh_session(setup: &SshSetup, columns: usize, lines: usize) -> (Session, SessionEvents) {
+    session_spawn(SessionConfig {
+      size: StartupSize::Fixed(columns, lines),
+      target: SessionTarget::Ssh(SshTarget {
+        host: setup.host.clone(),
+        port: setup.port,
+        user: setup.user.clone(),
+        auth: SshAuth::private_key(setup.key.clone(), None),
+        forwards: Vec::new(),
+        behavior: Default::default(),
+      }),
+      backend: zhimaterm_terminal::backend::BackendKind::Ghostty,
+      history: 10_000,
+      scrollback: None,
+      number: 0,
+      agent_record: None,
+      cwd_integration: false,
+    })
+  }
+
+  /// CORE-22/23/24/26 的全链路 e2e：远端程序发出的 OSC 777（通知）、
+  /// OSC 9;4（进度）、OSC 133（命令标记）、OSC 22（指针形状）经 SSH
+  /// 传输原样到达 ghostty 核心，再由 worker 透传成控制事件。Windows
+  /// 本地 ConPTY 不转发 OSC（ADR-065 同源），这条链路只能走 SSH 门控。
+  #[test]
+  #[ignore = "需要外部 sshd，见 docs/runbooks/ssh-e2e.md"]
+  fn ghostty_native_events_reach_the_session_events() {
+    let Some(setup) = ssh_setup("ghostty-events") else {
+      eprintln!("缺少 ZHIMATERM_SSH_* 环境变量，跳过");
+      return;
+    };
+    let (session, events) = ghostty_ssh_session(&setup, 80, 24);
+    trust_and_start(&session, &events);
+
+    // 一次发齐四类 OSC 序列（bash 的 printf 解释 \033 与 \007）。OSC 777 的
+    // 载荷是 `notify;标题;正文`——缺标题时核心按无效序列丢弃，不出通知。
+    type_line(
+      &session,
+      "printf '\\033]777;notify;deploy;bt\\007\\033]9;4;1;50\\007\\033]133;A\\007\\033]22;pointer\\007\n'",
+    );
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut notify = false;
+    let mut progress = false;
+    let mut marks = false;
+    let mut pointer = false;
+    while Instant::now() < deadline && !(notify && progress && marks && pointer) {
+      let Some(event) = wait_session_event(&events, Duration::from_millis(500), |event| match event {
+        SessionEvent::Control(control) => Some(control),
+        _ => None,
+      }) else {
+        continue;
+      };
+      match event {
+        ControlEvent::Notify { title, body } => {
+          assert_eq!((title.as_str(), body.as_str()), ("deploy", "bt"));
+          notify = true;
+        }
+        ControlEvent::Progress(crate::ProgressState::Set { percent: Some(50) }) => progress = true,
+        ControlEvent::CommandMarks(list) if !list.is_empty() => marks = true,
+        ControlEvent::Pointer(PointerShape::Pointer) => pointer = true,
+        _ => {}
+      }
+    }
+    assert!(notify, "OSC 777 应产出 Notify");
+    assert!(progress, "OSC 9;4 应产出 Progress");
+    assert!(marks, "OSC 133 应产出 CommandMarks");
+    assert!(pointer, "OSC 22 应产出 Pointer");
+    session.close();
+  }
+
+  /// UX-39/40 的 e2e（ghostty 半边）：远端 shell 发出的 OSC 133 标记经
+  /// SSH 到核心，「上一个提示符」把视口滚回标记行，「下一个」越过最新
+  /// 提示符回到底部。
+  #[test]
+  #[ignore = "需要外部 sshd，见 docs/runbooks/ssh-e2e.md"]
+  fn jump_mark_navigates_prompt_history_through_the_session() {
+    let Some(setup) = ssh_setup("ghostty-jump") else {
+      eprintln!("缺少 ZHIMATERM_SSH_* 环境变量，跳过");
+      return;
+    };
+    let (session, events) = ghostty_ssh_session(&setup, 80, 24);
+    trust_and_start(&session, &events);
+
+    type_line(&session, "printf '\\033]133;A\\007mark-a-probe\\033]133;C\\007\n'");
+    type_line(&session, "for i in $(seq 1 40); do echo \"filler-$i\"; done");
+    wait_for_frame(&events, Duration::from_secs(20), |snapshot| {
+      snapshot.rendered_text().contains("filler-39")
+    })
+    .expect("40 行输出应把标记行推进历史");
+    let settled = wait_for_settled_frame(&events, Duration::from_secs(3), None);
+    assert!(
+      !settled
+        .map(|frame| frame.rendered_text().contains("mark-a-probe"))
+        .unwrap_or(false),
+      "前置：标记行应已滚出视口"
+    );
+
+    session
+      .jump_mark(zhimaterm_terminal::MarkDirection::Previous)
+      .expect("命令应被接受");
+    wait_for_frame(&events, Duration::from_secs(20), |snapshot| {
+      snapshot.rendered_text().contains("mark-a-probe")
+    })
+    .expect("上一个提示符应滚到标记行");
+
+    session
+      .jump_mark(zhimaterm_terminal::MarkDirection::Next)
+      .expect("命令应被接受");
+    session
+      .jump_mark(zhimaterm_terminal::MarkDirection::Next)
+      .expect("命令应被接受");
+    let back = wait_for_frame(&events, Duration::from_secs(20), |snapshot| {
+      snapshot.rendered_text().contains("filler-39") && !snapshot.rendered_text().contains("mark-a-probe")
+    })
+    .expect("下一个提示符应回到最新输出");
+    assert!(!back.rendered_text().contains("mark-a-probe"));
+    session.close();
   }
 
   #[test]
@@ -1293,7 +1640,7 @@ mod ssh {
     session.trust_host(true);
 
     // 认证 + 远端 shell：用真实命令确认通道打通
-    type_line(&session, "printf 'SSH-%s\\n' READY");
+    type_line(&session, "printf 'SSH-%s\n' READY");
     let frame = wait_for_frame(&events, Duration::from_secs(20), |snapshot| {
       snapshot.rendered_text().contains("SSH-READY")
     });
@@ -1310,7 +1657,7 @@ mod ssh {
     // 第二次连接用同一份记录：不应再问
     session.close();
     let (session, events) = ssh_session(&setup, 80, 24);
-    type_line(&session, "printf 'SSH-%s\\n' AGAIN");
+    type_line(&session, "printf 'SSH-%s\n' AGAIN");
     let frame = wait_for_frame(&events, Duration::from_secs(20), |snapshot| {
       snapshot.rendered_text().contains("SSH-AGAIN")
     });
@@ -1356,7 +1703,7 @@ mod ssh {
       _ => panic!("期望主机密钥确认，实际收到其它控制事件或超时"),
     }
 
-    type_line(&session, "printf 'STACK-%s\\n' OK");
+    type_line(&session, "printf 'STACK-%s\n' OK");
     let frame = wait_for_frame(&events, Duration::from_secs(20), |snapshot| {
       snapshot.rendered_text().contains("STACK-OK")
     });
@@ -1479,7 +1826,7 @@ mod ssh {
     columns: usize,
     lines: usize,
   ) -> (Session, SessionEvents) {
-    spawn(SessionConfig {
+    session_spawn(SessionConfig {
       size: StartupSize::Fixed(columns, lines),
       target: SessionTarget::Ssh(SshTarget {
         host: setup.host.clone(),

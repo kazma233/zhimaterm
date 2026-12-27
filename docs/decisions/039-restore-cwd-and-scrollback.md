@@ -184,3 +184,27 @@ ADR-017/045 的会话输出日志随 ADR-066 删除；本文引用的「复用 A
 行文本」口径只保留在回滚的带样式转录（`tail_transcript_styled` +
 `logical_lines`）里，`transcript_lines`/`screen_transcript` 已删除。回滚的
 文件命名、分界行、容量与失败语义均不受影响。
+
+## 修订（2026-12-26）：ghostty 回滚文件改核心二进制快照（ADR-078）
+
+ghostty 后端的回滚文件从 `<编号>.log` JSONL 转录改为 `<编号>.snapshot`
+（首行 `#zhimaterm-snapshot v1 lib=…` 文本头 + `ghostty_snapshot_encode`
+原始字节），落盘时机、失败保留旧文件、设置关闭删文件、后端切换不恢复的
+门控全部不变；alacritty 会话维持 v2 JSONL。两种文件并存，
+[ADR-040](040-full-color-scrollback.md)「只写结构化数据」的安全意图对
+snapshot 由核心解码器的结构校验继续成立。工作目录恢复口径不变；
+OSC 7 的 ghostty 路径改由核心 PWD 回调上报（扫描器只对 alacritty）。
+
+## 修订（2026-12-26 其二）：快照文件的事实细节
+
+- **同编号两种文件互斥**（RS-17）：同编号下 ghostty 的 `.snapshot` 与
+  alacritty 的 `.log` 不并存——后端换了以后旧文件不恢复，该格在下次落盘
+  或关闭记录时把它清掉。
+- **坏文件的处置**（RS-15）：首行不是本格式、zhima 版本不是 1、lib 版本
+  不符、字节被截断或被篡改，都按「没有可恢复内容」正常启动、不弹窗；
+  文件保留，直到下一次落盘把它覆盖。
+- **滚动历史压缩的参数**（RS-19）：会话空闲 5 秒后触发，分批调用核心
+  `compress`，批间隔 2ms、每批工作量有上限；核心报告平台不支持压缩或
+  图像存储为 0 时不排。恢复解码过程边读边压（RS-20 的内存对照为人工项）。
+- 工作目录恢复口径不变：快照里的 pwd 不使用，新会话目录仍来自
+  workspace.json 与宿主侧采样（含核心 PWD 回调经 `CwdChanged` 的路径）。

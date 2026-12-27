@@ -240,3 +240,24 @@ Windows 实机、ghostty 后端、SSH 会话，computer-use 驱动（逐项记�
     同 id 重传换像素进入契约测试。读取迭代器的 attach/逐项失败不再把代数
     记为已消费，下一帧重试（FFI 失败无法在契约测试里稳定构造，按实现纪律
     守住）。
+
+## 修订（2026-12-26）：探针代答、动画 tick、介质放开与 64 MiB（ADR-078）
+
+核心对 `a=q` 无载荷探针是「完整加载后丢弃」，dummy 探针必然失败：按 nsgo
+同款规则在喂入侧代答——只接管 `a=q`、无 `e=`、`q`/`m`/`I` 缺省或 0、
+`o` 缺省或 `z`、`i` 合法、`f` 缺省或 24/32/100 的探针，只在结束探针的那
+一个字节被喂入时接管，且只在核心应答与判定不一致时改写。动画经
+`ghostty_kitty_graphics_animation_tick` 推进（每调用每动画至多一帧，
+worker 按下一帧时刻排唤醒）。介质按会话类型放开：本地 file / temp file /
+shared memory（库在 Windows 不支持该介质，选项照设由核心如实应答），SSH
+只开直传。存储上限从 10 MB 提到 64 MiB（总纲决策 D9）。
+
+## 修订（2026-12-27）：无载荷探针由核心原样应答（验收对账，取代上节代答方案）
+
+ADR-078 验收对账确认 libghostty-vt 1.0.0 自身会对无载荷 `a=q` 探针应答：
+尺寸合法时回 `EINVAL: invalid data`（「完整加载后丢弃」碰到空载荷失败，
+不分配图像），尺寸超核心上限（单边 10000 或按格式超存储上限）回
+`EINVAL: dimensions too large`，未放开的介质回 `EINVAL: unsupported medium`。
+因此不再做喂入侧代答与应答改写：字节流原块直写核心，应答全部来自核心。
+原 GX-01 期望的 `OK` 不再成立（核心原样行为），[BDD](../context/bdd-scrollback-graphics.md)
+GX 场景与守护测试（`kitty_dummy_probe_is_answered_by_the_core` 等）已按此口径改写。

@@ -29,6 +29,8 @@ const PLUS: &str = r#"<svg width="16" height="16" viewBox="0 0 16 16" fill="none
 const LINK: &str = r#"<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" xmlns="http://www.w3.org/2000/svg"><path d="M6.5 9.5l3-3M5 8L3.5 9.5a2.1 2.1 0 0 0 3 3L8 11M11 8l1.5-1.5a2.1 2.1 0 0 0-3-3L8 5"/></svg>"#;
 const FOLDER: &str = r#"<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" xmlns="http://www.w3.org/2000/svg"><path d="M2.5 12V5.5a1 1 0 0 1 1-1H6l1.5 2h5a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1Z"/></svg>"#;
 const FILE: &str = r#"<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" xmlns="http://www.w3.org/2000/svg"><path d="M4.5 2.5h4l3 3v8h-7Z"/><path d="M8.5 2.5v3h3"/></svg>"#;
+/// 通知（对话气泡）：后台会话的通知标记（UX-33），与响铃的铃铛并列。
+const MESSAGE: &str = r#"<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" xmlns="http://www.w3.org/2000/svg"><path d="M2.5 5a1.5 1.5 0 0 1 1.5-1.5h8A1.5 1.5 0 0 1 13.5 5v4a1.5 1.5 0 0 1-1.5 1.5H8.5L5.5 13v-2.5H4A1.5 1.5 0 0 1 2.5 9V5Z"/></svg>"#;
 
 /// 单个图标：尺寸按界面字号缩放，颜色由 `text_color` 决定。
 pub fn icon(data: &'static str, size: f32, color: u32) -> Svg {
@@ -113,6 +115,11 @@ pub fn folder(size: f32, color: u32) -> Svg {
 /// 普通文件（文档）。
 pub fn file(size: f32, color: u32) -> Svg {
   icon(FILE, size, color)
+}
+
+/// 后台会话的通知标记（UX-33）：会话行的「通知」图标。
+pub fn message(size: f32, color: u32) -> Svg {
+  icon(MESSAGE, size, color)
 }
 
 /// 圆点（选中标记这类不是图标的几何）：颜色、尺寸来自调用方，随界面字号缩放。

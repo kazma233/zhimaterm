@@ -156,3 +156,26 @@ XTGETTCAP 等查询应答全部由核心内部生成。ADR-050 的后端契约
   zig 交叉无 Windows SDK 是上游同样约束）。
 - 本机真实使用验证见提交说明（表格对齐、TUI 冒烟、搜索/选择/转录、
   同步输出兜底、性能对照）。
+
+## 修订（2026-12-26）：物化、回拉、历史上限与同步输出改核心原生（ADR-078）
+
+§2 的三处「与 alacritty 等价」逻辑按 [ADR-078](078-core-native-terminal-capabilities.md)
+移除：`RESIZE_PULL_SCROLLBACK` 不再恒设 true（非 Windows 取核心默认 true，
+Windows 设 false——ConPTY 自带一屏回拉只会重复）；`history_value()` 不再把
+页粒度修剪出的多出行数钳回配置上限，`clamp_offset()` 随之删除，上报核心
+原值；`split_sync_chunks` 删除，VT 字节单块直写，同步输出的定格帧改为在
+RenderHold(true) 回调时刻抓取（渲染态此后不再 update，语义不变）。§2.2 的
+批量物化保持；视口按核心渲染态脏行增量物化为增量改进（同一修订批次），
+对外视口帧语义不变。制表位近似已随 ADR-078 改为核心原生制表位展开
+（分歧表该行作废，宿主侧不再自算）。
+
+## 修订（2026-12-27）：mode 2027 的库/应用两层默认值
+
+背景段「libghostty-vt 默认开启 mode 2027」对 pin 的 1.0.0 不成立：库的
+mode 默认表没有 2027（库默认关），Ghostty 应用层才默认开。本仓行为不变
+——构造显式调用 `set_mode_default(GRAPHEME_CLUSTER, true)`（`vt.rs`）开启，
+簇口径仍是选 ghostty 的根因；源码位置与本表口径见
+[vt-support-matrix](../context/vt-support-matrix.md) §0。另记数量口径：
+ADR-078 后 FFI allowlist 为 97 个函数、已装 16 个 C 回调（见
+`libghostty-vt-api-notes.md` §5/§8 与绑定 runbook）；§1 的「27 个函数」
+「10 个 C 回调」是首版接入时的数字。

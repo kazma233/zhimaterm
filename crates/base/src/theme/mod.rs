@@ -10,8 +10,10 @@
 //! 外壳部件，住在 `views::theme_picker`。
 
 pub mod builtins;
+pub mod contrast;
 pub mod derive;
 
+pub use contrast::{adjust_for_minimum_contrast, contrast_ratio};
 pub use derive::{UiTokens, derive_tokens, readable_on};
 
 /// 未选择主题时生效的名字。

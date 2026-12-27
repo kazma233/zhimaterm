@@ -13,11 +13,41 @@ use serde::{Deserialize, Serialize};
 
 use zhimaterm_terminal::DEFAULT_SCROLLING_HISTORY;
 use zhimaterm_terminal::backend::BackendKind;
+use zhimaterm_ui::font::{MAX_FONT_SIZE, MIN_FONT_SIZE};
 
-/// 终端字号下限：再小连光标都看不清。
-pub const MIN_FONT_SIZE: f32 = 6.0;
-/// 终端字号上限：再大一个格子占掉小半个窗口，行列表格全被撑破。
-pub const MAX_FONT_SIZE: f32 = 72.0;
+/// 留白底色的模式（UX-25–31，Ghostty `padding-color` 同名同义）：
+/// `Background` 保持终端底色（现状），`Extend` 把边缘格底色延伸进留白
+/// （主屏带启发式），`ExtendAlways` 延伸但不设启发式。配置语义归 settings，
+/// 渲染消费（views::grid），settings 不再引用 view（ADR-007 决策一）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PaddingColorMode {
+  Background,
+  #[default]
+  Extend,
+  ExtendAlways,
+}
+
+impl PaddingColorMode {
+  /// 配置文件里的拼写（与 Ghostty 的值一致）。
+  pub fn as_config_str(self) -> &'static str {
+    match self {
+      PaddingColorMode::Background => "background",
+      PaddingColorMode::Extend => "extend",
+      PaddingColorMode::ExtendAlways => "extend-always",
+    }
+  }
+
+  /// 配置值 → 模式。拼错或陌生值回落默认 `extend`（跳坏项留好项的口径）。
+  pub fn parse(value: &str) -> Self {
+    match value {
+      "background" => PaddingColorMode::Background,
+      "extend" => PaddingColorMode::Extend,
+      "extend-always" => PaddingColorMode::ExtendAlways,
+      _ => PaddingColorMode::Extend,
+    }
+  }
+}
+
 /// 界面字号下限：标签类小字（10px 设计值）在 11px 根下约 9.2px，再小就没法读。
 pub const MIN_UI_FONT_SIZE: f32 = 11.0;
 /// 界面字号上限：界面文字太多层级，放大到两倍多后布局基本没法看。
@@ -27,6 +57,10 @@ pub const MIN_SCROLLING_HISTORY: usize = 0;
 /// 滚动历史上限的上限：80 列每行约 1.5–2 KB，100k 行最坏 150–200 MB，
 /// 是默认值的 10 倍，再放大约约束不住内存。
 pub const MAX_SCROLLING_HISTORY: usize = 100_000;
+/// 最小对比度的下限（UX-18）：1.0 = 关闭（任何颜色对的对比度都不低于 1）。
+pub const MINIMUM_CONTRAST_MIN: f32 = 1.0;
+/// 最小对比度的上限：WCAG 的最大比值是黑对白的 21:1。
+pub const MINIMUM_CONTRAST_MAX: f32 = 21.0;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -86,6 +120,28 @@ pub struct Settings {
   /// 动作（回壳更新、激活、开关会话、浮层栈）的进出与事件逐条写进应用
   /// 日志的 `zhimaterm_trace` 通道，供闪退与状态错乱类问题事后分析。
   pub trace_log: Option<bool>,
+  /// 最小对比度（UX-18–24，Ghostty `minimum-contrast` 同名同义）：
+  /// None = 默认 1.0（关闭）。手改文件写出范围或类型不对的值时回落默认
+  /// （UX-24），其余设置项照常生效——serde 用宽松反序列化跳坏项。
+  #[serde(deserialize_with = "lenient_f32")]
+  pub minimum_contrast: Option<f32>,
+  /// 留白底色（UX-25–31，Ghostty `padding-color` 同名同义）：
+  /// `background` / `extend` / `extend-always`，None = 默认 `extend`。
+  /// 存拼写串（与 terminal_backend 的回落纪律一致），拼错回落默认。
+  pub padding_color: Option<String>,
+}
+
+/// 宽松的 f32 反序列化（UX-24）：字段类型不对（写了 "abc"、布尔等）时
+/// 跳过该项回落 None，不拖垮整个设置文件——该页既有口径「跳坏项留好项」。
+fn lenient_f32<'de, D>(deserializer: D) -> Result<Option<f32>, D::Error>
+where
+  D: serde::Deserializer<'de>,
+{
+  let value: Option<serde_json::Value> = serde::Deserialize::deserialize(deserializer)?;
+  Ok(match value {
+    Some(serde_json::Value::Number(number)) => number.as_f64().map(|value| value as f32),
+    _ => None,
+  })
 }
 
 /// 设置表单的值：打开时的生效快照与「应用」出口共用一份字段。
@@ -122,6 +178,10 @@ pub struct SettingsValues {
   pub powershell_cwd_integration: bool,
   /// 编排追踪通道（ADR-075 §7）：编排动作的进出与事件写应用日志。
   pub trace_log: bool,
+  /// 最小对比度（UX-18–24）：1.0 = 关闭。
+  pub minimum_contrast: f32,
+  /// 留白底色（UX-25–31）：默认 extend。
+  pub padding_color: PaddingColorMode,
 }
 
 impl SettingsValues {
@@ -147,6 +207,8 @@ impl SettingsValues {
       restore_agent_sessions: Some(self.restore_agent_sessions),
       powershell_cwd_integration: Some(self.powershell_cwd_integration),
       trace_log: Some(self.trace_log),
+      minimum_contrast: Some(self.minimum_contrast),
+      padding_color: Some(self.padding_color.as_config_str().to_owned()),
     }
   }
 
@@ -161,6 +223,25 @@ impl Settings {
   /// 编排追踪通道：未配置 = 关（ADR-075 §7）。
   pub fn trace_log_or_default(&self) -> bool {
     self.trace_log.unwrap_or(false)
+  }
+
+  /// 生效的最小对比度（UX-18–24）：未配置 = 1.0（关闭）；手改文件的坏值
+  /// （范围外；类型不对已由宽松反序列化折成未配置）回落默认而非夹取
+  /// （UX-24 的口径）。
+  pub fn minimum_contrast_or_default(&self) -> f32 {
+    match self.minimum_contrast {
+      Some(value) if (MINIMUM_CONTRAST_MIN..=MINIMUM_CONTRAST_MAX).contains(&value) => value,
+      _ => 1.0,
+    }
+  }
+
+  /// 生效的留白底色模式（UX-25–31）：未配置或拼错 = 默认 `extend`。
+  pub fn padding_color_or_default(&self) -> PaddingColorMode {
+    self
+      .padding_color
+      .as_deref()
+      .map(PaddingColorMode::parse)
+      .unwrap_or_default()
   }
 
   /// 生效终端后端：未配置或名字不存在都回落默认。
@@ -479,6 +560,17 @@ pub fn validate_scrolling_history(text: &str) -> Result<usize, String> {
   Ok(history)
 }
 
+/// 校验最小对比度（UX-18–24）：数字且在 1.0–21.0；1.0 表示关闭。
+pub fn validate_minimum_contrast(text: &str) -> Result<f32, String> {
+  let value: f32 = text.trim().parse().map_err(|_| "最小对比度需为数字")?;
+  if !(MINIMUM_CONTRAST_MIN..=MINIMUM_CONTRAST_MAX).contains(&value) {
+    return Err(format!(
+      "最小对比度需在 {MINIMUM_CONTRAST_MIN} – {MINIMUM_CONTRAST_MAX} 之间"
+    ));
+  }
+  Ok(value)
+}
+
 /// 连字特性 tag：OpenType tag 是 4 位字母数字，gpui 的 `FontFeatures` 同口径。
 const FONT_FEATURE_TAG_LEN: usize = 4;
 /// 连字特性 tag 里的 `calt`：由连字开关独占（ADR-059），手输里不许出现。
@@ -647,9 +739,9 @@ pub(crate) mod test_paths {
 mod tests {
   use super::{
     DEFAULT_SCROLLING_HISTORY, MAX_FONT_SIZE, MAX_SCROLLING_HISTORY, MAX_UI_FONT_SIZE, MIN_FONT_SIZE,
-    MIN_SCROLLING_HISTORY, MIN_UI_FONT_SIZE, Settings, executable_error, lenient_font_features, merge_font_features,
-    test_paths, validate_font_features, validate_font_size, validate_local_shell, validate_local_workdir,
-    validate_scrolling_history, validate_ui_font_size,
+    MIN_SCROLLING_HISTORY, MIN_UI_FONT_SIZE, PaddingColorMode, Settings, executable_error, lenient_font_features,
+    merge_font_features, test_paths, validate_font_features, validate_font_size, validate_local_shell,
+    validate_local_workdir, validate_scrolling_history, validate_ui_font_size,
   };
 
   fn temp_path(name: &str) -> std::path::PathBuf {
@@ -684,6 +776,8 @@ mod tests {
       restore_agent_sessions: true,
       powershell_cwd_integration: false,
       trace_log: true,
+      minimum_contrast: 1.0,
+      padding_color: PaddingColorMode::Extend,
     };
     assert_eq!(
       values.to_settings(&existing),
@@ -705,8 +799,10 @@ mod tests {
         restore_agent_sessions: Some(true),
         powershell_cwd_integration: Some(false),
         trace_log: Some(true),
+        minimum_contrast: Some(1.0),
+        padding_color: Some("extend".into()),
       },
-      "15 个编辑字段全部落盘，theme 从现有设置抄回；特性串裁剪存储"
+      "17 个编辑字段全部落盘，theme 从现有设置抄回；特性串裁剪存储"
     );
   }
 
@@ -734,6 +830,8 @@ mod tests {
       restore_agent_sessions: true,
       powershell_cwd_integration: false,
       trace_log: false,
+      minimum_contrast: 1.0,
+      padding_color: PaddingColorMode::Extend,
     };
     assert_eq!(values.to_settings(&existing).ui_font_family, None);
     assert_eq!(
@@ -764,11 +862,73 @@ mod tests {
       restore_agent_sessions: Some(true),
       powershell_cwd_integration: Some(false),
       trace_log: Some(true),
+      minimum_contrast: Some(4.5),
+      padding_color: Some("extend-always".into()),
     };
     settings.save_at(path.clone()).expect("保存应成功");
 
     let reloaded = Settings::load_at(path).expect("重新加载应成功");
     assert_eq!(reloaded, settings);
+  }
+
+  /// 最小对比度设置校验（UX-24）：0、30、负数与 "abc" 都回落默认 1.0，
+  /// 合法值原样生效；类型不对的值（"abc"、布尔）由宽松反序列化折成
+  /// 未配置，不拖垮整个设置文件——其余设置项照常生效。
+  #[test]
+  fn minimum_contrast_setting_falls_back_on_bad_values() {
+    let value = |json: &str| {
+      let path = temp_path("contrast");
+      let file = path.with_file_name("settings.json");
+      std::fs::write(&file, json).unwrap();
+      Settings::load_at(file)
+        .ok()
+        .map(|settings| settings.minimum_contrast_or_default())
+    };
+    let wrap = |inner: &str| format!(r#"{{"font_size": 15.0, "minimum_contrast": {inner}}}"#);
+    assert_eq!(value(&wrap("0")), Some(1.0));
+    assert_eq!(value(&wrap("30")), Some(1.0));
+    assert_eq!(value(&wrap("-2")), Some(1.0));
+    assert_eq!(value(&wrap(r#""abc""#)), Some(1.0));
+    assert_eq!(value(&wrap("true")), Some(1.0));
+    // 类型不对时其余设置项照常生效（跳坏项留好项）
+    let file = temp_path("contrast-skip").with_file_name("settings.json");
+    std::fs::write(&file, r#"{"font_size": 15.0, "minimum_contrast": "abc"}"#).unwrap();
+    let settings = Settings::load_at(file).expect("坏项不影响其余字段");
+    assert_eq!(settings.font_size, Some(15.0));
+    assert_eq!(settings.minimum_contrast_or_default(), 1.0);
+    // 合法值生效；1.0 = 关闭
+    assert_eq!(value(&wrap("4.5")), Some(4.5));
+    assert_eq!(value(&wrap("1.0")), Some(1.0));
+    assert_eq!(value(&wrap("21")), Some(21.0));
+    assert_eq!(Settings::default().minimum_contrast_or_default(), 1.0);
+  }
+
+  /// 留白底色模式（UX-25–29）：三个合法拼写按名生效；未配置与拼错回落
+  /// 默认 `extend`。
+  #[test]
+  fn padding_color_setting_follows_the_configured_spelling() {
+    let mode = |json: &str| {
+      let file = temp_path("padding").with_file_name("settings.json");
+      std::fs::write(&file, json).unwrap();
+      Settings::load_at(file)
+        .ok()
+        .map(|settings| settings.padding_color_or_default())
+    };
+    assert_eq!(
+      mode(r#"{"padding_color": "background"}"#),
+      Some(PaddingColorMode::Background)
+    );
+    assert_eq!(mode(r#"{"padding_color": "extend"}"#), Some(PaddingColorMode::Extend));
+    assert_eq!(
+      mode(r#"{"padding_color": "extend-always"}"#),
+      Some(PaddingColorMode::ExtendAlways)
+    );
+    assert_eq!(
+      mode(r#"{"padding_color": "plaid"}"#),
+      Some(PaddingColorMode::Extend),
+      "拼错回落默认"
+    );
+    assert_eq!(mode("{}"), Some(PaddingColorMode::Extend), "未配置 = 默认 extend");
   }
 
   #[test]
@@ -968,6 +1128,8 @@ mod tests {
       restore_agent_sessions: true,
       powershell_cwd_integration: false,
       trace_log: false,
+      minimum_contrast: 1.0,
+      padding_color: PaddingColorMode::Extend,
     };
     assert_eq!(
       store.apply(&edited).unwrap_err(),
@@ -1015,6 +1177,8 @@ mod tests {
       restore_agent_sessions: true,
       powershell_cwd_integration: false,
       trace_log: true,
+      minimum_contrast: 1.0,
+      padding_color: PaddingColorMode::Extend,
     };
     store.apply(&edited).expect("可写时应用应成功");
     let saved = Settings::load_at(path.clone()).expect("落盘应可读回");

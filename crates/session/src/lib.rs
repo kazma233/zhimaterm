@@ -18,7 +18,7 @@ use std::time::Duration;
 use anyhow::Result;
 use smol::channel::{Receiver, Sender, TrySendError};
 
-use zhimaterm_base::input::{KeyInput, MouseGesture};
+use zhimaterm_base::input::{CellSide, KeyInput, MouseGesture};
 
 use zhimaterm_terminal::{SearchDirection, SearchOutcome, TerminalSnapshot};
 
@@ -40,7 +40,7 @@ mod tests;
 /// Agent 会话恢复记录（ADR-069）：按本地格编号落盘，重启后由用户确认恢复。
 pub use agent::{AGENT_SESSION_VERSION, AgentRecordIdentity, AgentSessionRecord};
 /// 回滚文件的命名契约（构造与解析两侧，`scrollback` 单点）。
-pub use scrollback::{file_for, session_number_of};
+pub use scrollback::{file_for, session_number_of, snapshot_file_for};
 /// 传输层里需要被 UI 直接使用的类型（主机密钥确认请求）。
 pub use transport::ssh::TrustRequest;
 
@@ -397,6 +397,27 @@ enum SessionCommand {
   DiscardAgent(AgentRecordIdentity),
   /// 运行中开关 Agent 记录（ADR-069）：None = 停止并删除本格记录。
   SetAgentRecord(Option<std::path::PathBuf>),
+  /// 命令标记导航（ADR-078 CORE-24 / UX-39–43）：视口滚到上一个 /
+  /// 下一个提示符。字节不写 PTY；ghostty 会话有动作，alacritty 无动作。
+  JumpMark {
+    direction: zhimaterm_terminal::MarkDirection,
+  },
+  /// 悬停格的链接查询（UX-10–17 的 worker 半边）：视口坐标，worker 按
+  /// 终端模型解析相对路径并去重上报。高频指针事件，队列满时丢弃——
+  /// 下一次悬停自然覆盖。
+  HoverCell {
+    column: usize,
+    row: usize,
+  },
+  /// 拖选延伸 + 边缘越界量（CORE-12 的生产入口）：column/row 已被视图
+  /// 钳制到网格内，指针越出上/下缘时 row 取边缘行、overshoot 带越界
+  /// 像素。同样高频、可丢弃。
+  DragSelection {
+    column: usize,
+    row: usize,
+    side: CellSide,
+    overshoot: Option<zhimaterm_terminal::VerticalOvershoot>,
+  },
   Close,
 }
 
@@ -458,15 +479,94 @@ pub enum ControlEvent {
   /// 前台 Agent 的恢复记录（ADR-069）：Some = 已接受并落盘的新记录，
   /// None = 程序发送 clear 或用户丢弃，记录失效。仅本地宿主格会发。
   AgentSession(Option<AgentSessionRecord>),
+  /// 桌面通知（OSC 9 / 777，ADR-078 CORE-22）：ghostty 会话由核心回调
+  /// 产出；呈现归视图（阶段 2，D6），worker 只透传。
+  Notify {
+    title: String,
+    body: String,
+  },
+  /// 进度上报（OSC 9;4，CORE-23）：侧栏会话行展示，视图消费。
+  Progress(ProgressState),
+  /// OSC 133 命令标记的当前全量列表（CORE-24）：跳转导航的输入。
+  CommandMarks(std::sync::Arc<[CommandMark]>),
+  /// 悬停处的链接解析结果（UX-10–17 的 worker 半边）：相对路径解析
+  /// 归 worker（目录随会话 cwd 维护），None = 该处不是链接。只在结果
+  /// 与上一次不同时发出（去重）。
+  HoveredLink(Option<zhimaterm_terminal::TerminalLink>),
   Exited(SessionExit),
   Failed(String),
 }
 
-/// 鼠标指针形状。程序接管鼠标后点击属于程序，指针用箭头；否则提示这里可以选择文本。
+/// OSC 9;4 的进度状态（与 terminal 的同名类型一一对应；CORE-23）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProgressState {
+  Remove,
+  Set { percent: Option<u8> },
+  Error { percent: Option<u8> },
+  Indefinite,
+  Pause { percent: Option<u8> },
+}
+
+/// 一条 OSC 133 命令标记（CORE-24）。`line` 是「屏幕 + 滚动历史」行号
+/// （0 = 历史最老一行）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommandMark {
+  pub line: usize,
+  pub kind: CommandMarkKind,
+  pub command: Option<std::sync::Arc<str>>,
+  pub exit_code: Option<i32>,
+}
+
+/// OSC 133 命令标记的种类。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CommandMarkKind {
+  PromptStart,
+  InputStart,
+  CommandStart,
+  CommandEnd,
+}
+
+/// 鼠标指针形状。程序接管鼠标后点击属于程序，指针用箭头；否则提示这里
+/// 可以选择文本。ADR-078 后扩展为能表达 OSC 22 的形状集合（CORE-26，
+/// ghostty 会话由核心回调产出）：每个形状映射到一个 gpui CursorStyle，
+/// 没有对应样式的形状由视图回落默认箭头。`Arrow` / `Text` 仍是默认规则
+/// 的两个出口（鼠标上报开 = 箭头，关 = 文本光标）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PointerShape {
   Arrow,
   Text,
+  Pointer,
+  Wait,
+  Progress,
+  Help,
+  ContextMenu,
+  Cell,
+  Crosshair,
+  VerticalText,
+  Alias,
+  Copy,
+  Move,
+  NoDrop,
+  NotAllowed,
+  Grab,
+  Grabbing,
+  AllScroll,
+  ColResize,
+  RowResize,
+  NResize,
+  EResize,
+  SResize,
+  WResize,
+  NEResize,
+  NWResize,
+  SEResize,
+  SWResize,
+  EWResize,
+  NSResize,
+  NESWResize,
+  NWSEResize,
+  ZoomIn,
+  ZoomOut,
 }
 
 /// 远端服务器的一次采样：比率类指标由传输层按计数器差值算好，UI 只负责展示。
@@ -700,6 +800,37 @@ impl Session {
   /// 关闭搜索条：清掉 worker 侧的匹配与高亮。
   pub fn clear_search(&self) {
     let _ = self.inner.commands.try_send(SessionCommand::ClearSearch);
+  }
+
+  /// 命令标记导航（UX-39–43）：视口滚到上一个 / 下一个提示符。显式
+  /// 键位动作，与 `search` 同口径：队列满或会话已结束时如实报错。
+  pub fn jump_mark(&self, direction: zhimaterm_terminal::MarkDirection) -> Result<(), CommandError> {
+    self.send(SessionCommand::JumpMark { direction })
+  }
+
+  /// 上报悬停格（视口坐标）。worker 解析链接并按 `ControlEvent::
+  /// HoveredLink` 去重回报。高频指针事件：队列满时丢弃，下一次悬停
+  /// 自然覆盖（与鼠标手势同口径）。
+  pub fn hover_cell(&self, column: usize, row: usize) {
+    let _ = self.inner.commands.try_send(SessionCommand::HoverCell { column, row });
+  }
+
+  /// 上报拖选延伸（CORE-12）：column/row 已被钳制到网格内，指针越出
+  /// 上/下缘时 overshoot 带越界像素。高频指针事件，丢弃口径同
+  /// [`Session::hover_cell`]。
+  pub fn drag_selection(
+    &self,
+    column: usize,
+    row: usize,
+    side: CellSide,
+    overshoot: Option<zhimaterm_terminal::VerticalOvershoot>,
+  ) {
+    let _ = self.inner.commands.try_send(SessionCommand::DragSelection {
+      column,
+      row,
+      side,
+      overshoot,
+    });
   }
 
   /// 上报用户对未知主机密钥的决定。连接阶段之外调用没有效果。

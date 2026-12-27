@@ -186,9 +186,17 @@ diagnostics/                进程诊断（ADR-068，架构口径 ADR-075）：�
   files.rs                  诊断文件的命名与保留
 input.rs                   终端输入语义的纯数据类型：KeyInput、鼠标手势、滚轮方向；
                            gpui 事件桥与快捷键表在 zhimaterm-ui::keys（ADR-007 修订十四）
+cwd_uri.rs                 OSC 7 / 核心 PWD 的当前目录 URI 解析（ADR-070/078）：file URI
+                           与绝对路径 → 绝对目录，Windows 盘符 / UNC 折算；alacritty
+                           扫描器与 ghostty 核心回调两处共用
 theme/                     配色方案、内置主题表与 UI token 推导的纯数据（ADR-022）；
                            零 gpui——进程级主题状态（init/current/tokens/set_theme）
                            在 zhimaterm-ui::theme
+  mod.rs                   ColorScheme / Theme / UiTokens 数据与主题系统入口
+  builtins.rs              内置主题表：编译期静态数据，不支持用户自定义
+  derive.rs                界面 token 推导：终端配色方案按同一算法生成界面配色
+  contrast.rs              最小对比度调整（UX-18–24，ADR-078）：前景色朝黑/白端移动到
+                           刚好达标，纯函数，渲染与单测共用
 ```
 
 ### 界面层基础（`crates/ui/src/`，ADR-007 修订十四）
@@ -217,13 +225,20 @@ motion.rs                  动效 token（ADR-072）
 
 ```
 lib.rs                     终端模型：VT 状态、滚动、选区、run 快照
-backend/                   终端核心后端：中性契约（TerminalCore trait）与各实现（ADR-050/051）
-selection.rs               选区语义：词/行/块选与复制文本（共享层，后端无关）
-search.rs                  搜索语义：逐行正则、智能大小写、方向导航（共享层，后端无关）
-contract.rs                后端契约测试：同一行为场景跑全部后端（含 resize 差分）
+backend/                   终端核心后端：中性契约与共享数据面（ADR-050/051/078）
+  mod.rs                   中性契约（TerminalCore/GridView trait）、鼠标归属裁决、
+                           ViewportFrame/GridCell 与 display_cells/content_cells 遍历
+  alacritty.rs             alacritty 核心：快照适配与最小编码（ADR-078 §4）
+  ghostty/                 ghostty 核心适配（ADR-051，ADR-078 修订）：
+    mod.rs                 桥接与事件翻译：advance 原块直写 + VtEvent 排空成中性请求、
+                           调色板差分刷新、按渲染态脏行增量物化视口（RN-01）
+    vt.rs                  libghostty-vt C API 的仓内薄封装：unsafe 止步于此，回调协议
+    encode.rs              按键/粘贴/焦点/鼠标编码桥：键名 → 物理键码映射，协议位由库同步
+    selection.rs           核心 Selection gesture 的调用参数拼装与坐标折算（选区状态在核心）
+    search.rs              搜索：字面量走库 Search，正则是本模块的应用层扩展
+contract.rs                后端测试：跨后端只留结构不变量，能力面按各后端原样断言（ADR-078）
 transcript.rs              行转录的格式编解码与逻辑行装配（回滚持久化）
 colors.rs                  VT 颜色 → RGB 与颜色查询
-input.rs                   输入编码：按键/粘贴/焦点/鼠标手势 → 终端字节（kitty/xterm 口径）
 replay.rs                  录制流回归
 ```
 
@@ -259,15 +274,23 @@ history.rs                 任务/操作的数据模型（ADR-044）；操作记
 
 ```
 lib.rs                     会话协议：命令/事件、目标（本地/SSH）、句柄
-worker.rs                  会话 worker：与后端无关的循环、终端模型与回收
+worker.rs                  会话 worker：与后端无关的循环、终端模型与回收；输出空闲压缩
+                           批与 kitty 动画 tick 是回滚写回、cwd 采样之外的两个唤醒源；
+                           会话选项（SessionOptions：明暗、⌥ 语义、kitty 图像介质、
+                           链接目录）由 worker 唯一持有，快照门换入重建模型后一次重装
 agent.rs                   Agent 会话恢复记录（ADR-069）：私有文件、命名契约、恢复模板白名单
 agent_hook.rs              Agent hook 状态与 helper（ADR-069 修订）：typed 事件、跨进程锁、总开关
 agent_hook_install.rs      Agent hook 显式安装/卸载（ADR-069 修订）：逐工具、Claude/Codex/Grok 合并、OpenCode plugin
 record_file.rs             编号记录文件的公共读写：命名契约、BOM 容忍、私有原子写与删除
 program_resume.rs          OSC 7577 程序恢复报告：接线扫描骨架，MAC/时间/argv/cwd 校验（ADR-069）
 osc.rs                     OSC 增量扫描骨架：按前缀剥序列、跨分片保留半截前缀、超长丢弃（7577 与 7 共用）
-osc7.rs                    OSC 7 cwd 上报：接线扫描骨架，file URI 解析为绝对目录（ADR-070）
-scrollback.rs              本地格回滚持久化：版本化 JSONL 与旧格式回退、文件命名契约（ADR-039/040）
+osc7.rs                    OSC 7 cwd 上报：接线扫描骨架，只装给 alacritty 本地会话
+                           （受 PowerShell cwd 集成设置门控）；file URI 解析共用
+                           zhimaterm_base::cwd_uri（ADR-070/078）
+scrollback.rs              本地格回滚持久化（ADR-039/040，ADR-078 后双格式并存）：alacritty
+                           版本化 JSONL 与旧格式回退，ghostty 核心二进制快照（lib 版本
+                           护栏读 GHOSTTY.lock 的 version，缺行 panic）；同编号两种文件
+                           互斥、解析侧都认，文件命名契约单点
 sftp.rs                    SFTP 契约：SftpHandle 命令句柄、任务事件流、远端条目与远端路径（RemotePath）
 transport/                 传输后端：本地 PTY、SSH pump 线程、本地端口转发、远端监控
 transport/ssh/             SSH 传输（russh，ADR-004 修订拆分 / ADR-077）：连接装配与跨文件共享的

@@ -76,6 +76,15 @@ ZHIMATERM_SSH_PASSWORD="$(cat $D/password)" \
 同日收尾修订（取消语义、`RemotePath`、SFTP 预算归属等）之后又完整复跑过一次，同样
 13 项全绿。
 
+2026-12-27（ADR-078 核心能力原生化之后，Windows 宿主 + WSL 内两台 sshd，`--test-threads=1`）：
+15 项全绿。新增两项是 ghostty 后端原生事件的全链路——它们只能在这里验证，Windows
+本地会话的 ConPTY 不转发程序输出的 OSC（见 `platform-verification.md`）：
+
+| 用例 | 验证点 |
+|---|---|
+| `ghostty_native_events_reach_the_session_events` | 远端一条 `printf` 发出 OSC 777 / 9;4 / 133 / 22，经 SSH 原样到核心，再由 worker 透传成 `Notify` / `Progress` / `CommandMarks` / `Pointer` 四类控制事件（标题与正文逐字比对） |
+| `jump_mark_navigates_prompt_history_through_the_session` | 远端 shell 的 OSC 133 标记到核心后，「上一个提示符」把视口滚回标记行，「下一个」越过最新提示符回到底部 |
+
 覆盖到的行为：
 
 | 用例 | 验证点 |

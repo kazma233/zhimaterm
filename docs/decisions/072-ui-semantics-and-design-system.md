@@ -102,3 +102,32 @@ macOS 的帮助菜单项保留。
 定边界的模态在 `build()` 之后写 `h`/`min_h`/`max_h` 显式覆盖（连接弹窗的
 既有调校不受影响）；设置模态保留定高八成窗高（ADR-071）——左栏切分类时
 卡片不跳，是「跟内容走」之外的刻意例外。
+
+## 修订（2026-12-26，ADR-078 D7）：终端键位新增五条与「通知」图标
+
+`SHORTCUTS` 表新增五条终端级键位（keymap 与设置页参考表照旧由表派生，
+全部不写 PTY）：
+
+| 动作 | macOS | 非 macOS（绑定 / 参考表显示） |
+|---|---|---|
+| 放大字号（本格临时） | `cmd-=` | `ctrl-+` / `Ctrl+Shift+=` |
+| 缩小字号（本格临时） | `cmd--` | `ctrl-_` / `Ctrl+Shift+-` |
+| 复位字号（回到跟随设置） | `cmd-0` | `ctrl-)` / `Ctrl+Shift+0` |
+| 上一个提示符 | `cmd-alt-up` | `ctrl-shift-up` / `Ctrl+Shift+Up` |
+| 下一个提示符 | `cmd-alt-down` | `ctrl-shift-down` / `Ctrl+Shift+Down` |
+
+非 macOS 的符号键**绑定**写的是**到达形态**：gpui 的 Windows/Linux 约定「Shift 只
+对大写字母保留」，Shift+符号键到达时键名已是上档字符且 shift 修饰被摘除
+（Shift+= 到达为 `+`、Shift+- 为 `_`、Shift+0 为 `)`），按 `ctrl-shift-=`
+拼写的绑定永远匹配不上。**参考表显示**的则是物理按键形态（`Ctrl+Shift+=` /
+`Ctrl+Shift+-` / `Ctrl+Shift+0`，`ShortcutSpec::other_display` 覆盖）：用户按的
+是这三个物理键，显示到达形态（`Ctrl++` / `Ctrl+)`）反而认不出是哪组键。
+方向键组合不受该约定影响，`ctrl-shift-up` / `ctrl-shift-down`
+按原拼写匹配、按原样显示。选 `ctrl-shift` 系的动机同既有表：单独 Ctrl+`=`/`-`/`0` 是
+终端控制字符（0x1D / 0x1F / ^@），必须留给前台程序。临时字号是每个格自己的
+状态（ADR-078 UX-01–04），提示符导航是 worker 侧滚视口（UX-39–43）。
+
+图标新增「通知」气泡（`ui::icon::message`，16×16 描边 SVG，随主题染色）：
+后台会话通知的侧栏行标记，与响铃铃铛并列（ADR-067 修订段）。OSC 22 指针
+形状（CORE-26）到 gpui `CursorStyle` 的映射归会话视图：有 CSS 对应的形状
+一一对应，gpui 没有的形状回落默认箭头，穷尽匹配由编译器守住。

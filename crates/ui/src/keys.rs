@@ -72,7 +72,12 @@ actions!([
   SplitDown,
   OpenShortcuts,
   ShowAbout,
-  OpenGallery
+  OpenGallery,
+  ZoomFontIn,
+  ZoomFontOut,
+  ZoomFontReset,
+  JumpPreviousMark,
+  JumpNextMark
 ]);
 
 /// 终端网格的 keymap 上下文：只有网格持有焦点时，会话视图才把标识挂到根元素上。
@@ -83,7 +88,7 @@ pub const TERMINAL_CONTEXT: &str = "Terminal";
 /// 快捷键生效范围：应用级任何焦点可用；终端级只在终端网格持焦时命中。
 /// 应用级绑定不看浮层——开/关会话在浮层开着时由应用根的处理器不予响应
 /// （门控在 app 的 `on_action`，退出不受影响）。
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Scope {
   App,
   Terminal,
@@ -105,10 +110,17 @@ impl Scope {
 struct ShortcutSpec {
   mac: &'static str,
   other: &'static str,
+  /// 非 macOS 参考表的显示串覆盖：键位绑定必须写**到达形态**、而用户
+  /// 实际按的是另一串物理键时填它（绑定 `ctrl-+`、显示 `ctrl-shift-=`）。
+  /// mac 端无此现象，恒用绑定串显示；None = 用绑定串本身显示。
+  other_display: Option<&'static str>,
   description: &'static str,
   scope: Scope,
   binding: fn(&'static str, Option<&'static str>) -> KeyBinding,
 }
+
+/// 既有条目的显示覆盖：绑定串即物理键形态，参考表照它显示。
+const AS_BOUND: Option<&'static str> = None;
 
 /// 不走 keymap 的快捷键（鼠标手势等）：键位直接给两个平台的显示形式，
 /// 只进参考表，不参与 keymap。
@@ -127,6 +139,7 @@ static SHORTCUTS: &[ShortcutSpec] = &[
   ShortcutSpec {
     mac: "cmd-q",
     other: "ctrl-shift-q",
+    other_display: AS_BOUND,
     description: "退出 ZhimaTerm",
     scope: Scope::App,
     binding: |k, ctx| KeyBinding::new(k, Quit, ctx),
@@ -134,6 +147,7 @@ static SHORTCUTS: &[ShortcutSpec] = &[
   ShortcutSpec {
     mac: "cmd-t",
     other: "ctrl-shift-t",
+    other_display: AS_BOUND,
     description: "新建本地会话标签",
     scope: Scope::App,
     binding: |k, ctx| KeyBinding::new(k, NewSession, ctx),
@@ -141,6 +155,7 @@ static SHORTCUTS: &[ShortcutSpec] = &[
   ShortcutSpec {
     mac: "cmd-w",
     other: "ctrl-shift-w",
+    other_display: AS_BOUND,
     description: "关闭会话（多格时先关聚焦格）",
     scope: Scope::App,
     binding: |k, ctx| KeyBinding::new(k, CloseSession, ctx),
@@ -148,6 +163,7 @@ static SHORTCUTS: &[ShortcutSpec] = &[
   ShortcutSpec {
     mac: "cmd-,",
     other: "ctrl-,",
+    other_display: AS_BOUND,
     description: "打开设置",
     scope: Scope::App,
     binding: |k, ctx| KeyBinding::new(k, OpenSettings, ctx),
@@ -155,6 +171,7 @@ static SHORTCUTS: &[ShortcutSpec] = &[
   ShortcutSpec {
     mac: "cmd-shift-e",
     other: "ctrl-shift-e",
+    other_display: AS_BOUND,
     description: "聚焦会话列表（↑↓ 切换，Enter 回终端）",
     scope: Scope::App,
     binding: |k, ctx| KeyBinding::new(k, FocusSidebar, ctx),
@@ -162,6 +179,7 @@ static SHORTCUTS: &[ShortcutSpec] = &[
   ShortcutSpec {
     mac: "cmd-shift-m",
     other: "ctrl-shift-m",
+    other_display: AS_BOUND,
     description: "查看当前会话运行信息",
     scope: Scope::App,
     binding: |k, ctx| KeyBinding::new(k, OpenRunPanel, ctx),
@@ -169,6 +187,7 @@ static SHORTCUTS: &[ShortcutSpec] = &[
   ShortcutSpec {
     mac: "cmd-shift-s",
     other: "ctrl-shift-s",
+    other_display: AS_BOUND,
     description: "切换左侧栏 SFTP 段",
     scope: Scope::App,
     binding: |k, ctx| KeyBinding::new(k, ToggleSftp, ctx),
@@ -176,6 +195,7 @@ static SHORTCUTS: &[ShortcutSpec] = &[
   ShortcutSpec {
     mac: "cmd-shift-]",
     other: "ctrl-tab",
+    other_display: AS_BOUND,
     description: "下一个会话",
     scope: Scope::App,
     binding: |k, ctx| KeyBinding::new(k, NextSession, ctx),
@@ -183,6 +203,7 @@ static SHORTCUTS: &[ShortcutSpec] = &[
   ShortcutSpec {
     mac: "cmd-shift-[",
     other: "ctrl-shift-tab",
+    other_display: AS_BOUND,
     description: "上一个会话",
     scope: Scope::App,
     binding: |k, ctx| KeyBinding::new(k, PrevSession, ctx),
@@ -190,6 +211,7 @@ static SHORTCUTS: &[ShortcutSpec] = &[
   ShortcutSpec {
     mac: "cmd-c",
     other: "ctrl-shift-c",
+    other_display: AS_BOUND,
     description: "复制选中文本",
     scope: Scope::Terminal,
     binding: |k, ctx| KeyBinding::new(k, CopySelection, ctx),
@@ -197,6 +219,7 @@ static SHORTCUTS: &[ShortcutSpec] = &[
   ShortcutSpec {
     mac: "cmd-v",
     other: "ctrl-shift-v",
+    other_display: AS_BOUND,
     description: "粘贴",
     scope: Scope::Terminal,
     binding: |k, ctx| KeyBinding::new(k, PasteClipboard, ctx),
@@ -204,6 +227,7 @@ static SHORTCUTS: &[ShortcutSpec] = &[
   ShortcutSpec {
     mac: "cmd-f",
     other: "ctrl-shift-f",
+    other_display: AS_BOUND,
     description: "终端内搜索",
     scope: Scope::Terminal,
     binding: |k, ctx| KeyBinding::new(k, OpenSearch, ctx),
@@ -211,6 +235,7 @@ static SHORTCUTS: &[ShortcutSpec] = &[
   ShortcutSpec {
     mac: "cmd-d",
     other: "ctrl-shift-d",
+    other_display: AS_BOUND,
     description: "左右分屏",
     scope: Scope::Terminal,
     binding: |k, ctx| KeyBinding::new(k, SplitRight, ctx),
@@ -218,9 +243,60 @@ static SHORTCUTS: &[ShortcutSpec] = &[
   ShortcutSpec {
     mac: "cmd-shift-d",
     other: "ctrl-shift-alt-d",
+    other_display: AS_BOUND,
     description: "上下分屏",
     scope: Scope::Terminal,
     binding: |k, ctx| KeyBinding::new(k, SplitDown, ctx),
+  },
+  // 临时字号缩放（UX-01–05，ADR-078 D7）：每个格自己的临时状态，
+  // 不写设置、不进 workspace.json、不写 PTY。
+  //
+  // 非 macOS 键位写的是**到达形态**：gpui 的 Windows/Linux 约定「Shift 只
+  // 对大写字母保留」，Shift+符号键到达时键名已是上档字符（Shift+= → "+"、
+  // Shift+- → "_"、Shift+0 → ")"），shift 修饰被平台摘除——按 `ctrl-shift-=`
+  // 拼写的绑定永远匹配不上；参考表按物理按键形态显示（见 other_display）。
+  ShortcutSpec {
+    mac: "cmd-=",
+    other: "ctrl-+",
+    // 用户按的是 Shift+=，到达形态才是 +：显示物理按键形态（ADR-072 修订）
+    other_display: Some("ctrl-shift-="),
+    description: "放大字号（本格临时）",
+    scope: Scope::Terminal,
+    binding: |k, ctx| KeyBinding::new(k, ZoomFontIn, ctx),
+  },
+  ShortcutSpec {
+    mac: "cmd--",
+    other: "ctrl-_",
+    other_display: Some("ctrl-shift--"),
+    description: "缩小字号（本格临时）",
+    scope: Scope::Terminal,
+    binding: |k, ctx| KeyBinding::new(k, ZoomFontOut, ctx),
+  },
+  ShortcutSpec {
+    mac: "cmd-0",
+    other: "ctrl-)",
+    other_display: Some("ctrl-shift-0"),
+    description: "复位字号（回到跟随设置）",
+    scope: Scope::Terminal,
+    binding: |k, ctx| KeyBinding::new(k, ZoomFontReset, ctx),
+  },
+  // 命令标记导航（UX-39–43）：上一个 / 下一个提示符。ghostty 会话有动作，
+  // alacritty 会话与备用屏 / 无标记时是空操作（worker 裁决）。不写 PTY。
+  ShortcutSpec {
+    mac: "cmd-alt-up",
+    other: "ctrl-shift-up",
+    other_display: AS_BOUND,
+    description: "上一个提示符",
+    scope: Scope::Terminal,
+    binding: |k, ctx| KeyBinding::new(k, JumpPreviousMark, ctx),
+  },
+  ShortcutSpec {
+    mac: "cmd-alt-down",
+    other: "ctrl-shift-down",
+    other_display: AS_BOUND,
+    description: "下一个提示符",
+    scope: Scope::Terminal,
+    binding: |k, ctx| KeyBinding::new(k, JumpNextMark, ctx),
   },
 ];
 
@@ -260,10 +336,13 @@ pub struct ShortcutRow {
 pub fn shortcut_reference() -> Vec<ShortcutRow> {
   SHORTCUTS
     .iter()
-    .map(|spec| ShortcutRow {
-      scope: spec.scope,
-      description: spec.description,
-      keys: format_keystroke(platform_keystroke(spec.mac, spec.other)),
+    .map(|spec| {
+      let other = spec.other_display.unwrap_or(spec.other);
+      ShortcutRow {
+        scope: spec.scope,
+        description: spec.description,
+        keys: format_keystroke(platform_keystroke(spec.mac, other)),
+      }
     })
     .chain(GESTURES.iter().map(|spec| ShortcutRow {
       scope: spec.scope,
@@ -275,16 +354,27 @@ pub fn shortcut_reference() -> Vec<ShortcutRow> {
 
 /// 键位串 → 当前平台的显示形式。macOS 用修饰键符号直接连写（`cmd-shift-d` → ⌘⇧D），
 /// 其他平台用文字加号连接（`ctrl-shift-alt-d` → Ctrl+Shift+Alt+D）。
+/// 分段 grammar 与 gpui 的 `Keystroke::parse` 同源：结尾的空段表示键位本身
+/// 是 `-`（`cmd--` → ⌘-、`ctrl-shift--` → Ctrl+Shift+-）。
 pub fn format_keystroke(keystroke: &str) -> String {
   let macos = cfg!(target_os = "macos");
   let (mut modifiers, mut key) = (Vec::new(), None);
-  for token in keystroke.split('-') {
+  let mut tokens = keystroke.split('-').peekable();
+  while let Some(token) = tokens.next() {
     match token {
       "cmd" => modifiers.push(if macos { "⌘" } else { "Cmd" }),
       "ctrl" => modifiers.push(if macos { "⌃" } else { "Ctrl" }),
       "shift" => modifiers.push(if macos { "⇧" } else { "Shift" }),
       "alt" => modifiers.push(if macos { "⌥" } else { "Alt" }),
-      name => key = Some(name),
+      name => {
+        key = Some(
+          if name.is_empty() && tokens.peek().is_none() && keystroke.ends_with('-') {
+            "-"
+          } else {
+            name
+          },
+        );
+      }
     }
   }
   let key = key.unwrap_or_default();
@@ -325,7 +415,7 @@ mod tests {
   use gpui::{KeyContext, KeyDownEvent, Keymap, Keystroke, Modifiers, ScrollDelta, ScrollEvent};
 
   use super::{
-    TERMINAL_CONTEXT, app_key_bindings, format_keystroke, is_link_modifier, key_input, scroll_delta_lines,
+    Scope, TERMINAL_CONTEXT, app_key_bindings, format_keystroke, is_link_modifier, key_input, scroll_delta_lines,
     shortcut_reference,
   };
   use zhimaterm_base::input::KeyInput;
@@ -568,6 +658,69 @@ mod tests {
     descriptions.sort_unstable();
     descriptions.dedup();
     assert_eq!(descriptions.len(), reference.len());
+  }
+
+  /// 临时字号缩放与命令标记导航的五条键位（UX-05）：进参考表、绑在终端
+  /// 上下文里、平台拼写各按约定到达，且与既有键位不撞。绑定匹配走真实
+  /// keymap（含上下文过滤）。
+  #[test]
+  fn shortcut_reference_lists_zoom_and_mark_navigation() {
+    let reference = shortcut_reference();
+    // 参考表的显示串是用户实际按的物理键形态（ADR-072 修订）：非 macOS
+    // 的三条缩放键按 Ctrl+Shift+物理键显示，即使绑定写的是到达形态
+    #[cfg(target_os = "macos")]
+    let display = [
+      ("放大字号（本格临时）", "⌘="),
+      ("缩小字号（本格临时）", "⌘-"),
+      ("复位字号（回到跟随设置）", "⌘0"),
+    ];
+    #[cfg(not(target_os = "macos"))]
+    let display = [
+      ("放大字号（本格临时）", "Ctrl+Shift+="),
+      ("缩小字号（本格临时）", "Ctrl+Shift+-"),
+      ("复位字号（回到跟随设置）", "Ctrl+Shift+0"),
+    ];
+    for (description, keys) in display {
+      let row = reference
+        .iter()
+        .find(|row| row.description == description)
+        .unwrap_or_else(|| panic!("参考表缺「{description}」"));
+      assert_eq!(row.scope, Scope::Terminal);
+      assert_eq!(row.keys, keys, "「{description}」的显示串应为物理按键形态");
+    }
+    for description in ["上一个提示符", "下一个提示符"] {
+      let row = reference
+        .iter()
+        .find(|row| row.description == description)
+        .unwrap_or_else(|| panic!("参考表缺「{description}」"));
+      assert_eq!(row.scope, Scope::Terminal);
+      assert!(!row.keys.is_empty());
+    }
+
+    // 终端上下文里真实命中；焦点在别处不接；都不吃终端控制字符
+    #[cfg(target_os = "macos")]
+    let (zoom_in, zoom_out, zoom_reset, mark_prev, mark_next) =
+      ("cmd-=", "cmd--", "cmd-0", "cmd-alt-up", "cmd-alt-down");
+    #[cfg(not(target_os = "macos"))]
+    let (zoom_in, zoom_out, zoom_reset, mark_prev, mark_next) =
+      ("ctrl-+", "ctrl-_", "ctrl-)", "ctrl-shift-up", "ctrl-shift-down");
+    assert_eq!(matched_actions(zoom_in, &[TERMINAL_CONTEXT]), ["ZoomFontIn"]);
+    assert_eq!(matched_actions(zoom_out, &[TERMINAL_CONTEXT]), ["ZoomFontOut"]);
+    assert_eq!(matched_actions(zoom_reset, &[TERMINAL_CONTEXT]), ["ZoomFontReset"]);
+    assert_eq!(matched_actions(mark_prev, &[TERMINAL_CONTEXT]), ["JumpPreviousMark"]);
+    assert_eq!(matched_actions(mark_next, &[TERMINAL_CONTEXT]), ["JumpNextMark"]);
+    for key in [zoom_in, zoom_out, zoom_reset, mark_prev, mark_next] {
+      assert!(matched_actions(key, &[]).is_empty(), "{key} 只属于终端上下文");
+    }
+    // 非 macOS 的拼写不与 macOS 版本互串（另一平台的修饰组合不生效）
+    #[cfg(not(target_os = "macos"))]
+    {
+      assert!(matched_actions("cmd-=", &[TERMINAL_CONTEXT]).is_empty());
+      assert!(
+        matched_actions("ctrl-shift-=", &[TERMINAL_CONTEXT]).is_empty(),
+        "Shift+符号键按平台约定以到达形态匹配"
+      );
+    }
   }
 
   #[cfg(target_os = "macos")]

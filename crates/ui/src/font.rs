@@ -10,6 +10,10 @@ use gpui::{Font, FontFallbacks, FontFeatures, TextSystem, font, px};
 
 /// 默认终端字号；用户可在设置里改，改的是所有会话共用的那份。
 pub const DEFAULT_FONT_SIZE: f32 = 13.0;
+/// 终端字号下限：再小连光标都看不清。
+pub const MIN_FONT_SIZE: f32 = 6.0;
+/// 终端字号上限：再大一个格子占掉小半个窗口，行列表格全被撑破。
+pub const MAX_FONT_SIZE: f32 = 72.0;
 
 /// 终端字体配置：家族、字号与网格渲染用的字体特性。格尺寸由它测量而来，
 /// 测量与渲染必须同用一份（[`terminal_grid_font`]），只换一个会让渲染

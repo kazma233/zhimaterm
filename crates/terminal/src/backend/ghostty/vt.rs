@@ -3,9 +3,8 @@
 //!
 //! 行为口径对照移植自 ghostty-vt 0.8.0 的 terminal/render/screen/style
 //! 模块中所用部分（MIT/Apache-2.0）：tagged get/set、sized 结构、两段式
-//! 缓冲、回调协议与上游一致；C API 细节以官方 vt.h 文档为准。适配层
-//! 不消费的事件（pwd/桌面通知/进度上报）连回调都不装——效果与上游
-//! 「装了回调但事件被丢弃」等价（vt.h：不装回调即关闭该效果）。
+//! 缓冲、回调协议与上游一致；C API 细节以官方 vt.h 文档为准。pwd / 桌面
+//! 通知 / 进度上报 / 语义提示 / 复位是 ADR-078 新装的消费面（此前不装）。
 //!
 //! 扩充触面（新函数/回调/选项）前先读
 //! docs/context/libghostty-vt-api-notes.md（探索快照，须对照 vt.h 二次确认）。
@@ -43,11 +42,17 @@ fn vt_error(code: ffi::Result::Type, required: usize) -> VtError {
   }
 }
 
-fn check(code: ffi::Result::Type) -> VtResult<()> {
+/// 调用结果检查；`required` 是调用方回写容量的出参，`OUT_OF_SPACE` 时
+/// 带回 C 侧给出的所需容量（两段式缓冲协议）。
+fn check_with(code: ffi::Result::Type, required: usize) -> VtResult<()> {
   match code {
     ffi::Result::SUCCESS => Ok(()),
-    code => Err(vt_error(code, 0)),
+    code => Err(vt_error(code, required)),
   }
+}
+
+fn check(code: ffi::Result::Type) -> VtResult<()> {
+  check_with(code, 0)
 }
 
 /// kitty graphics 特性是否编译进本链接的库（build_info 是进程常量，
@@ -75,6 +80,52 @@ pub(super) enum VtEvent {
   ClipboardWrite(Vec<ClipboardContent>),
   /// 同步输出（2026）开始/结束。
   RenderHold(bool),
+  /// 工作目录变化（OSC 7 经核心 PWD 回调，CORE-21）。
+  PwdChanged(String),
+  /// 桌面通知（OSC 9 / OSC 777，CORE-22）。
+  DesktopNotification {
+    title: String,
+    body: String,
+  },
+  /// 进度上报（OSC 9;4，CORE-23）。percent 为 None 表示序列缺省。
+  ProgressReport {
+    state: ProgressState,
+    percent: Option<u8>,
+  },
+  /// 语义提示（OSC 133，CORE-24）。
+  SemanticPrompt(SemanticPromptEvent),
+  /// 程序全量复位（RIS）：指针回落等宿主侧状态随之复位（CORE-26）。
+  Reset,
+}
+
+/// OSC 9;4 的进度状态（与核心 `TerminalProgressState` 一一对应）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ProgressState {
+  Remove,
+  Set,
+  Error,
+  Indeterminate,
+  Pause,
+}
+
+/// OSC 133 语义提示事件（CORE-24）。`row` 是事件发生时的「屏幕 +
+/// 滚动历史」行号——在回调现场读取（drain 时的光标已漂移到块尾）。
+#[derive(Debug)]
+pub(super) struct SemanticPromptEvent {
+  pub kind: SemanticKind,
+  pub row: usize,
+  /// OSC 133;C 带出的命令文本（可能为空）。
+  pub command: String,
+  /// OSC 133;D 带出的退出码（Shell 报了才有）。
+  pub exit_code: Option<i32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SemanticKind {
+  PromptStart,
+  InputStart,
+  OutputStart,
+  CommandEnd,
 }
 
 /// 剪贴板写入的一种 MIME 表示。
@@ -94,6 +145,13 @@ struct Shared {
   /// 尺寸应答（CSI 14/16/18 t）：核心不记几何，resize 时写入这里、
   /// SIZE 回调读这里（上游同款协议）。
   size: Option<ffi::SizeReportSize>,
+  /// 明暗应答（CSI ? 996 n）的当前值（CORE-25）；快照恢复期间装回调前
+  /// 的默认值是深色。
+  color_scheme_dark: bool,
+  /// 渲染态句柄（CORE-29 的回调时刻抓帧）：RenderHold(true) 在回调现场
+  /// update 渲染态，定格帧才不含 BSU 之后的输出。GhosttyCore 构造后写入；
+  /// 回调只在 vt_write 期间触发，那时终端与渲染态都活着。
+  render: std::cell::Cell<*mut ffi::RenderStateImpl>,
 }
 
 /// ghostty 后端的终端句柄：独占 C 对象 + 泄漏的共享状态。
@@ -116,7 +174,9 @@ impl Terminal {
     Ok(this)
   }
 
-  /// 包裹独占的裸句柄并安装回调。
+  /// 包裹独占的裸句柄并安装回调。新建与快照解码共用：新建的终端随后由
+  /// [`Terminal::new`] 装选项；解码产出的终端已带网格与历史，本仓选项
+  /// （历史上限、图像上限、明暗、续段跟踪）由恢复流程在固定位置显式安装。
   ///
   /// # Safety
   ///
@@ -128,11 +188,43 @@ impl Terminal {
       // 上游默认：ghostty 自带的 DA 应答（VT220 级 + ANSI 色）
       device_attributes: Some(ghostty_default_device_attributes()),
       size: None,
+      color_scheme_dark: true,
+      render: std::cell::Cell::new(std::ptr::null_mut()),
     })));
     let this = Self { inner, shared };
     this.set_ptr(Opt::USERDATA, shared.as_ptr().cast_const().cast())?;
     this.install_callbacks()?;
     Ok(this)
+  }
+
+  /// 程序经 OSC 22 请求的指针形状（CORE-26）：核心自记的权威值，初始与
+  /// RIS 后都是 TEXT；宿主悬停覆盖不在这里。
+  pub(super) fn mouse_shape(&self) -> VtResult<ffi::MouseShape::Type> {
+    self.get(ffi::TerminalData::MOUSE_SHAPE)
+  }
+
+  /// 任一鼠标上报模式是否开启（核心聚合位，含 X10）。
+  pub(super) fn mouse_tracking(&self) -> VtResult<bool> {
+    self.get(ffi::TerminalData::MOUSE_TRACKING)
+  }
+
+  /// 活动区行数（快照解码出的终端在 resize 前仍是落盘行数）。
+  pub(super) fn rows(&self) -> VtResult<usize> {
+    Ok(self.get::<u16>(ffi::TerminalData::ROWS)? as usize)
+  }
+
+  /// 当前 kitty 键盘协议 flag（全弹出后为 0）。只有恢复整形后的断言读
+  /// 它；生产编码路径经 KeyEncoder 从核心同步，不单独取值。读失败上抛：
+  /// 断言里 None 会把「读不到」伪装成「flag 是 0」的反面证据。
+  #[cfg(test)]
+  pub(super) fn kitty_keyboard_flags(&self) -> VtResult<u8> {
+    self.get::<u8>(ffi::TerminalData::KITTY_KEYBOARD_FLAGS)
+  }
+
+  /// 把渲染态句柄交给回调（CORE-29 的 BSU 现场抓帧用）。
+  pub(super) fn attach_render_callback(&self, render: *mut ffi::RenderStateImpl) {
+    // SAFETY: shared 是泄漏的 Box，写 Cell 不需要可变借用。
+    unsafe { (*self.shared.as_ptr()).render.set(render) };
   }
 
   fn install_callbacks(&self) -> VtResult<()> {
@@ -153,6 +245,17 @@ impl Terminal {
     install!(DEVICE_ATTRIBUTES, ffi::TerminalDeviceAttributesFn, cb_device_attributes);
     install!(CLIPBOARD_WRITE, ffi::TerminalClipboardWriteFn, cb_clipboard_write);
     install!(RENDER_HOLD, ffi::TerminalRenderHoldFn, cb_render_hold);
+    // ADR-078 新装：pwd / 通知 / 进度 / 语义提示 / 复位（此前「不装即关闭」，
+    // 现在这些事件是核心原生的消费面）
+    install!(PWD_CHANGED, ffi::TerminalPwdChangedFn, cb_pwd_changed);
+    install!(
+      DESKTOP_NOTIFICATION,
+      ffi::TerminalDesktopNotificationFn,
+      cb_desktop_notification
+    );
+    install!(PROGRESS_REPORT, ffi::TerminalProgressReportFn, cb_progress_report);
+    install!(SEMANTIC_PROMPT, ffi::TerminalSemanticPromptFn, cb_semantic_prompt);
+    install!(RESET, ffi::TerminalResetFn, cb_reset);
     Ok(())
   }
 
@@ -223,7 +326,7 @@ impl Terminal {
     self.set(Opt::MODE, &config)
   }
 
-  fn set_mode_default(&self, mode: Mode, value: bool) -> VtResult<()> {
+  pub(super) fn set_mode_default(&self, mode: Mode, value: bool) -> VtResult<()> {
     let config = ffi::TerminalModeConfig { mode: mode.0, value };
     self.set(Opt::MODE_DEFAULT, &config)
   }
@@ -242,11 +345,6 @@ impl Terminal {
 
   pub(super) fn scrollback_rows(&self) -> VtResult<usize> {
     self.get(Data::SCROLLBACK_ROWS)
-  }
-
-  /// kitty keyboard 协议位（u8 位掩码）。
-  pub(super) fn kitty_keyboard_flags(&self) -> VtResult<u8> {
-    self.get(Data::KITTY_KEYBOARD_FLAGS)
   }
 
   // ---------- 颜色 / 调色板 ----------
@@ -319,6 +417,33 @@ impl Terminal {
     self.set_optional(Opt::KITTY_IMAGE_STORAGE_LIMIT, limit.as_ref())
   }
 
+  /// kitty 图像介质放开（ADR-078 / GX-06）：本地会话放开 file / temp file /
+  /// shared memory，SSH 会话只开直传。库在 Windows 不支持 shared memory，
+  /// 选项照设、由核心如实应答。临时文件介质的选项值是 GhosttyString——
+  /// 期望存放临时文件的目录（terminal.h；核心在 set 内拷贝），不是 bool，
+  /// 目录口径按契约走系统临时目录。
+  pub(super) fn set_kitty_image_medium(&mut self, file: bool, temp_file: bool, shared_memory: bool) -> VtResult<()> {
+    self.set(Opt::KITTY_IMAGE_MEDIUM_FILE, &file)?;
+    if temp_file {
+      let directory = std::env::temp_dir();
+      let path = directory.as_os_str().as_encoded_bytes();
+      let string = ffi::String {
+        ptr: path.as_ptr(),
+        len: path.len(),
+      };
+      self.set(Opt::KITTY_IMAGE_MEDIUM_TEMP_FILE, &string)?;
+    } else {
+      self.set_optional(Opt::KITTY_IMAGE_MEDIUM_TEMP_FILE, None::<&ffi::String>)?;
+    }
+    self.set(Opt::KITTY_IMAGE_MEDIUM_SHARED_MEM, &shared_memory)
+  }
+
+  /// 流续段跟踪上限（RS-04）：输出停在半个序列里时快照才可能成功。
+  /// 0 = 关闭跟踪。
+  pub(super) fn set_continuation_max_bytes(&mut self, max: u64) -> VtResult<()> {
+    self.set(Opt::CONTINUATION_MAX_BYTES, &max)
+  }
+
   /// kitty 图像存储的借用句柄。出参指针借用自核心，到下一次变更性调用
   /// （vt_write/reset）前有效——读取方一趟内即取即用，不跨调用持有。
   /// 构建期禁用图像协议（UNSUPPORTED）与空句柄都归一为 None。
@@ -330,6 +455,194 @@ impl Terminal {
       }),
       _ => None,
     }
+  }
+
+  /// 推进 kitty 动画到 now_ms（GX-04），返回下一帧时刻；没有播放中的
+  /// 动画为 None（NO_VALUE），图像协议被裁掉的构建为 None（UNSUPPORTED）。
+  pub(super) fn animation_tick(&self, now_ms: u64) -> Option<u64> {
+    let graphics = self.kitty_graphics()?;
+    let mut next = 0u64;
+    // SAFETY: 出参指针在调用期内有效；句柄借用自本终端。
+    let result =
+      unsafe { ffi::ghostty_kitty_graphics_animation_tick(graphics.inner, now_ms, std::ptr::from_mut(&mut next)) };
+    (result == ffi::Result::SUCCESS).then_some(next)
+  }
+
+  // ---------- 快照 / 压缩（RS / ADR-078） ----------
+
+  /// 导出核心二进制快照（RS-01）。两段式缓冲：先问容量再取值。
+  pub(super) fn snapshot_encode(&mut self) -> VtResult<Vec<u8>> {
+    let mut needed = 0usize;
+    // SAFETY: 借用切片在调用期内有效；首查传空缓冲。
+    let result = unsafe {
+      ffi::ghostty_snapshot_encode_buf(
+        self.inner.as_ptr(),
+        std::ptr::null_mut(),
+        0,
+        std::ptr::from_mut(&mut needed),
+      )
+    };
+    if result != ffi::Result::OUT_OF_SPACE || needed == 0 {
+      return Err(vt_error(result, needed));
+    }
+    let mut bytes = vec![0u8; needed];
+    // SAFETY: 缓冲按回带容量分配。
+    let result = unsafe {
+      ffi::ghostty_snapshot_encode_buf(
+        self.inner.as_ptr(),
+        bytes.as_mut_ptr(),
+        bytes.len(),
+        std::ptr::from_mut(&mut needed),
+      )
+    };
+    check(result)?;
+    bytes.truncate(needed);
+    Ok(bytes)
+  }
+
+  /// 空闲压缩步进（RS-19）：增量模式做一批有上限的工作。三态结果给
+  /// 调度器：UNSUPPORTED（平台不支持）后不再排唤醒，不能与 COMPLETE 合流。
+  pub(super) fn compress_step(&mut self) -> VtResult<ffi::TerminalCompressionResult::Type> {
+    let mut result = ffi::TerminalCompressionResult::UNSUPPORTED;
+    // SAFETY: 出参指针在调用期内有效。
+    let code = unsafe {
+      ffi::ghostty_terminal_compress(
+        self.inner.as_ptr(),
+        ffi::TerminalCompressionMode::INCREMENTAL,
+        std::ptr::from_mut(&mut result),
+      )
+    };
+    check(code)?;
+    Ok(result)
+  }
+
+  /// 压缩活动代数（RS-19）：变化时才需要重新安排后续批次。
+  pub(super) fn compression_activity(&self) -> VtResult<u64> {
+    let mut activity = 0u64;
+    // SAFETY: 出参指针在调用期内有效。
+    let result =
+      unsafe { ffi::ghostty_terminal_compression_activity(self.inner.as_ptr(), std::ptr::from_mut(&mut activity)) };
+    check(result)?;
+    Ok(activity)
+  }
+
+  // ---------- 工作目录 / 指针形状 / 选区 ----------
+
+  /// 当前选区快照（核心持有选区状态，随输出自动跟踪，CORE-15）。
+  pub(super) fn selection(&self) -> VtResult<ffi::Selection> {
+    self.get(Data::SELECTION)
+  }
+
+  /// 安装选区（None 清除）。
+  pub(super) fn set_selection(&mut self, selection: Option<&ffi::Selection>) -> VtResult<()> {
+    self.set_optional(Opt::SELECTION, selection)
+  }
+
+  /// 选区端点按从左上到右下排序（复制文本的遍历基准）。
+  pub(super) fn selection_ordered(&self, selection: &ffi::Selection) -> VtResult<ffi::Selection> {
+    let mut ordered = ffi::Selection::default();
+    // SAFETY: 出入参在调用期内有效。
+    let result = unsafe {
+      ffi::ghostty_terminal_selection_ordered(
+        self.inner.as_ptr(),
+        std::ptr::from_ref(selection),
+        ffi::SelectionOrder::FORWARD,
+        std::ptr::from_mut(&mut ordered),
+      )
+    };
+    check(result)?;
+    Ok(ordered)
+  }
+
+  /// 网格引用 → 指定坐标系的坐标（选区范围与搜索匹配折算回本仓行号）。
+  pub(super) fn point_from_ref(&self, r: &ffi::GridRef, tag: ffi::PointTag::Type) -> Option<ffi::PointCoordinate> {
+    let mut out = ffi::PointCoordinate::default();
+    // SAFETY: 出参在调用期内有效。
+    let result = unsafe {
+      ffi::ghostty_terminal_point_from_grid_ref(
+        self.inner.as_ptr(),
+        std::ptr::from_ref(r),
+        tag,
+        std::ptr::from_mut(&mut out),
+      )
+    };
+    (result == ffi::Result::SUCCESS).then_some(out)
+  }
+
+  /// 选区的 Ghostty 口径复制文本（CORE-14）：软换行拼接、行尾空白裁剪，
+  /// 经库 Formatter 产出。
+  pub(super) fn selection_text(&self) -> Option<String> {
+    let snapshot = self.selection().ok()?;
+    let mut raw: ffi::Formatter = std::ptr::null_mut();
+    // SAFETY: 出参指针在调用期内有效。
+    let result = unsafe {
+      ffi::ghostty_formatter_terminal_new(std::ptr::null(), std::ptr::from_mut(&mut raw), self.inner.as_ptr())
+    };
+    if result != ffi::Result::SUCCESS {
+      return None;
+    }
+    // SAFETY: 成功调用返回非空句柄；下面统一 free。
+    let formatter = unsafe { NonNull::new_unchecked(raw) };
+    let yes = true;
+    // SAFETY: 各选项值是 bool，借用至调用返回。
+    unsafe {
+      ffi::ghostty_formatter_set(
+        formatter.as_ptr(),
+        ffi::FormatterOption::GHOSTTY_FORMATTER_OPT_UNWRAP,
+        std::ptr::from_ref(&yes).cast(),
+      );
+      ffi::ghostty_formatter_set(
+        formatter.as_ptr(),
+        ffi::FormatterOption::GHOSTTY_FORMATTER_OPT_TRIM,
+        std::ptr::from_ref(&yes).cast(),
+      );
+      ffi::ghostty_formatter_set(
+        formatter.as_ptr(),
+        ffi::FormatterOption::GHOSTTY_FORMATTER_OPT_SELECTION,
+        std::ptr::from_ref(&snapshot).cast(),
+      );
+    }
+    let mut ptr: *mut u8 = std::ptr::null_mut();
+    let mut len = 0usize;
+    // SAFETY: formatter 句柄独占；出参在调用期内有效。
+    let result = unsafe {
+      ffi::ghostty_formatter_format_alloc(
+        formatter.as_ptr(),
+        std::ptr::null(),
+        std::ptr::from_mut(&mut ptr),
+        std::ptr::from_mut(&mut len),
+      )
+    };
+    let text = (result == ffi::Result::SUCCESS && !ptr.is_null()).then(|| {
+      // SAFETY: format_alloc 产出的缓冲按契约归调用方所有
+      let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
+      String::from_utf8_lossy(bytes).into_owned()
+    });
+    if !ptr.is_null() {
+      // SAFETY: NULL 分配器配对的 ghostty_free 归还缓冲
+      unsafe { ffi::ghostty_free(std::ptr::null(), ptr, len) };
+    }
+    // SAFETY: 句柄独占
+    unsafe { ffi::ghostty_formatter_free(formatter.as_ptr()) };
+    text.filter(|text| !text.is_empty())
+  }
+
+  // ---------- 搜索 / 选区手势句柄透出 ----------
+
+  pub(super) fn raw(&self) -> ffi::Terminal {
+    self.inner.as_ptr()
+  }
+
+  /// 设置明暗（CORE-25）：COLOR_SCHEME 查询应答与 2031 上报的输入。
+  pub(super) fn set_color_scheme_dark(&mut self, dark: bool) {
+    self.shared_mut().color_scheme_dark = dark;
+  }
+
+  /// 当前明暗值（变化检测用）。
+  pub(super) fn dark_scheme(&self) -> bool {
+    // SAFETY: shared 的别名纪律同 shared_mut：vt_write 期间 C 侧访问与
+    // 本读取不会重叠（调用方都在 &mut self 上下文里）。
+    unsafe { self.shared.as_ref().color_scheme_dark }
   }
 
   // ---------- 事件 ----------
@@ -376,6 +689,62 @@ impl Terminal {
   }
 }
 
+/// 一次性快照解码器（RS-06–11）：借调用方的字节缓冲，`Drop` 释放。
+/// 解码产出的终端归调用方所有，不随解码器释放。
+pub(super) struct SnapshotDecoder<'a> {
+  inner: ffi::SnapshotDecoder,
+  /// 解码器借用源缓冲直到释放：把生命周期钉在类型上。
+  source: std::marker::PhantomData<&'a [u8]>,
+}
+
+impl<'a> SnapshotDecoder<'a> {
+  /// 在快照字节上建解码器。
+  pub(super) fn new(snapshot: &'a [u8]) -> VtResult<Self> {
+    let mut decoder: ffi::SnapshotDecoder = std::ptr::null_mut();
+    // SAFETY: 快照缓冲借用至解码器释放（生命周期参数保证）。
+    let result = unsafe {
+      ffi::ghostty_snapshot_decoder_new_buf(
+        std::ptr::null(),
+        std::ptr::from_mut(&mut decoder),
+        snapshot.as_ptr(),
+        snapshot.len(),
+      )
+    };
+    check(result)?;
+    // SAFETY: 成功的 new_buf 返回独占的合法解码器。
+    Ok(Self {
+      inner: decoder,
+      source: std::marker::PhantomData,
+    })
+  }
+
+  /// 设解码器选项（只能在解码开始前）。
+  pub(super) fn set<T>(&self, option: ffi::SnapshotDecoderOption::Type, value: &T) -> VtResult<()> {
+    // SAFETY: 选项值类型由调用点按文档给定，借用期覆盖调用。
+    check(unsafe { ffi::ghostty_snapshot_decoder_set(self.inner, option, std::ptr::from_ref(value).cast()) })
+  }
+
+  /// 一次性解码整个快照。
+  pub(super) fn decode(&self) -> VtResult<Terminal> {
+    let mut raw: ffi::Terminal = std::ptr::null_mut();
+    // SAFETY: 出参在调用期内有效。
+    let result = unsafe { ffi::ghostty_snapshot_decoder_decode(self.inner, std::ptr::from_mut(&mut raw)) };
+    check(result)?;
+    if raw.is_null() {
+      return Err(VtError::OutOfMemory);
+    }
+    // SAFETY: 解码器成功产出的合法终端，本仓独占接管。
+    unsafe { Terminal::from_raw(raw) }
+  }
+}
+
+impl Drop for SnapshotDecoder<'_> {
+  fn drop(&mut self) {
+    // SAFETY: 解码器是一次性对象，无论成败都释放；成功产出的终端不随它释放。
+    unsafe { ffi::ghostty_snapshot_decoder_free(self.inner) };
+  }
+}
+
 impl Drop for Terminal {
   fn drop(&mut self) {
     // SAFETY: 句柄独占；free 后不会再有回调触碰 shared。
@@ -411,6 +780,12 @@ impl RenderState {
   pub(super) fn update(&mut self, terminal: &Terminal) -> VtResult<()> {
     let result = unsafe { ffi::ghostty_render_state_update(self.inner.as_ptr(), terminal.inner.as_ptr()) };
     check(result)
+  }
+
+  /// 渲染态的底层句柄（BSU 现场抓帧回调经 Shared 持有；生命周期与
+  /// RenderState 本体一致）。
+  pub(super) fn as_mut_ptr(&mut self) -> *mut ffi::RenderStateImpl {
+    self.inner.as_ptr()
   }
 
   /// 光标全量信息（形状/可见/闪烁）。
@@ -459,6 +834,31 @@ impl RenderState {
       _ => 0,
     }
   }
+
+  /// 脏档（RN-01）：0 全净（无需重画任何行）、1 局部（按行脏标记增量）、
+  /// 2 全脏（整屏重物化）。
+  pub(super) fn dirty_level(&self) -> u8 {
+    let mut level = 0u32;
+    // SAFETY: 出参在调用期内有效。
+    let result = unsafe {
+      ffi::ghostty_render_state_get(
+        self.inner.as_ptr(),
+        ffi::RenderStateData::DIRTY,
+        std::ptr::from_mut(&mut level).cast(),
+      )
+    };
+    if result == ffi::Result::SUCCESS {
+      level.min(2) as u8
+    } else {
+      2
+    }
+  }
+
+  /// 标记全部已画（RN-01）：物化完一帧后调用，脏行信息从此帧算起。
+  pub(super) fn clean(&mut self) {
+    // SAFETY: 句柄独占。
+    unsafe { ffi::ghostty_render_state_clean(self.inner.as_ptr()) };
+  }
 }
 
 impl Drop for RenderState {
@@ -504,6 +904,20 @@ impl RowIterator {
       )
     };
     check(result)
+  }
+
+  /// 当前行是否脏（RN-01 增量物化的行级判据）。
+  pub(super) fn dirty(&mut self) -> bool {
+    let mut dirty = false;
+    // SAFETY: 出参在调用期内有效。
+    let result = unsafe {
+      ffi::ghostty_render_state_row_get(
+        self.inner.as_ptr(),
+        ffi::RenderStateRowData::DIRTY,
+        std::ptr::from_mut(&mut dirty).cast(),
+      )
+    };
+    result == ffi::Result::SUCCESS && dirty
   }
 }
 
@@ -884,9 +1298,26 @@ pub(super) fn cell_wide(cell: ffi::Cell) -> VtResult<ffi::CellWide::Type> {
   cell_get(cell, ffi::CellData::WIDE)
 }
 
+/// 格的语义内容（OSC 133：输出 / 输入 / 提示符）。命令文本按它挑出 B–C
+/// 区间的输入格。注意不是 `CONTENT_TAG`——那是格的内容种类（码点 / 字素）。
+pub(super) fn cell_semantic_content(cell: ffi::Cell) -> VtResult<ffi::CellSemanticContent::Type> {
+  cell_get(cell, ffi::CellData::SEMANTIC_CONTENT)
+}
+
 pub(super) fn row_is_wrapped(row: ffi::Row) -> VtResult<bool> {
-  let mut value = MaybeUninit::<bool>::zeroed();
-  let result = unsafe { ffi::ghostty_row_get(row, ffi::RowData::WRAP, value.as_mut_ptr().cast()) };
+  row_get(row, ffi::RowData::WRAP)
+}
+
+/// 一行的语义提示种类（OSC 133）：无 / 提示符主行 / 提示符续行。注意与
+/// 回调事件用的 `SemanticPromptKind`（A/B/C/D）是两个枚举，只是值 1 碰巧
+/// 都叫「提示符」。
+pub(super) fn row_semantic_prompt(row: ffi::Row) -> VtResult<ffi::RowSemanticPrompt::Type> {
+  row_get(row, ffi::RowData::SEMANTIC_PROMPT)
+}
+
+fn row_get<T>(row: ffi::Row, tag: ffi::RowData::Type) -> VtResult<T> {
+  let mut value = MaybeUninit::<T>::zeroed();
+  let result = unsafe { ffi::ghostty_row_get(row, tag, value.as_mut_ptr().cast()) };
   check(result)?;
   Ok(unsafe { value.assume_init() }) // SAFETY: 成功后已写入
 }
@@ -931,6 +1362,8 @@ unsafe extern "C" fn cb_write_pty(_t: ffi::Terminal, ud: *mut c_void, data: *con
     // SAFETY: (data, len) 是核心借出的字节切片
     unsafe { std::slice::from_raw_parts(data, len) }.to_vec()
   };
+  // 核心自答的查询应答原样透传（ADR-060 步骤 1c）：不拦截、不重拼，也
+  // 不替核心补答它选择不应答的查询（无载荷的 kitty 探针由核心自行处置）
   shared.events.push(VtEvent::PtyWrite(data));
 }
 
@@ -973,10 +1406,17 @@ unsafe extern "C" fn cb_size(_t: ffi::Terminal, ud: *mut c_void, out: *mut ffi::
   }
 }
 
-/// 颜色方案应答（CSI ? 996 n）：固定无值（核心不应答），本仓不消费
-/// 系统明暗事件。
-unsafe extern "C" fn cb_color_scheme(_t: ffi::Terminal, _ud: *mut c_void, _out: *mut ffi::ColorScheme::Type) -> bool {
-  false
+/// 颜色方案应答（CSI ? 996 n，CORE-25）：按宿主设置的主题明暗回答。
+unsafe extern "C" fn cb_color_scheme(_t: ffi::Terminal, ud: *mut c_void, out: *mut ffi::ColorScheme::Type) -> bool {
+  let shared = unsafe { shared_from_userdata(ud) };
+  let scheme = if shared.color_scheme_dark {
+    ffi::ColorScheme::DARK
+  } else {
+    ffi::ColorScheme::LIGHT
+  };
+  // SAFETY: out 由核心提供，回调期间有效
+  unsafe { *out = scheme };
+  true
 }
 
 unsafe extern "C" fn cb_device_attributes(_t: ffi::Terminal, ud: *mut c_void, out: *mut ffi::DeviceAttributes) -> bool {
@@ -1022,9 +1462,98 @@ unsafe extern "C" fn cb_clipboard_write(_t: ffi::Terminal, ud: *mut c_void, writ
   }
 }
 
-unsafe extern "C" fn cb_render_hold(_t: ffi::Terminal, ud: *mut c_void, held: bool) {
+unsafe extern "C" fn cb_render_hold(t: ffi::Terminal, ud: *mut c_void, held: bool) {
   let shared = unsafe { shared_from_userdata(ud) };
+  // BSU 在回调现场抓帧（CORE-29）：此刻 BSU 之后的输出还没进核心，定格
+  // 的渲染态正是「稳定画面」。句柄由 GhosttyCore 构造后写入。
+  if held {
+    let render = shared.render.get();
+    if !render.is_null() {
+      // SAFETY: render 指向 GhosttyCore 持有的合法渲染态；回调期间
+      // vt_write 持有终端的独占借用，不会与安全侧的 render 借用重叠。
+      unsafe { ffi::ghostty_render_state_update(render, t) };
+    }
+  }
   shared.events.push(VtEvent::RenderHold(held));
+}
+
+unsafe extern "C" fn cb_pwd_changed(t: ffi::Terminal, ud: *mut c_void) {
+  let shared = unsafe { shared_from_userdata(ud) };
+  let pwd = unsafe { string_from_terminal(t, Data::PWD) };
+  shared.events.push(VtEvent::PwdChanged(pwd));
+}
+
+unsafe extern "C" fn cb_desktop_notification(
+  _t: ffi::Terminal,
+  ud: *mut c_void,
+  notification: *const ffi::TerminalDesktopNotification,
+) {
+  let shared = unsafe { shared_from_userdata(ud) };
+  // SAFETY: 核心保证回调期间载荷有效；字符串立即拷出
+  let raw = unsafe { &*notification };
+  let title = unsafe { raw.title.to_bytes() };
+  let body = unsafe { raw.body.to_bytes() };
+  shared.events.push(VtEvent::DesktopNotification {
+    title: String::from_utf8_lossy(title).into_owned(),
+    body: String::from_utf8_lossy(body).into_owned(),
+  });
+}
+
+unsafe extern "C" fn cb_progress_report(
+  _t: ffi::Terminal,
+  ud: *mut c_void,
+  report: *const ffi::TerminalProgressReport,
+) {
+  let shared = unsafe { shared_from_userdata(ud) };
+  // SAFETY: 核心保证回调期间载荷有效
+  let raw = unsafe { &*report };
+  let state = match raw.state {
+    ffi::TerminalProgressState::REMOVE => ProgressState::Remove,
+    ffi::TerminalProgressState::SET => ProgressState::Set,
+    ffi::TerminalProgressState::ERROR => ProgressState::Error,
+    ffi::TerminalProgressState::INDETERMINATE => ProgressState::Indeterminate,
+    _ => ProgressState::Pause,
+  };
+  let percent = u8::try_from(raw.progress).ok();
+  shared.events.push(VtEvent::ProgressReport { state, percent });
+}
+
+unsafe extern "C" fn cb_semantic_prompt(t: ffi::Terminal, ud: *mut c_void, event: *const ffi::TerminalSemanticPrompt) {
+  let shared = unsafe { shared_from_userdata(ud) };
+  // SAFETY: 核心保证回调期间载荷有效；字符串立即拷出
+  let raw = unsafe { &*event };
+  let kind = match raw.kind {
+    ffi::SemanticPromptKind::GHOSTTY_SEMANTIC_PROMPT_INPUT_START => SemanticKind::InputStart,
+    ffi::SemanticPromptKind::GHOSTTY_SEMANTIC_PROMPT_OUTPUT_START => SemanticKind::OutputStart,
+    ffi::SemanticPromptKind::GHOSTTY_SEMANTIC_PROMPT_COMMAND_END => SemanticKind::CommandEnd,
+    _ => SemanticKind::PromptStart,
+  };
+  let command = unsafe { raw.command.to_bytes() };
+  let exit_code = raw.has_exit_code.then_some(raw.exit_code);
+  // 行号在回调现场读（事件发生时的光标与历史长度）：滚动历史 + 光标行
+  let mut scrollback: usize = 0;
+  let mut cursor_y: u16 = 0;
+  // SAFETY: 出参在调用期内有效；t 是触发回调的合法终端。
+  unsafe {
+    let r1 = ffi::ghostty_terminal_get(t, Data::SCROLLBACK_ROWS, std::ptr::from_mut(&mut scrollback).cast());
+    let r2 = ffi::ghostty_terminal_get(t, Data::CURSOR_Y, std::ptr::from_mut(&mut cursor_y).cast());
+    if r1 != ffi::Result::SUCCESS || r2 != ffi::Result::SUCCESS {
+      scrollback = 0;
+      cursor_y = 0;
+    }
+  }
+  let row = scrollback + usize::from(cursor_y);
+  shared.events.push(VtEvent::SemanticPrompt(SemanticPromptEvent {
+    kind,
+    row,
+    command: String::from_utf8_lossy(command).into_owned(),
+    exit_code,
+  }));
+}
+
+unsafe extern "C" fn cb_reset(_t: ffi::Terminal, ud: *mut c_void) {
+  let shared = unsafe { shared_from_userdata(ud) };
+  shared.events.push(VtEvent::Reset);
 }
 
 // ---------- 进程级系统钩子：PNG 解码 ----------
@@ -1155,6 +1684,652 @@ fn decode_png_rgba(png: &[u8]) -> Option<image::RgbaImage> {
   Some(reader.decode().ok()?.into_rgba8())
 }
 
+// ---------- 输入编码器（ADR-078，CORE-01–10） ----------
+
+/// libghostty-vt KeyEncoder + KeyEvent：按键 → 终端字节，模式从核心同步
+/// （kitty 协议全 flag、modifyOtherKeys、DECCKM 都是核心原生）。
+pub(super) struct KeyEncoder {
+  encoder: NonNull<ffi::KeyEncoderImpl>,
+  event: NonNull<ffi::KeyEventImpl>,
+  /// set_utf8 只借用调用方文本到 encode 结束；编码期间持有，调用后置空。
+  text_pin: std::ffi::CString,
+}
+
+impl KeyEncoder {
+  pub(super) fn new() -> VtResult<Self> {
+    let mut encoder: ffi::KeyEncoder = std::ptr::null_mut();
+    // SAFETY: 出参指针在调用期内有效；成功返回非空句柄。
+    let result = unsafe { ffi::ghostty_key_encoder_new(std::ptr::null(), std::ptr::from_mut(&mut encoder)) };
+    check(result)?;
+    let mut event: ffi::KeyEvent = std::ptr::null_mut();
+    // SAFETY: 同上。
+    let result = unsafe { ffi::ghostty_key_event_new(std::ptr::null(), std::ptr::from_mut(&mut event)) };
+    if result != ffi::Result::SUCCESS {
+      // SAFETY: encoder 是刚建好的合法句柄
+      unsafe { ffi::ghostty_key_encoder_free(encoder) };
+      return Err(vt_error(result, 0));
+    }
+    Ok(Self {
+      // SAFETY: 同上
+      encoder: unsafe { NonNull::new_unchecked(encoder) },
+      // SAFETY: 同上
+      event: unsafe { NonNull::new_unchecked(event) },
+      text_pin: std::ffi::CString::default(),
+    })
+  }
+
+  /// 从终端当前状态同步编码选项（键盘协议 flags、DECCKM、modifyOtherKeys、
+  /// backspace 等），再叠宿主的 option_as_alt（库不随终端状态推断它）。
+  pub(super) fn sync(&mut self, terminal: &Terminal, option_as_alt: bool) -> VtResult<()> {
+    // SAFETY: 句柄都来自本仓封装，调用期内有效。
+    let result = unsafe { ffi::ghostty_key_encoder_set_from_terminal(self.encoder.as_ptr(), terminal.inner.as_ptr()) };
+    check(result)?;
+    let mode = if option_as_alt {
+      ffi::OptionAsAlt::TRUE
+    } else {
+      ffi::OptionAsAlt::FALSE
+    };
+    // SAFETY: 选项值是枚举，借用至调用返回。
+    let result = unsafe {
+      ffi::ghostty_key_encoder_set(
+        self.encoder.as_ptr(),
+        ffi::KeyEncoderOption::GHOSTTY_KEY_ENCODER_OPT_MACOS_OPTION_AS_ALT,
+        std::ptr::from_ref(&mode).cast(),
+      )
+    };
+    check(result)
+  }
+
+  /// 按键事件 → 字节。`None` = 该事件不产生输出。
+  pub(super) fn encode(
+    &mut self,
+    action: ffi::KeyAction::Type,
+    key: ffi::Key::Type,
+    mods: ffi::Mods,
+    consumed_mods: ffi::Mods,
+    text: Option<&str>,
+    unshifted: u32,
+  ) -> VtResult<Option<Vec<u8>>> {
+    let event = self.event.as_ptr();
+    let encoder = self.encoder.as_ptr();
+    // SAFETY: 以下 setter 只写事件自身字段，指针在调用期内有效。
+    unsafe {
+      ffi::ghostty_key_event_set_action(event, action);
+      ffi::ghostty_key_event_set_key(event, key);
+      ffi::ghostty_key_event_set_mods(event, mods);
+      ffi::ghostty_key_event_set_consumed_mods(event, consumed_mods);
+      ffi::ghostty_key_event_set_composing(event, false);
+      ffi::ghostty_key_event_set_unshifted_codepoint(event, unshifted);
+    }
+    // 文本指针必须活到 encode 调用：CString 保底 + encode 后清除。打字
+    // 路径不产生内嵌 NUL；真出现时保留首段（NUL 是字符边界，前缀仍是
+    // 合法 UTF-8）并记日志——静默清空会把「带文本的按键」编码成裸键
+    match text {
+      Some(text) => {
+        self.text_pin = std::ffi::CString::new(text).unwrap_or_else(|error| {
+          let nul = error.nul_position();
+          log::warn!(target: "ghostty", "key text contains NUL, truncated at {nul}");
+          std::ffi::CString::new(&text[..nul]).expect("NUL 前缀不再含 NUL")
+        });
+      }
+      None => self.text_pin = std::ffi::CString::default(),
+    }
+    let utf8 = ffi::String {
+      ptr: self.text_pin.as_ptr().cast(),
+      len: self.text_pin.as_bytes().len(),
+    };
+    // SAFETY: utf8 指向本结构的缓冲，encode 调用期内有效。
+    unsafe { ffi::ghostty_key_event_set_utf8(event, utf8) };
+
+    let mut stack = [0u8; 128];
+    let bytes = encode_with_grow(&mut stack, |buf, len, written| unsafe {
+      ffi::ghostty_key_encoder_encode(encoder, event, buf, len, written)
+    });
+    // 文本借用到此结束：重置缓冲避免残留
+    self.text_pin = std::ffi::CString::default();
+    // SAFETY: 空串指针合法。
+    unsafe {
+      ffi::ghostty_key_event_set_utf8(
+        event,
+        ffi::String {
+          ptr: std::ptr::null(),
+          len: 0,
+        },
+      );
+    }
+    bytes
+  }
+}
+
+impl Drop for KeyEncoder {
+  fn drop(&mut self) {
+    // SAFETY: 句柄独占
+    unsafe {
+      ffi::ghostty_key_event_free(self.event.as_ptr());
+      ffi::ghostty_key_encoder_free(self.encoder.as_ptr());
+    }
+  }
+}
+
+/// libghostty-vt MouseEncoder + MouseEvent：指针手势 → 上报字节，模式与
+/// 格式从核心同步（CORE-07）。
+pub(super) struct MouseEncoder {
+  encoder: NonNull<ffi::MouseEncoderImpl>,
+  event: NonNull<ffi::MouseEventImpl>,
+}
+
+impl MouseEncoder {
+  pub(super) fn new() -> VtResult<Self> {
+    let mut encoder: ffi::MouseEncoder = std::ptr::null_mut();
+    // SAFETY: 出参指针在调用期内有效。
+    let result = unsafe { ffi::ghostty_mouse_encoder_new(std::ptr::null(), std::ptr::from_mut(&mut encoder)) };
+    check(result)?;
+    let mut event: ffi::MouseEvent = std::ptr::null_mut();
+    // SAFETY: 同上。
+    let result = unsafe { ffi::ghostty_mouse_event_new(std::ptr::null(), std::ptr::from_mut(&mut event)) };
+    if result != ffi::Result::SUCCESS {
+      // SAFETY: encoder 是刚建好的合法句柄
+      unsafe { ffi::ghostty_mouse_encoder_free(encoder) };
+      return Err(vt_error(result, 0));
+    }
+    let this = Self {
+      // SAFETY: 成功调用返回非空句柄
+      encoder: unsafe { NonNull::new_unchecked(encoder) },
+      // SAFETY: 同上
+      event: unsafe { NonNull::new_unchecked(event) },
+    };
+    // 动作移动按格去重（xterm 惯例：每格一份上报）
+    let track = true;
+    // SAFETY: 选项值是 bool。
+    unsafe {
+      ffi::ghostty_mouse_encoder_set(
+        this.encoder.as_ptr(),
+        ffi::MouseEncoderOption::GHOSTTY_MOUSE_ENCODER_OPT_TRACK_LAST_CELL,
+        std::ptr::from_ref(&track).cast(),
+      )
+    };
+    Ok(this)
+  }
+
+  /// 从终端同步上报模式与格式；几何（屏幕/格像素）由宿主显式给出。
+  pub(super) fn sync(
+    &mut self,
+    terminal: &Terminal,
+    size: ffi::MouseEncoderSize,
+    any_button_pressed: bool,
+  ) -> VtResult<()> {
+    // SAFETY: 各句柄/指针在调用期内有效。
+    unsafe {
+      ffi::ghostty_mouse_encoder_set_from_terminal(self.encoder.as_ptr(), terminal.inner.as_ptr());
+      ffi::ghostty_mouse_encoder_set(
+        self.encoder.as_ptr(),
+        ffi::MouseEncoderOption::GHOSTTY_MOUSE_ENCODER_OPT_SIZE,
+        std::ptr::from_ref(&size).cast(),
+      );
+      ffi::ghostty_mouse_encoder_set(
+        self.encoder.as_ptr(),
+        ffi::MouseEncoderOption::GHOSTTY_MOUSE_ENCODER_OPT_ANY_BUTTON_PRESSED,
+        std::ptr::from_ref(&any_button_pressed).cast(),
+      );
+    }
+    Ok(())
+  }
+
+  /// 指针事件 → 字节。`None` = 该事件按当前协议无需上报。
+  pub(super) fn encode(
+    &mut self,
+    action: ffi::MouseAction::Type,
+    button: Option<ffi::MouseButton::Type>,
+    mods: ffi::Mods,
+    x: f64,
+    y: f64,
+  ) -> VtResult<Option<Vec<u8>>> {
+    let event = self.event.as_ptr();
+    // SAFETY: 事件字段 setter 与 encode 的指针在调用期内有效。
+    unsafe {
+      ffi::ghostty_mouse_event_set_action(event, action);
+      match button {
+        Some(button) => {
+          ffi::ghostty_mouse_event_set_button(event, button);
+        }
+        None => {
+          ffi::ghostty_mouse_event_clear_button(event);
+        }
+      }
+      ffi::ghostty_mouse_event_set_mods(event, mods);
+      ffi::ghostty_mouse_event_set_position(
+        event,
+        ffi::MousePosition {
+          x: x as f32,
+          y: y as f32,
+        },
+      );
+    }
+    let mut stack = [0u8; 64];
+    encode_with_grow(&mut stack, |buf, len, written| unsafe {
+      ffi::ghostty_mouse_encoder_encode(self.encoder.as_ptr(), event, buf, len, written)
+    })
+  }
+}
+
+impl Drop for MouseEncoder {
+  fn drop(&mut self) {
+    // SAFETY: 句柄独占
+    unsafe {
+      ffi::ghostty_mouse_event_free(self.event.as_ptr());
+      ffi::ghostty_mouse_encoder_free(self.encoder.as_ptr());
+    }
+  }
+}
+
+/// 两段式缓冲编码的共用形状（vt.rs 子代理 B3）：`call` 用给定的缓冲执行
+/// 一次 C 调用并回写实际长度；缓冲不够时按 C 侧回带的容量扩容重试一次。
+/// `None` = 成功但 0 字节（该事件按当前协议无需上报）；失败向上抛——
+/// 调用方要能把「编码失败」与「无需上报」分开。
+fn encode_with_grow(
+  stack: &mut [u8],
+  mut call: impl FnMut(*mut u8, usize, &mut usize) -> ffi::Result::Type,
+) -> VtResult<Option<Vec<u8>>> {
+  let mut written = 0usize;
+  // SAFETY: 由各调用点保证缓冲与出参在调用期内有效。
+  let result = call(stack.as_mut_ptr(), stack.len(), &mut written);
+  match result {
+    ffi::Result::SUCCESS => return Ok((written > 0).then(|| stack[..written].to_vec())),
+    ffi::Result::OUT_OF_SPACE if written > 0 => {}
+    code => return Err(vt_error(code, written)),
+  }
+  let needed = written;
+  let mut grown = vec![0u8; needed];
+  // SAFETY: 同上；缓冲按回带容量分配。
+  let retry = call(grown.as_mut_ptr(), grown.len(), &mut written);
+  check_with(retry, written)?;
+  grown.truncate(written);
+  Ok((written > 0).then_some(grown))
+}
+
+/// 粘贴编码（CORE-09）：ghostty_paste_encode 按 bracketed 包裹并净化控制
+/// 字节。注意库会原地修改输入数据，喂拷贝。
+pub(super) fn paste_encode(text: &str, bracketed: bool) -> VtResult<Vec<u8>> {
+  if text.is_empty() {
+    return Ok(Vec::new());
+  }
+  let mut stack = [0u8; 256];
+  // 库会原地改写输入：每一趟都重新喂原文本的拷贝
+  let mut input = Vec::new();
+  let encoded = encode_with_grow(&mut stack, |buf, len, written| {
+    input = text.as_bytes().to_vec();
+    unsafe { ffi::ghostty_paste_encode(input.as_mut_ptr().cast(), input.len(), bracketed, buf, len, written) }
+  })?;
+  Ok(encoded.unwrap_or_default())
+}
+
+/// 焦点上报编码（CORE-10）：`\x1b[I` / `\x1b[O`。
+pub(super) fn focus_encode(gained: bool) -> VtResult<Option<Vec<u8>>> {
+  let event = if gained {
+    ffi::FocusEvent::GHOSTTY_FOCUS_GAINED
+  } else {
+    ffi::FocusEvent::GHOSTTY_FOCUS_LOST
+  };
+  let mut stack = [0u8; 8];
+  encode_with_grow(&mut stack, |buf, len, written| unsafe {
+    ffi::ghostty_focus_encode(event, buf, len, written)
+  })
+}
+
+/// 明暗上报编码（CORE-25）：模式 2031 开启时主题变化主动写回。
+pub(super) fn color_scheme_report(dark: bool) -> VtResult<Vec<u8>> {
+  let scheme = if dark {
+    ffi::ColorScheme::DARK
+  } else {
+    ffi::ColorScheme::LIGHT
+  };
+  let mut stack = [0u8; 16];
+  let encoded = encode_with_grow(&mut stack, |buf, len, written| unsafe {
+    ffi::ghostty_color_scheme_report_encode(scheme, buf, len, written)
+  })?;
+  Ok(encoded.unwrap_or_default())
+}
+
+// ---------- 核心搜索（ADR-078，CORE-16/17） ----------
+
+/// libghostty-vt Search 的仓内封装：字面量搜索（ASCII 字母不区分大小写），
+/// feed/tick 分帧推进。本仓只用它拿「全部匹配」的列表，导航与高亮归
+/// 适配层（核心的选中项不碰：`SearchScroll::NONE` 下选中也滚视口）。
+pub(super) struct CoreSearch {
+  inner: NonNull<ffi::SearchImpl>,
+}
+
+impl Drop for CoreSearch {
+  fn drop(&mut self) {
+    // SAFETY: 句柄独占，释放一次。
+    unsafe { ffi::ghostty_search_free(self.inner.as_ptr()) };
+  }
+}
+
+impl CoreSearch {
+  pub(super) fn new(terminal: &Terminal) -> VtResult<Self> {
+    let mut raw: ffi::Search = std::ptr::null_mut();
+    // SAFETY: 出参指针在调用期内有效；成功返回非空句柄。
+    let result =
+      unsafe { ffi::ghostty_search_new(std::ptr::null(), std::ptr::from_mut(&mut raw), terminal.inner.as_ptr()) };
+    check(result)?;
+    let this = Self {
+      // SAFETY: 同上
+      inner: unsafe { NonNull::new_unchecked(raw) },
+    };
+    // 命中不自动滚视口：滚动决策归本仓（视口对齐到视口中部等口径）
+    let none = ffi::SearchScroll::NONE;
+    // SAFETY: 选项值是枚举。
+    unsafe {
+      ffi::ghostty_search_set(
+        this.inner.as_ptr(),
+        ffi::SearchOption::GHOSTTY_SEARCH_OPT_SELECT_SCROLL,
+        std::ptr::from_ref(&none).cast(),
+      )
+    };
+    Ok(this)
+  }
+
+  /// 设置搜索词（字面匹配，ASCII 字母不区分大小写）。空词清除。
+  pub(super) fn set_needle(&mut self, needle: Option<&str>) {
+    let mut owned = needle.map(str::as_bytes).map(Vec::from);
+    let string = owned.as_mut().map(|bytes| ffi::String {
+      ptr: bytes.as_mut_ptr().cast(),
+      len: bytes.len(),
+    });
+    // SAFETY: string 借用至调用返回（set 会拷贝字节）。
+    unsafe {
+      ffi::ghostty_search_set(
+        self.inner.as_ptr(),
+        ffi::SearchOption::GHOSTTY_SEARCH_OPT_NEEDLE,
+        string.map_or(std::ptr::null(), |s| std::ptr::from_ref(&s).cast()),
+      );
+    }
+  }
+
+  /// 读终端推进搜索（有界工作量，不持锁语义由调用方保证）。失败向上抛：
+  /// 核心不可用与「没有命中」不能合流。
+  pub(super) fn feed(&mut self) -> VtResult<()> {
+    // SAFETY: 句柄独占。
+    check(unsafe { ffi::ghostty_search_feed(self.inner.as_ptr()) })
+  }
+
+  /// 纯计算推进（不读终端），返回推进后的状态。失败向上抛：默认值
+  /// COMPLETE 会把「核心已失效」伪装成「已收敛」，匹配列表随之残缺。
+  pub(super) fn tick(&mut self) -> VtResult<ffi::SearchStatus::Type> {
+    let mut status = ffi::SearchStatus::COMPLETE;
+    // SAFETY: 出参在调用期内有效。
+    check(unsafe { ffi::ghostty_search_tick(self.inner.as_ptr(), std::ptr::from_mut(&mut status)) })?;
+    Ok(status)
+  }
+
+  /// 全部匹配的列表（两段式 SelectionBuffer）。读失败向上抛：调用方要
+  /// 把「核心查询失败」与「没有命中」分开处理。
+  pub(super) fn matches(&mut self) -> VtResult<Vec<ffi::Selection>> {
+    let mut query = ffi::SelectionBuffer {
+      ptr: std::ptr::null_mut(),
+      cap: 0,
+      len: 0,
+    };
+    // SAFETY: 空缓冲查询所需容量。
+    let code = unsafe {
+      ffi::ghostty_search_get(
+        self.inner.as_ptr(),
+        ffi::SearchData::MATCHES,
+        std::ptr::from_mut(&mut query).cast(),
+      )
+    };
+    // 头文件契约：空缓冲查容量，缓冲不够时回 OUT_OF_SPACE 并把所需
+    // 容量写进 len——这是协议的一部分，不是失败
+    if code != ffi::Result::SUCCESS && code != ffi::Result::OUT_OF_SPACE {
+      return Err(vt_error(code, query.len));
+    }
+    if query.len == 0 {
+      return Ok(Vec::new());
+    }
+    let mut selections = vec![ffi::Selection::default(); query.len];
+    query = ffi::SelectionBuffer {
+      ptr: selections.as_mut_ptr(),
+      cap: selections.len(),
+      len: 0,
+    };
+    // SAFETY: 缓冲按回带容量分配。
+    check_with(
+      unsafe {
+        ffi::ghostty_search_get(
+          self.inner.as_ptr(),
+          ffi::SearchData::MATCHES,
+          std::ptr::from_mut(&mut query).cast(),
+        )
+      },
+      query.len,
+    )?;
+    selections.truncate(query.len);
+    Ok(selections)
+  }
+}
+
+// ---------- 选区手势（ADR-078，CORE-11–15） ----------
+
+/// libghostty-vt Selection gesture：指针手势 → 核心选区。press 事件按
+/// 本仓的 SelectionKind 配置行为（cell/word/line/矩形）。
+pub(super) struct SelectionGesture {
+  gesture: NonNull<ffi::SelectionGestureImpl>,
+  press: NonNull<ffi::SelectionGestureEventImpl>,
+  drag: NonNull<ffi::SelectionGestureEventImpl>,
+  tick: NonNull<ffi::SelectionGestureEventImpl>,
+  release: NonNull<ffi::SelectionGestureEventImpl>,
+}
+
+impl SelectionGesture {
+  pub(super) fn new() -> VtResult<Self> {
+    let mut gesture: ffi::SelectionGesture = std::ptr::null_mut();
+    // SAFETY: 出参指针在调用期内有效。
+    let result = unsafe { ffi::ghostty_selection_gesture_new(std::ptr::null(), std::ptr::from_mut(&mut gesture)) };
+    if result != ffi::Result::SUCCESS {
+      return Err(vt_error(result, 0));
+    }
+    let mut press: ffi::SelectionGestureEvent = std::ptr::null_mut();
+    let mut drag: ffi::SelectionGestureEvent = std::ptr::null_mut();
+    let mut tick: ffi::SelectionGestureEvent = std::ptr::null_mut();
+    let mut release: ffi::SelectionGestureEvent = std::ptr::null_mut();
+    // SAFETY: 四个事件句柄的出参在调用期内有效。
+    let result = unsafe {
+      ffi::ghostty_selection_gesture_event_new(
+        std::ptr::null(),
+        std::ptr::from_mut(&mut press),
+        ffi::SelectionGestureEventType::PRESS,
+      ) | ffi::ghostty_selection_gesture_event_new(
+        std::ptr::null(),
+        std::ptr::from_mut(&mut drag),
+        ffi::SelectionGestureEventType::DRAG,
+      ) | ffi::ghostty_selection_gesture_event_new(
+        std::ptr::null(),
+        std::ptr::from_mut(&mut tick),
+        ffi::SelectionGestureEventType::AUTOSCROLL_TICK,
+      ) | ffi::ghostty_selection_gesture_event_new(
+        std::ptr::null(),
+        std::ptr::from_mut(&mut release),
+        ffi::SelectionGestureEventType::RELEASE,
+      )
+    };
+    if result != ffi::Result::SUCCESS {
+      // SAFETY: 按位或短路可能只建了部分句柄，null 检查后释放
+      unsafe {
+        for handle in [press, drag, tick, release] {
+          if !handle.is_null() {
+            ffi::ghostty_selection_gesture_event_free(handle);
+          }
+        }
+        ffi::ghostty_selection_gesture_free(gesture, std::ptr::null_mut());
+      }
+      return Err(vt_error(result, 0));
+    }
+    Ok(Self {
+      // SAFETY: 成功调用返回非空句柄
+      gesture: unsafe { NonNull::new_unchecked(gesture) },
+      // SAFETY: 同上
+      press: unsafe { NonNull::new_unchecked(press) },
+      // SAFETY: 同上
+      drag: unsafe { NonNull::new_unchecked(drag) },
+      // SAFETY: 同上
+      tick: unsafe { NonNull::new_unchecked(tick) },
+      // SAFETY: 同上
+      release: unsafe { NonNull::new_unchecked(release) },
+    })
+  }
+
+  /// 按下：ref 是指针下的格、position 是表面像素位置（nsgo 同款两者都
+  /// 给），kind 决定行为档。
+  pub(super) fn press(
+    &mut self,
+    terminal: &Terminal,
+    r: ffi::GridRef,
+    position: ffi::SurfacePosition,
+    kind: crate::SelectionKind,
+  ) -> VtResult<Option<ffi::Selection>> {
+    let behaviors = ffi::SelectionGestureBehaviors {
+      single_click: match kind {
+        crate::SelectionKind::Word => ffi::SelectionGestureBehavior::WORD,
+        crate::SelectionKind::Line => ffi::SelectionGestureBehavior::LINE,
+        _ => ffi::SelectionGestureBehavior::CELL,
+      },
+      double_click: ffi::SelectionGestureBehavior::WORD,
+      triple_click: ffi::SelectionGestureBehavior::LINE,
+    };
+    // SAFETY: 选项值在调用期内有效。rectangle 不是 press 的合法选项
+    // （头文件：只对 DRAG / AUTOSCROLL_TICK 有效），矩形由 drag 承担。
+    unsafe {
+      ffi::ghostty_selection_gesture_event_set(
+        self.press.as_ptr(),
+        ffi::SelectionGestureEventOption::GHOSTTY_SELECTION_GESTURE_EVENT_OPT_BEHAVIORS,
+        std::ptr::from_ref(&behaviors).cast(),
+      );
+      ffi::ghostty_selection_gesture_event_set(
+        self.press.as_ptr(),
+        ffi::SelectionGestureEventOption::GHOSTTY_SELECTION_GESTURE_EVENT_OPT_REF,
+        std::ptr::from_ref(&r).cast(),
+      );
+      ffi::ghostty_selection_gesture_event_set(
+        self.press.as_ptr(),
+        ffi::SelectionGestureEventOption::GHOSTTY_SELECTION_GESTURE_EVENT_OPT_POSITION,
+        std::ptr::from_ref(&position).cast(),
+      );
+    }
+    self.apply(terminal, self.press.as_ptr())
+  }
+
+  /// 拖拽：geometry 是视口像素几何（边缘自动滚动判定用，CORE-12）。
+  pub(super) fn drag(
+    &mut self,
+    terminal: &Terminal,
+    r: ffi::GridRef,
+    position: ffi::SurfacePosition,
+    geometry: ffi::SelectionGestureGeometry,
+    rectangle: bool,
+  ) -> VtResult<Option<ffi::Selection>> {
+    // SAFETY: 选项值在调用期内有效。
+    unsafe {
+      ffi::ghostty_selection_gesture_event_set(
+        self.drag.as_ptr(),
+        ffi::SelectionGestureEventOption::GHOSTTY_SELECTION_GESTURE_EVENT_OPT_REF,
+        std::ptr::from_ref(&r).cast(),
+      );
+      ffi::ghostty_selection_gesture_event_set(
+        self.drag.as_ptr(),
+        ffi::SelectionGestureEventOption::GHOSTTY_SELECTION_GESTURE_EVENT_OPT_POSITION,
+        std::ptr::from_ref(&position).cast(),
+      );
+      ffi::ghostty_selection_gesture_event_set(
+        self.drag.as_ptr(),
+        ffi::SelectionGestureEventOption::GHOSTTY_SELECTION_GESTURE_EVENT_OPT_GEOMETRY,
+        std::ptr::from_ref(&geometry).cast(),
+      );
+      ffi::ghostty_selection_gesture_event_set(
+        self.drag.as_ptr(),
+        ffi::SelectionGestureEventOption::GHOSTTY_SELECTION_GESTURE_EVENT_OPT_RECTANGLE,
+        std::ptr::from_ref(&rectangle).cast(),
+      );
+    }
+    self.apply(terminal, self.drag.as_ptr())
+  }
+
+  /// 松开。release 不产出选区（库语义：只更新手势状态）。
+  pub(super) fn release(&mut self, terminal: &Terminal, r: Option<ffi::GridRef>) -> VtResult<()> {
+    let mut held = r;
+    // SAFETY: 选项值在调用期内有效。
+    unsafe {
+      ffi::ghostty_selection_gesture_event_set(
+        self.release.as_ptr(),
+        ffi::SelectionGestureEventOption::GHOSTTY_SELECTION_GESTURE_EVENT_OPT_REF,
+        held
+          .as_mut()
+          .map_or(std::ptr::null(), |held| std::ptr::from_ref(held).cast()),
+      );
+      ffi::ghostty_selection_gesture_event(
+        self.gesture.as_ptr(),
+        terminal.inner.as_ptr(),
+        self.release.as_ptr(),
+        std::ptr::null_mut(),
+      );
+    }
+    Ok(())
+  }
+
+  /// 手势事件句柄透出（边缘自动滚动 tick 的原生入口走这条句柄）。
+  pub(super) fn tick_event(&self) -> *mut ffi::SelectionGestureEventImpl {
+    self.tick.as_ptr()
+  }
+
+  /// 手势句柄透出（状态读取的 get 调用用）。
+  pub(super) fn handle(&self) -> ffi::SelectionGesture {
+    self.gesture.as_ptr()
+  }
+
+  pub(super) fn reset(&mut self, terminal: &Terminal) {
+    // SAFETY: 句柄配对。
+    unsafe { ffi::ghostty_selection_gesture_reset(self.gesture.as_ptr(), terminal.inner.as_ptr()) };
+  }
+
+  fn apply(
+    &mut self,
+    terminal: &Terminal,
+    event: *mut ffi::SelectionGestureEventImpl,
+  ) -> VtResult<Option<ffi::Selection>> {
+    let mut selection = ffi::Selection::default();
+    // SAFETY: 手势/终端/事件句柄与出参在调用期内有效。
+    let result = unsafe {
+      ffi::ghostty_selection_gesture_event(
+        self.gesture.as_ptr(),
+        terminal.inner.as_ptr(),
+        event,
+        std::ptr::from_mut(&mut selection),
+      )
+    };
+    if result == ffi::Result::SUCCESS {
+      Ok(Some(selection))
+    } else if result == ffi::Result::NO_VALUE {
+      Ok(None)
+    } else {
+      Err(vt_error(result, 0))
+    }
+  }
+}
+
+impl Drop for SelectionGesture {
+  fn drop(&mut self) {
+    // SAFETY: 手势字段声明在 terminal 之后，Drop 时核心句柄已释放——
+    // 按库契约传 NULL（终端先释放后跟踪引用已随页存储回收）。
+    unsafe {
+      ffi::ghostty_selection_gesture_free(self.gesture.as_ptr(), std::ptr::null_mut());
+      ffi::ghostty_selection_gesture_event_free(self.press.as_ptr());
+      ffi::ghostty_selection_gesture_event_free(self.drag.as_ptr());
+      ffi::ghostty_selection_gesture_event_free(self.tick.as_ptr());
+      ffi::ghostty_selection_gesture_event_free(self.release.as_ptr());
+    }
+  }
+}
+
 // ---------- 中性小类型 ----------
 
 /// 终端模式（值 + DEC/ANSI 类别位）。u16 的第 15 位标 ANSI，与上游一致。
@@ -1164,7 +2339,7 @@ pub(super) struct Mode(pub ffi::Mode);
 impl Mode {
   const ANSI_BIT: ffi::Mode = 1 << 15;
 
-  const fn new(v: ffi::Mode, ansi: bool) -> Self {
+  pub(super) const fn new(v: ffi::Mode, ansi: bool) -> Self {
     Self((v & 0x7fff) | if ansi { Self::ANSI_BIT } else { 0 })
   }
 
@@ -1174,14 +2349,14 @@ impl Mode {
   pub(super) const BUTTON_MOUSE: Self = Self::new(1002, false);
   pub(super) const ANY_MOUSE: Self = Self::new(1003, false);
   pub(super) const FOCUS_EVENT: Self = Self::new(1004, false);
-  pub(super) const UTF8_MOUSE: Self = Self::new(1005, false);
-  pub(super) const SGR_MOUSE: Self = Self::new(1006, false);
   pub(super) const ALT_SCROLL: Self = Self::new(1007, false);
   pub(super) const ALT_SCREEN: Self = Self::new(1047, false);
   pub(super) const ALT_SCREEN_SAVE: Self = Self::new(1049, false);
   pub(super) const BRACKETED_PASTE: Self = Self::new(2004, false);
   pub(super) const SYNC_OUTPUT: Self = Self::new(2026, false);
   pub(super) const GRAPHEME_CLUSTER: Self = Self::new(2027, false);
+  /// 明暗上报（CORE-25 的 2031）。
+  pub(super) const REPORT_COLOR_SCHEME: Self = Self::new(2031, false);
 }
 
 /// 滚动视口指令。

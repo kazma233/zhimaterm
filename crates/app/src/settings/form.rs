@@ -22,9 +22,9 @@ use gpui::{
 };
 
 use crate::settings::{
-  DEFAULT_SCROLLING_HISTORY, MAX_SCROLLING_HISTORY, MAX_UI_FONT_SIZE, MIN_UI_FONT_SIZE, SettingsValues,
-  validate_font_features, validate_font_size, validate_local_shell, validate_local_workdir, validate_scrolling_history,
-  validate_text_editor, validate_ui_font_size,
+  DEFAULT_SCROLLING_HISTORY, MAX_SCROLLING_HISTORY, MAX_UI_FONT_SIZE, MIN_UI_FONT_SIZE, PaddingColorMode,
+  SettingsValues, validate_font_features, validate_font_size, validate_local_shell, validate_local_workdir,
+  validate_minimum_contrast, validate_scrolling_history, validate_text_editor, validate_ui_font_size,
 };
 use zhimaterm_session::agent_hook::AgentHookTool;
 use zhimaterm_session::agent_hook_install::{HookInstallState, HookIntegrationStatus};
@@ -78,6 +78,8 @@ pub enum DropdownField {
   Shell,
   /// 文本编辑器档位（ADR-055）：路径点击的打开目标，立即生效。
   Editor,
+  /// 留白底色（UX-25–31）：终端四周留白画什么颜色，应用后立即生效。
+  Padding,
 }
 
 impl DropdownField {
@@ -88,6 +90,7 @@ impl DropdownField {
       Self::Interface => "ui-font-select-popover",
       Self::Shell => "shell-select-popover",
       Self::Editor => "editor-select-popover",
+      Self::Padding => "padding-select-popover",
     }
   }
 }
@@ -279,6 +282,8 @@ pub struct SettingsForm {
   ui_size: Entity<TextInput>,
   /// 滚动历史上限（行数，ADR-035）
   history: Entity<TextInput>,
+  /// 最小对比度（UX-18–24）：1 = 关闭，范围 1.0–21.0
+  minimum_contrast: Entity<TextInput>,
   /// 连字开关（ADR-059）：默认开 = 保持默认渲染行为
   ligatures: bool,
   /// 手输 OpenType 字体特性（ADR-059，「tag value」对，逗号分隔）
@@ -323,6 +328,8 @@ pub struct SettingsForm {
   interface: DropdownState,
   shell: DropdownState,
   editor: DropdownState,
+  /// 留白底色（UX-25–31）：三选一的下拉，同机制复用
+  padding: DropdownState,
   /// 终端核心：图标单选（ADR-060），点击即改表单值，生效仍由「应用」触发
   terminal_backend: BackendKind,
   /// 展开着的下拉：单值即互斥（同一时间最多一个）
@@ -351,6 +358,7 @@ pub struct SettingsForm {
   /// Enter 裁决共用。
   interface_dropdown_focus: FocusHandle,
   terminal_dropdown_focus: FocusHandle,
+  padding_dropdown_focus: FocusHandle,
   shell_dropdown_focus: FocusHandle,
   editor_dropdown_focus: FocusHandle,
   ligatures_focus: FocusHandle,
@@ -405,6 +413,7 @@ impl SettingsForm {
     let size = make("终端字号", &font::DEFAULT_FONT_SIZE.to_string(), cx);
     let ui_size = make("界面字号", &DEFAULT_UI_FONT_SIZE.to_string(), cx);
     let history = make("滚动历史行数", &DEFAULT_SCROLLING_HISTORY.to_string(), cx);
+    let minimum_contrast = make("最小对比度", "1", cx);
     let features = make("字体特性", FONT_FEATURES_PLACEHOLDER, cx);
     let custom_shell = make("自定义 Shell 路径", CUSTOM_SHELL_PLACEHOLDER, cx);
     let custom_editor = make("自定义编辑器路径", CUSTOM_EDITOR_PLACEHOLDER, cx);
@@ -413,6 +422,9 @@ impl SettingsForm {
     ui_size.update(cx, |input, cx| input.set_text(&current.ui_font_size.to_string(), cx));
     history.update(cx, |input, cx| {
       input.set_text(&current.scrolling_history.to_string(), cx)
+    });
+    minimum_contrast.update(cx, |input, cx| {
+      input.set_text(&format_contrast(current.minimum_contrast), cx)
     });
     features.update(cx, |input, cx| input.set_text(&current.font_features, cx));
     custom_shell.update(cx, |input, cx| input.set_text(&custom_shell_text, cx));
@@ -426,6 +438,7 @@ impl SettingsForm {
       &size,
       &ui_size,
       &history,
+      &minimum_contrast,
       &features,
       &custom_shell,
       &custom_editor,
@@ -438,6 +451,7 @@ impl SettingsForm {
       size,
       ui_size,
       history,
+      minimum_contrast,
       ligatures: current.font_ligatures,
       features,
       shells,
@@ -461,6 +475,7 @@ impl SettingsForm {
       interface: DropdownState::new(ui_font_index),
       shell: DropdownState::new(shell_index),
       editor: DropdownState::new(editor_index),
+      padding: DropdownState::new(padding_color_index(current.padding_color)),
       terminal_backend: current.terminal_backend,
       open: None,
       highlight: None,
@@ -473,6 +488,7 @@ impl SettingsForm {
       nav_focus: cx.focus_handle(),
       interface_dropdown_focus: cx.focus_handle(),
       terminal_dropdown_focus: cx.focus_handle(),
+      padding_dropdown_focus: cx.focus_handle(),
       shell_dropdown_focus: cx.focus_handle(),
       editor_dropdown_focus: cx.focus_handle(),
       ligatures_focus: cx.focus_handle(),
@@ -525,6 +541,10 @@ impl SettingsForm {
     validate_font_features(&font_features).map_err(SettingsError::terminal)?;
     let scrolling_history =
       validate_scrolling_history(self.history.read(cx).text()).map_err(SettingsError::terminal)?;
+    // 最小对比度（UX-18–24）与留白底色（UX-25–31）：数字范围校验与三选一
+    let minimum_contrast =
+      validate_minimum_contrast(self.minimum_contrast.read(cx).text()).map_err(SettingsError::terminal)?;
+    let padding_color = padding_color_choice(self.padding.selected);
     // 会话页：「系统默认」= 空路径；自定义走输入框。两条路都经同一校验，
     // 候选路径在枚举时已过滤，这里再验一次防表单打开期间被删改。
     let shell_text = if self.shell_custom() {
@@ -551,6 +571,8 @@ impl SettingsForm {
       restore_agent_sessions: self.restore_agent_sessions,
       powershell_cwd_integration: self.powershell_cwd_integration,
       trace_log: self.trace_log,
+      minimum_contrast,
+      padding_color,
     })
   }
 
@@ -686,7 +708,8 @@ impl SettingsForm {
         ring.push(self.diag_dir_focus.clone());
       }
       // 终端页：终端字体与字号、连字开关、字体特性，其后是终端核心、
-      // 滚动历史与 ⌥ 开关（ADR-071 其五：字体并入；其六：界面字体挪去基本）
+      // 滚动历史、对比度、留白底色与 ⌥ 开关（ADR-071 其五：字体并入；
+      // 其六：界面字体挪去基本）
       SettingsSection::Terminal => {
         ring.push(self.terminal_dropdown_focus.clone());
         ring.push(self.size.read(cx).focus_handle());
@@ -695,6 +718,8 @@ impl SettingsForm {
         ring.push(self.alacritty_focus.clone());
         ring.push(self.ghostty_focus.clone());
         ring.push(self.history.read(cx).focus_handle());
+        ring.push(self.minimum_contrast.read(cx).focus_handle());
+        ring.push(self.padding_dropdown_focus.clone());
         #[cfg(target_os = "macos")]
         ring.push(self.option_as_alt_focus.clone());
       }
@@ -740,6 +765,10 @@ impl SettingsForm {
       (
         &self.terminal_dropdown_focus,
         SettingsControl::Dropdown(DropdownField::Terminal),
+      ),
+      (
+        &self.padding_dropdown_focus,
+        SettingsControl::Dropdown(DropdownField::Padding),
       ),
       (
         &self.shell_dropdown_focus,
@@ -804,6 +833,7 @@ impl SettingsForm {
       DropdownField::Interface => self.interface.selected,
       DropdownField::Shell => self.shell.selected,
       DropdownField::Editor => self.editor.selected,
+      DropdownField::Padding => self.padding.selected,
     }
   }
 
@@ -815,6 +845,7 @@ impl SettingsForm {
       DropdownField::Interface if self.ui_candidates.len() > 1 => Some(self.ui_candidates.clone()),
       DropdownField::Shell => Some(self.shell_labels()),
       DropdownField::Editor => Some(self.editor_labels()),
+      DropdownField::Padding => Some(PADDING_COLOR_LABELS.iter().map(|label| (*label).to_owned()).collect()),
       // 空候选（没有等宽字体/系统字体）时没有浮层可展，也无键可裁
       _ => None,
     }
@@ -859,6 +890,7 @@ impl SettingsForm {
         self.editor.selected = index;
         self.editor_choice = RegistryChoice::from_index(index, self.editors.len());
       }
+      DropdownField::Padding => self.padding.selected = index,
     }
     self.close_dropdowns(cx);
   }
@@ -982,6 +1014,8 @@ impl SettingsForm {
         self.terminal_backend = BackendKind::default();
         self.option_as_alt = false;
         set_text(&self.history, &DEFAULT_SCROLLING_HISTORY.to_string(), cx);
+        set_text(&self.minimum_contrast, "1", cx);
+        self.padding.selected = padding_color_index(PaddingColorMode::Extend);
       }
       SettingsSection::Session => {
         self.shell.selected = 0;
@@ -998,6 +1032,45 @@ impl SettingsForm {
     self.error = None;
     cx.notify();
   }
+}
+
+/// 最小对比度的预填文本：整数值不带小数点（1.0 显示成 1），小数保留。
+fn format_contrast(value: f32) -> String {
+  if value.fract() == 0. {
+    format!("{}", value as i32)
+  } else {
+    format!("{value}")
+  }
+}
+
+/// 留白底色的三个候选项（UX-25–31，与 Ghostty 的 padding-color 值一一
+/// 对应）：下标即 [`padding_color_choice`] 的输入。
+const PADDING_COLOR_LABELS: [&str; 3] = ["终端底色（不延伸）", "延伸边缘格底色", "始终延伸（无启发式）"];
+
+/// 模式 → 候选下标：找不到（理论不可达）回落默认 extend 的下标。
+fn padding_color_index(mode: PaddingColorMode) -> usize {
+  match mode {
+    PaddingColorMode::Background => 0,
+    PaddingColorMode::Extend => 1,
+    PaddingColorMode::ExtendAlways => 2,
+  }
+}
+
+/// 候选下标 → 模式。
+fn padding_color_choice(index: usize) -> PaddingColorMode {
+  match index {
+    0 => PaddingColorMode::Background,
+    1 => PaddingColorMode::Extend,
+    _ => PaddingColorMode::ExtendAlways,
+  }
+}
+
+/// 选中项在 `PADDING_COLOR_LABELS` 里的文字；越界回落默认项。
+fn padding_color_label(index: usize) -> String {
+  PADDING_COLOR_LABELS
+    .get(index)
+    .map(|label| (*label).to_owned())
+    .unwrap_or_else(|| PADDING_COLOR_LABELS[1].to_owned())
 }
 
 /// 配置的 Shell 落到哪一项：未配置 = 系统默认；命中候选 = 候选下标；
@@ -1835,6 +1908,47 @@ impl SettingsModal {
           .into_any_element(),
         ),
         &form.history,
+      ))
+      // 最小对比度（UX-18–24）：把太暗的前景色朝黑/白一端移动到刚好达标
+      .child(input::field_with_hint(
+        tokens,
+        cx,
+        "最小对比度",
+        Some(
+          panel::info_hint(
+            tokens,
+            "minimum-contrast",
+            "「最小对比度」的说明",
+            "把太暗的文字颜色调到与底色达到设定的对比度
+取值 1–21；1 = 关闭（默认）",
+          )
+          .into_any_element(),
+        ),
+        &form.minimum_contrast,
+      ))
+      // 留白底色（UX-25–31）：终端四周留白画什么颜色
+      .child(field_column(
+        tokens,
+        "padding-color",
+        "留白底色",
+        Some(
+          "终端四周留白的颜色
+应用后立即生效",
+        ),
+        plain_select_row(
+          tokens,
+          "select-padding-color",
+          &padding_color_label(form.padding.selected),
+          form.is_open(DropdownField::Padding),
+          &form.padding.bounds,
+          {
+            let form = self.form.clone();
+            move |_, _, cx| {
+              form.update(cx, |form, cx| form.toggle_dropdown(DropdownField::Padding, cx));
+            }
+          },
+        )
+        .track_focus(&form.padding_dropdown_focus),
       ));
     // ⌥ 键当 Alt 只在 macOS 有语义：其余平台的 Alt 键本就是 Alt，开关渲染
     // 出来是死设置（ADR-033）。配置字段不因平台分叉，照常持久化
@@ -2513,6 +2627,9 @@ mod tests {
       restore_agent_sessions: true,
       powershell_cwd_integration: false,
       trace_log: true,
+      // 与默认不同的值，往返才有区分度
+      minimum_contrast: 4.5,
+      padding_color: PaddingColorMode::ExtendAlways,
     }
   }
 
@@ -2853,7 +2970,7 @@ mod tests {
           SettingsSection::Terminal,
           effective(),
           SettingsValues {
-            // 终端字体回落候选第一项
+            // 终端字体回落候选第一项；对比度与留白底色也随本页恢复默认
             font_family: "Mono A".to_owned(),
             font_size: font::DEFAULT_FONT_SIZE,
             font_ligatures: true,
@@ -2861,6 +2978,8 @@ mod tests {
             scrolling_history: DEFAULT_SCROLLING_HISTORY,
             terminal_backend: BackendKind::default(),
             option_as_alt: false,
+            minimum_contrast: 1.0,
+            padding_color: PaddingColorMode::Extend,
             ..effective()
           },
         ),
@@ -2937,17 +3056,23 @@ mod tests {
         form.select_section(SettingsSection::Terminal, cx);
         assert!(!form.dropdown_open(), "下拉属于切走的那一页");
       });
-      let terminal_base = 9 + usize::from(cfg!(target_os = "macos"));
+      // 终端页新增最小对比度输入框与留白底色下拉后，环多两项
+      let terminal_base = 11 + usize::from(cfg!(target_os = "macos"));
       let ring = form.read(cx).focus_ring(cx);
       assert_eq!(
         ring.len(),
         terminal_base,
-        "终端页 = 左栏 + 终端字体下拉 + 终端字号 + 连字 + 字体特性 + 两个后端 + 滚动历史 + ⌥（macOS）+ 重置"
+        "终端页 = 左栏 + 终端字体下拉 + 终端字号 + 连字 + 字体特性 + 两个后端 + 滚动历史 + 对比度 + 留白底色 + ⌥（macOS）+ 重置"
       );
       assert_eq!(
         ring[7],
         form.read(cx).history.read(cx).focus_handle(),
         "滚动历史排在字体字段之后"
+      );
+      assert_eq!(
+        ring[9],
+        form.read(cx).padding_dropdown_focus,
+        "留白底色下拉排在对比度之后"
       );
       assert!(
         !ring.contains(&form.read(cx).ui_size.read(cx).focus_handle()),

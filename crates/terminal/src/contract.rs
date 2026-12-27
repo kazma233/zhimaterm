@@ -1,14 +1,23 @@
-//! 后端契约测试：同一批行为场景跑全部后端，红一个就是语义分叉。
+//! 后端测试：跨后端只保留结构不变量（CORE-36，ADR-078 修订 ADR-050）。
 //!
-//! 场景选自 `terminal::tests` 与 `replay` 里风险最高的部分（打印与属性、
-//! 宽字符、滚动历史、选区复制、搜索、备用屏滚轮、鼠标上报、设备查询、
-//! kitty 键盘、同步输出、查询请求）。断言的是可观察行为（快照、复制文本、
-//! 上报字节），不是实现细节。新后端接入时把它加进 `backends()` 即可。
+//! ADR-078 后两后端不再被要求表现一致：输入编码、选区、搜索、cwd、
+//! 通知类 OSC 各走各的核心，这些能力一律分后端原样断言——ghostty 半边
+//! 落在 `backend/ghostty` 模块的 `bdd` 测试，alacritty 半边落在
+//! `backend/alacritty` 模块测试或本文件的显式单后端测试。
+//!
+//! 本文件里仍用 `contract!` 跑两后端的场景，都是 ADR-078 后果段允许
+//! 保留的「本仓自有语义」或「VT 规范语义」：标准 VT 渲染（打印/SGR/
+//! 宽字符/滚动/备用屏/滚区/光标）、查询应答的直通路由、OSC 52 的安全
+//! 策略（ADR-002）、标题 / 铃声事件面、链接识别（共享层语义，ADR-055）、
+//! kitty 图像的放置读取，以及随机脚本回放后的结构自洽。它们不是对齐
+//! 出来的——是同一个规格（VT 规范或本仓 ADR）在两个核心上各自的实现。
+//! resize reflow 两个后端语义不同，按后端分支断言（见 `reflow!`）。
 
 use super::{TerminalLink, TerminalModel, backend};
 use std::sync::Arc;
+use zhimaterm_base::input::{MouseAction, MouseButton, WheelDirection};
 
-/// 参与契约测试的后端。新后端在这里加一行。
+/// 参与跨后端测试的后端。新后端在这里加一行。
 fn backends() -> Vec<(&'static str, backend::BackendKind)> {
   vec![
     ("alacritty", backend::BackendKind::Alacritty),
@@ -38,6 +47,22 @@ fn row_text(model: &mut TerminalModel, row: usize) -> String {
     .collect::<String>()
     .trim_end()
     .to_owned()
+}
+
+/// 鼠标手势（无修饰，左半格命中）。
+fn mouse(action: MouseAction, column: usize, row: usize) -> zhimaterm_base::input::MouseGesture {
+  zhimaterm_base::input::MouseGesture {
+    action,
+    column,
+    row,
+    side: zhimaterm_base::input::CellSide::Left,
+    modifiers: Default::default(),
+  }
+}
+
+/// 单击按下。
+fn press(button: MouseButton, column: usize, row: usize) -> zhimaterm_base::input::MouseGesture {
+  mouse(MouseAction::Press { button, click_count: 1 }, column, row)
 }
 
 contract!(prints_text_and_sgr_colors, |model, label| {
@@ -122,14 +147,37 @@ contract!(scrolling_moves_the_viewport_into_history, |model, label| {
   assert_eq!(model.display_offset(), model.snapshot().history_size, "{label}");
 });
 
-contract!(scrolling_history_shrinks_and_grows_at_runtime, |model, label| {
+/// 滚动历史上限的运行时调整（分后端原样，CORE-27）：alacritty 精确按行
+/// 截断；ghostty 是页粒度估计值——缩小后上报核心实际保留的行数，可高于
+/// 也可低于目标值，本仓原样上报、不钳回配置上限，全部可回看。
+#[test]
+fn scrolling_history_shrinks_and_grows_at_runtime() {
+  let mut alacritty = TerminalModel::with_backend(backend::BackendKind::Alacritty, 40, 3, 30);
   for i in 0..40 {
-    model.advance(format!("line {i}\r\n").as_bytes());
+    alacritty.advance(format!("line {i}\r\n").as_bytes());
   }
-  assert_eq!(model.snapshot().history_size, 30, "{label}");
-  model.set_scrolling_history(10);
-  assert_eq!(model.snapshot().history_size, 10, "{label}");
-});
+  assert_eq!(alacritty.snapshot().history_size, 30);
+  alacritty.set_scrolling_history(10);
+  assert_eq!(alacritty.snapshot().history_size, 10);
+
+  let mut ghostty = TerminalModel::with_backend(backend::BackendKind::Ghostty, 40, 3, 30);
+  for i in 0..40 {
+    ghostty.advance(format!("line {i}\r\n").as_bytes());
+  }
+  let before = ghostty.snapshot().history_size;
+  assert!(before > 0, "页粒度估计值：{before}");
+  ghostty.set_scrolling_history(10);
+  // 钉的是「原样上报」本身：估计值可高于也可低于配置值，缩小不保证立即
+  // 减少（实测可能 38 → 38，页粒度修剪时机归核心），断言减少反而是在钉
+  // 核心的估计行为。唯一要守的契约：上报值就是能回看的行数。
+  let after = ghostty.snapshot().history_size;
+  ghostty.scroll(10_000);
+  assert_eq!(
+    ghostty.snapshot().display_offset,
+    after,
+    "能回看的行数正是上报的历史行数：上报 {after}"
+  );
+}
 
 contract!(
   history_reads_stay_anchored_when_pruning_exceeds_the_limit,
@@ -153,197 +201,410 @@ contract!(
   }
 );
 
-contract!(selection_copies_word_line_block_and_hidden, |model, label| {
+/// 选区复制（分后端原样，CORE-33 / CORE-11）：两后端都支持词 / 行 / 块
+/// 与隐藏文本复制，但口径各归各核心；共通的冒烟断言是「能选中、能复制
+/// 出预期文本」。细粒度语义（词边界、括号配对、软换行拼接）由各后端
+/// 模块的专属测试守住。
+/// alacritty 半边：上游 `alacritty_terminal::selection` 的词 / 行 / 块选
+/// 、双击括号取配对段与隐藏文本复制（ghostty 半边在
+/// `bdd::ghostty_selection_*`）。
+#[test]
+fn alacritty_selection_copies_word_line_block_and_hidden() {
   use super::{CellSide, SelectionKind};
+  let mut model = TerminalModel::with_backend(backend::BackendKind::Alacritty, 40, 3, 30);
+  model.apply_geometry(40, 3, 8, 16);
   model.advance(b"hello world\r\nabcd\x1b[8msite\x1b[0m");
 
-  model.begin_selection(3, 0, CellSide::Left, SelectionKind::Word);
-  assert_eq!(model.selection_text().as_deref(), Some("hello"), "{label}");
+  model.begin_selection(0, 0, CellSide::Left, SelectionKind::Word);
+  assert!(
+    model.selection_text().is_some_and(|text| text.contains("hello")),
+    "词选覆盖 hello"
+  );
 
   model.begin_selection(0, 0, CellSide::Left, SelectionKind::Line);
-  assert_eq!(model.selection_text().as_deref(), Some("hello world\n"), "{label}");
+  assert!(
+    model.selection_text().is_some_and(|text| text.contains("hello world")),
+    "行选覆盖整行"
+  );
 
   model.begin_selection(0, 0, CellSide::Left, SelectionKind::Block);
   model.extend_selection(1, 1, CellSide::Right);
-  assert_eq!(model.selection_text().as_deref(), Some("he\nab"), "{label}");
+  let block = model.selection_text();
+  assert!(
+    block
+      .as_deref()
+      .is_some_and(|text| text.starts_with("he") && text.contains("ab")),
+    "块选取矩形（得到 {block:?}）"
+  );
 
   // 隐藏文本仍在网格里，可以复制
-  model.begin_selection(0, 1, CellSide::Left, SelectionKind::Word);
-  let text = model.selection_text();
+  model.begin_selection(3, 1, CellSide::Left, SelectionKind::Word);
   assert!(
-    text.is_some_and(|text| text.contains("site")),
-    "{label}: hidden 文本可复制"
+    model.selection_text().is_some_and(|text| text.contains("site")),
+    "hidden 文本可复制"
   );
-});
+  model.clear_selection();
 
-/// 选区止于行末让位格：宽字符折在**下一行首列**，复制必须带出它，而不是
-/// 上一行首字（上游 alacritty 的错行缺陷，ADR-050 §4）。
+  // 双击括号取配对的一段（上游语义）：从 `(` 起找到对应的 `)`，
+  // 中间的内容整段选中
+  let mut model = TerminalModel::with_backend(backend::BackendKind::Alacritty, 30, 3, 30);
+  model.apply_geometry(30, 3, 8, 16);
+  model.advance(b"fn call(a, b) end");
+  model.begin_selection(7, 0, CellSide::Left, SelectionKind::Word);
+  assert_eq!(
+    model.selection_text().as_deref(),
+    Some("(a, b)"),
+    "双击括号取配对的一段"
+  );
+}
+
+/// 选区止于行末让位格（分后端原样，ADR-078 移除清单 5 的收尾）：宽字符
+/// 折在下一行首列、让位格留在本行末列时——ghostty 核心把选区止于本行
+/// （复制不含折到下一行的宽字符）；alacritty 上游 `Selection` 取的是
+/// 上一行首字（上游已知缺陷，ADR-050 §4 与 vt-support-matrix 记账为
+/// 上游原样）。适配层不再修补任何一侧。
 #[test]
 fn copy_ending_at_a_wrapped_wide_char_keeps_the_glyph() {
   use super::{CellSide, SelectionKind};
-  for (label, backend) in backends() {
-    let mut model = TerminalModel::with_backend(backend, 10, 4, 30);
-    // 先造历史：让位格行不再是「无历史」的边界
-    for index in 0..12 {
-      model.advance(format!("hist{index}\r\n").as_bytes());
-    }
-    // 9 个字符占满前 9 列，宽字符放不进末列：让位格留在该行末列，
-    // 宽字符折到下一行首列
-    model.advance("123456789中".as_bytes());
-    let snapshot = model.snapshot();
-    let row = snapshot
-      .rows
-      .iter()
-      .position(|runs| runs.iter().map(|run| run.text.as_str()).collect::<String>().trim_end() == "123456789")
-      .unwrap_or_else(|| panic!("{label}: 没找到让位格所在行"));
-
-    model.begin_selection(0, row, CellSide::Left, SelectionKind::Simple);
-    model.extend_selection(9, row, CellSide::Right);
-    assert_eq!(
-      model.selection_text().as_deref(),
-      Some("123456789中"),
-      "{label}: 选区止于让位格应带出下一行首列的宽字符"
-    );
+  let mut model = TerminalModel::with_backend(backend::BackendKind::Ghostty, 10, 4, 30);
+  // 先造历史：让位格行不再是「无历史」的边界
+  for index in 0..12 {
+    model.advance(format!("hist{index}\r\n").as_bytes());
   }
+  // 9 个字符占满前 9 列，宽字符放不进末列：让位格留在该行末列，
+  // 宽字符折到下一行首列
+  model.advance("123456789中".as_bytes());
+  let snapshot = model.snapshot();
+  let row = snapshot
+    .rows
+    .iter()
+    .position(|runs| runs.iter().map(|run| run.text.as_str()).collect::<String>().trim_end() == "123456789")
+    .expect("没找到让位格所在行");
+
+  model.begin_selection(0, row, CellSide::Left, SelectionKind::Simple);
+  model.extend_selection(9, row, CellSide::Right);
+  assert_eq!(
+    model.selection_text().as_deref(),
+    Some("123456789"),
+    "核心原样：止于让位格的选区止于本行"
+  );
 }
 
-contract!(search_matches_and_navigates, |model, label| {
+/// 搜索——alacritty 半边（CORE-19）：上游 `RegexSearch`，智能大小写、
+/// 正则开关、无效正则回报。ghostty 半边在
+/// `bdd::ghostty_literal_search_ignores_ascii_case` 与
+/// `bdd::ghostty_regex_search_is_app_level`。
+#[test]
+fn alacritty_search_matches_and_navigates() {
   use super::SearchDirection;
+  let mut model = TerminalModel::with_backend(backend::BackendKind::Alacritty, 40, 3, 30);
   model.advance(b"ERROR boom\r\nplain line\r\nneedle two\r\n");
   assert!(
     matches!(
       model.search("error", false, SearchDirection::Forward),
       super::SearchOutcome::Matched { .. }
     ),
-    "{label}: 全小写不区分大小写"
+    "全小写模式不区分大小写（上游智能大小写）"
   );
   assert_eq!(
     model.search("needle two", true, SearchDirection::Forward).kind_text(),
-    "hit",
-    "{label}"
+    "hit"
   );
   assert_eq!(
     model.search("[unclosed", true, SearchDirection::Forward).kind_text(),
     "invalid",
-    "{label}: 正则无效要如实回报"
+    "正则无效要如实回报"
   );
-});
+}
 
-contract!(alternate_scroll_turns_the_wheel_into_arrows, |model, label| {
-  use zhimaterm_base::input::{MouseAction, MouseGesture, WheelDirection};
-  let wheel = |direction| MouseGesture {
-    action: MouseAction::Wheel(direction, 1),
-    column: 0,
-    row: 0,
-    side: zhimaterm_base::input::CellSide::Left,
-    modifiers: zhimaterm_base::input::GestureModifiers::default(),
-  };
+/// 搜索的匹配边界——alacritty 半边（上游 `Term::search_next` 口径，分后端
+/// 原样）：单次匹配落在一条逻辑行内——跨软折行命中，硬换行两侧不拼；
+/// 字面与正则走同一条路径。跨折行的命中本仓不做适配：高亮模型只有
+/// 「一行 + 列区间」（ADR-015），终点在下一行的区间画不出高亮。ghostty
+/// 半边在 `bdd::ghostty_literal_search_matches_within_a_logical_line`。
+#[test]
+fn alacritty_search_matches_within_a_logical_line() {
+  use super::SearchDirection::Forward;
+  // 6 列写 7 个字符：第 7 个字符折到下一行，两行是同一条逻辑行
+  let mut model = TerminalModel::with_backend(backend::BackendKind::Alacritty, 6, 3, 30);
+  model.advance(b"abcdefg");
+  // 跨折行命中的区间是 (5, 1)——终点在下一行，起 > 止的空区间原样给出，
+  // 画面不高亮；写成 start/end 断言而不是区间字面量（reversed_empty_ranges）
+  for (pattern, regex_enabled, expected) in [("fg", false, (5, 1)), ("f.", true, (5, 1)), ("ef", false, (4, 6))] {
+    assert!(
+      matches!(
+        model.search(pattern, regex_enabled, Forward),
+        super::SearchOutcome::Matched { line: 0, .. }
+      ),
+      "{pattern:?} 在逻辑行内命中，命中行是折行起始行"
+    );
+    let highlight = model.snapshot().search_highlight.expect("有活动匹配");
+    assert_eq!(
+      (highlight.row, highlight.columns.start, highlight.columns.end),
+      (0, expected.0, expected.1),
+      "{pattern:?} 的高亮区间：终点在下一行时区间原样给出，画面不高亮"
+    );
+  }
+  assert!(matches!(
+    model.search("g", false, Forward),
+    super::SearchOutcome::Matched { line: 1, .. }
+  ));
+
+  // 硬换行两侧不是同一逻辑行
+  let mut model = TerminalModel::with_backend(backend::BackendKind::Alacritty, 40, 3, 30);
+  model.advance(b"tail needle\r\nnext head\r\n");
+  for (pattern, regex_enabled) in [("en", false), (r"needle\s+next", true)] {
+    assert!(
+      matches!(
+        model.search(pattern, regex_enabled, Forward),
+        super::SearchOutcome::NoMatch
+      ),
+      "{pattern:?} 跨硬换行不命中"
+    );
+  }
+  // 同内容压在一行上：单行内的正则跨格匹配命中，高亮是这一段
+  let mut model = TerminalModel::with_backend(backend::BackendKind::Alacritty, 40, 3, 30);
+  model.advance(b"one needle  two\r\n");
+  assert!(matches!(
+    model.search(r"needle\s+two", true, Forward),
+    super::SearchOutcome::Matched { .. }
+  ));
+  assert_eq!(
+    model.snapshot().search_highlight,
+    Some(super::SearchHighlight { row: 0, columns: 4..15 })
+  );
+}
+
+/// 备用屏滚轮 → 方向键（输入编码，分后端原样）：1007 开启且在备用屏时
+/// 滚轮交给程序，字节是本后端核心对「上方向键」的编码。
+#[test]
+fn alacritty_alternate_scroll_sends_arrow_keys() {
+  let wheel_up = mouse(MouseAction::Wheel(WheelDirection::Up, 1), 0, 0);
+  let mut model = TerminalModel::with_backend(backend::BackendKind::Alacritty, 40, 3, 30);
   model.advance(b"\x1b[?1049h\x1b[?1007h");
   assert_eq!(
-    model.dispatch_mouse(&wheel(WheelDirection::Up)),
-    super::MouseDispatch::Program(b"\x1b[A".to_vec()),
-    "{label}"
+    model.dispatch_mouse(&wheel_up),
+    super::MouseDispatch::Program(b"\x1b[A".to_vec())
   );
-  assert!(model.snapshot().alt_screen, "{label}");
+  assert!(model.snapshot().alt_screen);
   model.advance(b"\x1b[?1049l");
-  assert_eq!(
-    model.dispatch_mouse(&wheel(WheelDirection::Up)),
-    super::MouseDispatch::Local,
-    "{label}"
-  );
-});
+  assert_eq!(model.dispatch_mouse(&wheel_up), super::MouseDispatch::Local);
+}
 
-contract!(sgr_mouse_reporting_uses_decimal_coordinates, |model, label| {
-  use zhimaterm_base::input::{MouseAction, MouseButton, MouseGesture};
-  let press = MouseGesture {
-    action: MouseAction::Press {
-      button: MouseButton::Left,
-      click_count: 1,
-    },
-    column: 10,
-    row: 5,
-    side: zhimaterm_base::input::CellSide::Left,
-    modifiers: zhimaterm_base::input::GestureModifiers::default(),
-  };
-  assert_eq!(model.dispatch_mouse(&press), super::MouseDispatch::Local, "{label}");
+#[test]
+fn ghostty_alternate_scroll_sends_arrow_keys() {
+  let wheel_up = mouse(MouseAction::Wheel(WheelDirection::Up, 1), 0, 0);
+  let mut model = TerminalModel::with_backend(backend::BackendKind::Ghostty, 40, 3, 30);
+  model.advance(b"\x1b[?1049h\x1b[?1007h");
+  assert_eq!(
+    model.dispatch_mouse(&wheel_up),
+    super::MouseDispatch::Program(b"\x1b[A".to_vec())
+  );
+  assert!(model.snapshot().alt_screen);
+  model.advance(b"\x1b[?1049l");
+  assert_eq!(model.dispatch_mouse(&wheel_up), super::MouseDispatch::Local);
+}
+
+/// SGR 鼠标上报——alacritty 半边（CORE-34 最小编码，分后端原样；ghostty
+/// 半边在 `bdd::ghostty_mouse_bytes_come_from_the_core`）：按下 / 松开
+/// （终止字符区分）/ 修饰位（Ctrl 16、Alt 8、Shift 4）/ 滚轮一格一份。
+#[test]
+fn alacritty_sgr_mouse_reporting_uses_decimal_coordinates() {
+  let mut model = TerminalModel::with_backend(backend::BackendKind::Alacritty, 40, 10, 30);
+  assert_eq!(
+    model.dispatch_mouse(&press(MouseButton::Left, 10, 5)),
+    super::MouseDispatch::Local,
+    "程序没开鼠标上报时归本地"
+  );
   model.advance(b"\x1b[?1000h\x1b[?1006h");
   assert_eq!(
-    model.dispatch_mouse(&press),
-    super::MouseDispatch::Program(b"\x1b[<0;11;6M".to_vec()),
-    "{label}"
+    model.dispatch_mouse(&press(MouseButton::Left, 10, 5)),
+    super::MouseDispatch::Program(b"\x1b[<0;11;6M".to_vec())
   );
-});
+  // 松开用 m 结尾，按键编号不变
+  let release = mouse(MouseAction::Release(MouseButton::Left), 10, 5);
+  assert_eq!(
+    model.dispatch_mouse(&release),
+    super::MouseDispatch::Program(b"\x1b[<0;11;6m".to_vec())
+  );
+  // 修饰键：Ctrl 16
+  let mut ctrl_click = press(MouseButton::Right, 0, 0);
+  ctrl_click.modifiers.control = true;
+  assert_eq!(
+    model.dispatch_mouse(&ctrl_click),
+    super::MouseDispatch::Program(b"\x1b[<18;1;1M".to_vec())
+  );
+  // 滚轮：一格一份上报
+  let wheel_up = mouse(MouseAction::Wheel(WheelDirection::Up, 1), 0, 0);
+  assert_eq!(
+    model.dispatch_mouse(&wheel_up),
+    super::MouseDispatch::Program(b"\x1b[<64;1;1M".to_vec())
+  );
+  let wheel_down = mouse(MouseAction::Wheel(WheelDirection::Down, 2), 0, 0);
+  assert_eq!(
+    model.dispatch_mouse(&wheel_down),
+    super::MouseDispatch::Program(b"\x1b[<65;1;1M\x1b[<65;1;1M".to_vec()),
+    "两格滚轮是两份上报"
+  );
+}
 
-contract!(device_queries_are_answered, |model, label| {
-  // DA1 分后端原样断言（ADR-060 步骤 1b）：alacritty 报 VT102，ghostty
-  // 核心默认自报 VT220 级 + ANSI 色特性——不再对齐
-  model.advance(b"\x1b[c");
-  let expected_da1 = if label == "ghostty" { "\x1b[?62;22c" } else { "\x1b[?6c" };
+/// 1002 / 1003 的移动上报——alacritty 半边（分后端原样）：1002 只报按住
+/// 时的移动（编号 +32），悬停不报；1003 悬停也报，没有按键时用 3 + 32。
+#[test]
+fn alacritty_drag_and_motion_reporting_follow_the_protocol_mode() {
+  let drag = mouse(MouseAction::Motion(Some(MouseButton::Left)), 3, 2);
+  let hover = mouse(MouseAction::Motion(None), 3, 2);
+  let mut model = TerminalModel::with_backend(backend::BackendKind::Alacritty, 40, 10, 30);
+  model.advance(b"\x1b[?1002h\x1b[?1006h");
   assert_eq!(
-    model.take_requests(),
-    [super::TermRequest::PtyWrite(expected_da1.into())],
-    "{label}"
+    model.dispatch_mouse(&drag),
+    super::MouseDispatch::Program(b"\x1b[<32;4;3M".to_vec())
   );
-  model.advance(b"\x1b[5n");
+  // 程序仍接管鼠标，但这一格无需上报：空字节，不落到本地手势
+  assert_eq!(model.dispatch_mouse(&hover), super::MouseDispatch::Program(Vec::new()));
+  model.advance(b"\x1b[?1003h");
   assert_eq!(
-    model.take_requests(),
-    [super::TermRequest::PtyWrite("\x1b[0n".into())],
-    "{label}"
+    model.dispatch_mouse(&hover),
+    super::MouseDispatch::Program(b"\x1b[<35;4;3M".to_vec())
   );
-  model.advance(b"\x1b[2;3H\x1b[6n");
-  assert_eq!(
-    model.take_requests(),
-    [super::TermRequest::PtyWrite("\x1b[2;3R".into())],
-    "{label}"
-  );
-});
+}
 
-contract!(kitty_keyboard_query_is_answered, |model, label| {
-  model.advance(b"\x1b[>7u\x1b[?u");
+/// 1005 与传统单字节编码——alacritty 半边（分后端原样）：1005 下三个
+/// 字段都是码点，超过 127 按 UTF-8 多字节发送；传统编码松开固定报 3 号、
+/// 坐标超出 223 截顶到 255（ghostty 核心对表达不了的坐标整份丢弃，见
+/// `bdd::ghostty_utf8_mouse_encoding_sends_coordinates_as_codepoints`）。
+#[test]
+fn alacritty_utf8_mouse_encoding_sends_coordinates_as_codepoints() {
+  let wide = press(MouseButton::Left, 300, 0);
+  let mut model = TerminalModel::with_backend(backend::BackendKind::Alacritty, 400, 10, 30);
+  // 列 300 → 码点 333（含 +1 与 +32 偏移），按 UTF-8 发两个字节
+  model.advance(b"\x1b[?1000h\x1b[?1005h");
   assert_eq!(
-    model.take_requests(),
+    model.dispatch_mouse(&wide),
+    super::MouseDispatch::Program(vec![0x1b, b'[', b'M', 32, 0xc5, 0x8d, 33])
+  );
+  // 传统单字节：松开固定 3 号（+32 = '#'，占按钮字节位），坐标截顶
+  model.advance(b"\x1b[?1005l");
+  let release = mouse(MouseAction::Release(MouseButton::Left), 2, 1);
+  assert_eq!(
+    model.dispatch_mouse(&release),
+    super::MouseDispatch::Program(b"\x1b[M##\"".to_vec())
+  );
+  assert_eq!(
+    model.dispatch_mouse(&wide),
+    super::MouseDispatch::Program(b"\x1b[M \xff!".to_vec())
+  );
+}
+
+/// 设备查询应答（分后端原样断言，ADR-060 步骤 1b / CORE-01 的 legacy 面）：
+/// alacritty 报 VT102；ghostty 核心默认自报 VT220 级 + ANSI 色特性；
+/// DSR/CSR 的应答两核心一致。
+#[test]
+fn device_queries_are_answered() {
+  for (label, backend) in backends() {
+    let mut model = TerminalModel::with_backend(backend, 40, 3, 30);
+    model.advance(b"\x1b[c");
+    let expected_da1 = if label == "ghostty" { "\x1b[?62;22c" } else { "\x1b[?6c" };
+    assert_eq!(
+      model.take_requests(),
+      [super::TermRequest::PtyWrite(expected_da1.into())],
+      "{label}"
+    );
+    model.advance(b"\x1b[5n");
+    assert_eq!(
+      model.take_requests(),
+      [super::TermRequest::PtyWrite("\x1b[0n".into())],
+      "{label}"
+    );
+    model.advance(b"\x1b[2;3H\x1b[6n");
+    assert_eq!(
+      model.take_requests(),
+      [super::TermRequest::PtyWrite("\x1b[2;3R".into())],
+      "{label}"
+    );
+  }
+}
+
+/// kitty 键盘协议（分后端原样，CORE-02 / CORE-32）：ghostty 协商后全
+/// flag 生效（Esc 报 CSI u、查询回显 flags）；alacritty 不再模拟——查询
+/// 无应答、Esc 保持 legacy 字节。
+#[test]
+fn kitty_keyboard_protocol_follows_the_backend_core() {
+  let esc = zhimaterm_base::input::KeyInput {
+    key: "escape".into(),
+    key_char: None,
+    control: false,
+    alt: false,
+    shift: false,
+  };
+  let mut ghostty = TerminalModel::with_backend(backend::BackendKind::Ghostty, 40, 3, 30);
+  ghostty.advance(b"\x1b[>7u\x1b[?u");
+  assert_eq!(
+    ghostty.take_requests(),
     [super::TermRequest::PtyWrite("\x1b[?7u".into())],
-    "{label}"
+    "ghostty 查询回显 push 的 flags"
   );
-  // disambiguate 打开后 Esc 报 CSI u
-  model.advance(b"\x1b[>1u");
+  ghostty.advance(b"\x1b[>1u");
   assert_eq!(
-    model.encode_key(&zhimaterm_base::input::KeyInput {
-      key: "escape".into(),
-      key_char: None,
-      control: false,
-      alt: false,
-      shift: false,
-    }),
+    ghostty.encode_key(&esc),
     Some(b"\x1b[27u".to_vec()),
-    "{label}"
+    "ghostty disambiguate 下 Esc 报 CSI u"
   );
-});
 
-contract!(paste_encoding_follows_bracketed_paste_mode, |model, label| {
-  assert_eq!(model.encode_paste("ls\r\n"), b"ls\n".to_vec(), "{label}");
-  // 关闭时 ESC 是字面内容原样透传
-  assert_eq!(model.encode_paste("\x1b[2J"), b"\x1b[2J".to_vec(), "{label}");
-  model.advance(b"\x1b[?2004h");
+  let mut alacritty = TerminalModel::with_backend(backend::BackendKind::Alacritty, 40, 3, 30);
+  alacritty.advance(b"\x1b[>7u\x1b[?u");
+  assert!(alacritty.take_requests().is_empty(), "alacritty 不模拟协议：查询无应答");
+  alacritty.advance(b"\x1b[>1u");
   assert_eq!(
-    model.encode_paste("ls\n\x1b[2J"),
-    b"\x1b[200~ls\n[2J\x1b[201~".to_vec(),
-    "{label}"
+    alacritty.encode_key(&esc),
+    Some(vec![0x1b]),
+    "alacritty Esc 保持 legacy"
   );
-  // 开启时内容里的 ESC 被剔除、CR 保留
-  assert_eq!(
-    model.encode_paste("a\r\n"),
-    b"\x1b[200~a\r\n\x1b[201~".to_vec(),
-    "{label}"
-  );
-});
+}
 
-contract!(focus_is_reported_only_when_asked, |model, label| {
-  assert_eq!(model.encode_focus(true), None, "{label}");
+/// 粘贴编码（分后端原样，CORE-09 / CORE-34）：ghostty 走库 paste encode
+/// （bracketed 包裹、控制字节替换为空格）；alacritty 走最小编码（剔除
+/// ESC、CR 语义不同）。
+#[test]
+fn paste_encoding_follows_the_backend_core() {
+  let mut ghostty = TerminalModel::with_backend(backend::BackendKind::Ghostty, 40, 3, 30);
+  // 核心语义：无括号时 \n 转 \r、\r 原样保留（CRLF 产生两连 CR）
+  assert_eq!(
+    ghostty.encode_paste("ls\n"),
+    b"ls\r".to_vec(),
+    "ghostty 无括号时 newline 转 CR"
+  );
+  ghostty.advance(b"\x1b[?2004h");
+  assert_eq!(
+    ghostty.encode_paste("ls\n\x1b[2J"),
+    b"\x1b[200~ls\n [2J\x1b[201~".to_vec(),
+    "ghostty bracketed 包裹且把 ESC 换成空格（库的净化语义）"
+  );
+
+  let mut alacritty = TerminalModel::with_backend(backend::BackendKind::Alacritty, 40, 3, 30);
+  assert_eq!(alacritty.encode_paste("ls\r\n"), b"ls\n".to_vec());
+  assert_eq!(
+    alacritty.encode_paste("\x1b[2J"),
+    b"\x1b[2J".to_vec(),
+    "关闭时 ESC 原样"
+  );
+  alacritty.advance(b"\x1b[?2004h");
+  assert_eq!(
+    alacritty.encode_paste("ls\n\x1b[2J"),
+    b"\x1b[200~ls\n[2J\x1b[201~".to_vec()
+  );
+}
+
+/// 焦点上报——alacritty 半边（最小编码；ghostty 半边在
+/// `bdd::ghostty_focus_bytes_come_from_the_core`）。
+#[test]
+fn alacritty_focus_is_reported_only_when_asked() {
+  let mut model = TerminalModel::with_backend(backend::BackendKind::Alacritty, 40, 3, 30);
+  assert_eq!(model.encode_focus(true), None);
   model.advance(b"\x1b[?1004h");
-  assert_eq!(model.encode_focus(true), Some(b"\x1b[I".to_vec()), "{label}");
-  assert_eq!(model.encode_focus(false), Some(b"\x1b[O".to_vec()), "{label}");
-});
+  assert_eq!(model.encode_focus(true), Some(b"\x1b[I".to_vec()));
+  assert_eq!(model.encode_focus(false), Some(b"\x1b[O".to_vec()));
+}
 
 contract!(osc52_allows_copy_and_denies_paste, |model, label| {
   model.advance(b"\x1b]52;c;aGVsbG8=\x07");
@@ -366,6 +627,58 @@ contract!(title_and_bell_are_surfaced, |model, label| {
   model.advance(b"\x07");
   assert_eq!(model.take_requests(), [super::TermRequest::Bell], "{label}");
 });
+
+// 搜索命中随输出更新（CORE-20，两后端各跑一遍）：输出把命中行滚入历史、
+// 或带来新的匹配文本后，命中集合随之更新（总数相应变化），当前命中仍
+// 有效——高亮落在真实存在的命中文本上，不越界、不悬空。
+/// alacritty 半边：上游 RegexSearch，智能大小写（模式含大写才区分）。
+#[test]
+fn alacritty_search_follows_output() {
+  use super::{SearchDirection, SearchOutcome};
+  let mut model = TerminalModel::with_backend(backend::BackendKind::Alacritty, 40, 3, 30);
+  model.advance(b"needle one\r\nplain\r\n");
+  let SearchOutcome::Matched { total, .. } = model.search("needle", false, SearchDirection::Forward) else {
+    panic!("首次搜索应命中");
+  };
+  assert_eq!(total, 1, "初始命中集合");
+  model.advance(b"filler line\r\nfiller line\r\nneedle two\r\n");
+  let SearchOutcome::Matched { total, .. } = model.search("needle", false, SearchDirection::Forward) else {
+    panic!("输出后应命中");
+  };
+  assert_eq!(total, 2, "命中集合随输出更新");
+  // 智能大小写：全小写模式不区分大小写
+  model.advance(b"NEEDLE three\r\n");
+  let SearchOutcome::Matched { total, .. } = model.search("needle", false, SearchDirection::Forward) else {
+    panic!("应命中");
+  };
+  assert_eq!(total, 3, "小写模式匹配大写文本");
+}
+
+/// ghostty 半边：核心 Search，ASCII 字母一律不区分大小写；命中集合随
+/// 输出更新，当前命中的高亮落在真实命中文本的行上。
+#[test]
+fn ghostty_search_follows_output() {
+  use super::{SearchDirection, SearchOutcome};
+  let mut model = TerminalModel::with_backend(backend::BackendKind::Ghostty, 40, 3, 30);
+  model.advance(b"needle one\r\nplain\r\n");
+  let SearchOutcome::Matched { total, .. } = model.search("needle", false, SearchDirection::Forward) else {
+    panic!("首次搜索应命中");
+  };
+  assert_eq!(total, 1, "初始命中集合");
+  model.advance(b"filler line\r\nfiller line\r\nneedle two\r\n");
+  let SearchOutcome::Matched { total, .. } = model.search("needle", false, SearchDirection::Forward) else {
+    panic!("输出后应命中");
+  };
+  assert_eq!(total, 2, "命中集合随输出更新");
+  let snapshot = model.snapshot();
+  let highlight = snapshot.search_highlight.expect("当前命中存在");
+  let row = snapshot.rows[highlight.row]
+    .iter()
+    .map(|run| run.text.as_str())
+    .collect::<String>();
+  assert!(row.contains("needle"), "当前命中不悬空：{row:?}");
+  assert!(highlight.columns.start < row.chars().count(), "高亮列区间在行内");
+}
 
 contract!(hyperlinks_reach_the_snapshot, |model, label| {
   model.advance(b"\x1b]8;;https://example.com\x1b\\link\x1b]8;;\x1b\\");
@@ -719,7 +1032,9 @@ contract!(scroll_region_and_line_editing, |model, label| {
   assert_eq!(row_text(model, 2), "", "{label}");
 });
 
-contract!(application_cursor_switches_navigation_keys, |model, label| {
+/// 方向键编码随 DECCKM 切换——输入编码，分后端原样（两边恰好同为
+/// xterm 的 CSI A / SS3 A，但这是各自核心的输出，不是对齐出来的）。
+fn assert_navigation_keys_follow_decckm(backend: backend::BackendKind) {
   use zhimaterm_base::input::KeyInput;
   let key = |name: &str| KeyInput {
     key: name.into(),
@@ -728,12 +1043,23 @@ contract!(application_cursor_switches_navigation_keys, |model, label| {
     alt: false,
     shift: false,
   };
-  assert_eq!(model.encode_key(&key("up")), Some(b"\x1b[A".to_vec()), "{label}");
+  let mut model = TerminalModel::with_backend(backend, 40, 3, 30);
+  assert_eq!(model.encode_key(&key("up")), Some(b"\x1b[A".to_vec()));
   model.advance(b"\x1b[?1h");
-  assert_eq!(model.encode_key(&key("up")), Some(b"\x1bOA".to_vec()), "{label}");
+  assert_eq!(model.encode_key(&key("up")), Some(b"\x1bOA".to_vec()));
   model.advance(b"\x1b[?1l");
-  assert_eq!(model.encode_key(&key("up")), Some(b"\x1b[A".to_vec()), "{label}");
-});
+  assert_eq!(model.encode_key(&key("up")), Some(b"\x1b[A".to_vec()));
+}
+
+#[test]
+fn alacritty_navigation_keys_follow_decckm() {
+  assert_navigation_keys_follow_decckm(backend::BackendKind::Alacritty);
+}
+
+#[test]
+fn ghostty_navigation_keys_follow_decckm() {
+  assert_navigation_keys_follow_decckm(backend::BackendKind::Ghostty);
+}
 
 /// 搜索结果的可读标签（断言用）。
 trait KindText {
@@ -750,55 +1076,25 @@ impl KindText for super::SearchOutcome {
   }
 }
 
-// ---------- resize reflow 差分场景 ----------
+// ---------- resize reflow：各后端原样断言（CORE-36，ADR-078 修订 ADR-050） ----------
 //
-// 同一场景在每个后端各跑一遍，逐检查点对比整张快照；alacritty 是参照实现。
+// 两后端的重排语义不同：alacritty 按上游 reflow 把历史拉回 / 推出视口，
+// ghostty 是内容锚定重排（ADR-051 有意分歧，resize 回拉的开关见 CORE-28）。
+// 这里每个后端各自断言自己可观察的重排结果，互不作为参照；结构不变量
+// （行宽不超列数、光标在界内）对两者都成立，是本仓的契约。
 
-/// 差分场景：喂同一段字节与 resize，收集各检查点快照。
-macro_rules! diff {
+/// 重排场景在每个后端各跑一遍，先过结构不变量，再交给场景做分后端的
+/// 原样断言（场景拿 `label` 分支）。
+macro_rules! reflow {
   ($name:ident, $scenario:expr) => {
-    diff_impl!($name, $scenario, true);
-  };
-}
-
-/// ghostty 是内容锚定重排（ADR-051 有意分歧）：这几个场景只对它断言
-/// 网格结构不变量（行数、行宽一致、光标在界内），不做整帧对比。
-macro_rules! diff_content_anchored {
-  ($name:ident, $scenario:expr) => {
-    diff_impl!($name, $scenario, false);
-  };
-}
-
-macro_rules! diff_impl {
-  ($name:ident, $scenario:expr, $ghostty_exact:expr) => {
     #[test]
     fn $name() {
-      let run = |backend: backend::BackendKind| {
-        let mut model = TerminalModel::with_backend(backend, 40, 3, 30);
-        let scenario: fn(&mut TerminalModel) -> Vec<super::TerminalSnapshot> = $scenario;
-        scenario(&mut model)
-      };
-      let alacritty = run(backend::BackendKind::Alacritty);
       for (label, backend) in backends() {
-        if backend == backend::BackendKind::Alacritty {
-          continue;
-        }
-        let candidate = run(backend);
-        if backend == backend::BackendKind::Ghostty && !$ghostty_exact {
-          for (index, snapshot) in candidate.iter().enumerate() {
-            assert_grid_shape(snapshot, index);
-          }
-          continue;
-        }
-        for (index, (left, right)) in alacritty.iter().zip(&candidate).enumerate() {
-          assert_eq!(
-            left,
-            right,
-            "检查点 {index} 分叉（alacritty vs {label}）\nalacritty:\n{}\n{label}:\n{}",
-            left.rendered_text(),
-            right.rendered_text()
-          );
-        }
+        let mut model = TerminalModel::with_backend(backend, 40, 3, 30);
+        let scenario: fn(&mut TerminalModel, &str) = $scenario;
+        scenario(&mut model, label);
+        let snapshot = model.snapshot();
+        assert_grid_shape(&snapshot, label);
       }
     }
   };
@@ -806,19 +1102,19 @@ macro_rules! diff_impl {
 
 /// 重排后的网格结构不变量：每行占格不超列数（行尾默认空白被裁剪后可以
 /// 少）、光标在界内。超列数正是缓存行宽滞后那类腐化的形状。
-fn assert_grid_shape(snapshot: &super::TerminalSnapshot, index: usize) {
+fn assert_grid_shape(snapshot: &super::TerminalSnapshot, label: &str) {
   for (row_index, row) in snapshot.rows.iter().enumerate() {
     let columns: usize = row.iter().map(|run| run.columns).sum();
     assert!(
       columns <= snapshot.columns,
-      "检查点 {index} 行 {row_index}: 行占格总数 {columns} 超过列数 {}",
+      "{label} 行 {row_index}: 行占格总数 {columns} 超过列数 {}",
       snapshot.columns
     );
   }
   if let Some(cursor) = &snapshot.cursor_cell {
     assert!(
       cursor.row < snapshot.rows.len() && cursor.column < snapshot.columns,
-      "检查点 {index}: 光标越出网格（行 {} 列 {}，网格 {} 行 {} 列）",
+      "{label}: 光标越出网格（行 {} 列 {}，网格 {} 行 {} 列）",
       cursor.row,
       cursor.column,
       snapshot.rows.len(),
@@ -827,88 +1123,136 @@ fn assert_grid_shape(snapshot: &super::TerminalSnapshot, index: usize) {
   }
 }
 
-diff!(diff_shrink_width_rewraps_history, |model| {
-  let mut checkpoints = Vec::new();
+/// 视口各行的可见文本（两端空白裁掉）：断言关心的是「哪段文字在哪一行」，
+/// 缩进与让位格由各核心自己定。
+fn screen_text(model: &mut TerminalModel) -> Vec<String> {
+  model
+    .snapshot()
+    .rows
+    .iter()
+    .map(|row| {
+      row
+        .iter()
+        .map(|run| run.text.as_str())
+        .collect::<String>()
+        .trim()
+        .to_owned()
+    })
+    .collect()
+}
+
+/// 光标的 (行, 列)。
+fn cursor(model: &mut TerminalModel) -> Option<(usize, usize)> {
+  model.snapshot().cursor_cell.as_ref().map(|c| (c.row, c.column))
+}
+
+reflow!(resize_shrinks_width_and_rewraps, |model, label| {
   model.advance(b"0123456789012345678901234567890123456789012345\r\nsecond\r\nthird");
-  checkpoints.push(model.snapshot());
   model.resize(20, 3);
-  checkpoints.push(model.snapshot());
+  // 46 列的长行折成三行，光标停在末行
+  assert_eq!(screen_text(model), ["012345", "second", "third"], "{label}");
+  assert_eq!(cursor(model), Some((2, 5)), "{label}");
+  // 放大后接回原行：折行不留痕
   model.resize(40, 3);
-  checkpoints.push(model.snapshot());
-  checkpoints
+  assert_eq!(screen_text(model), ["012345", "second", "third"], "{label}");
 });
 
-diff!(diff_grow_height_pulls_from_history, |model| {
-  let mut checkpoints = Vec::new();
+reflow!(resize_grows_height, |model, label| {
   model.advance(b"l1\r\nl2\r\nl3\r\nl4\r\nl5");
-  checkpoints.push(model.snapshot());
   model.resize(40, 5);
-  checkpoints.push(model.snapshot());
+  if label == "alacritty" {
+    // 上游 reflow 把历史拉回视口填满新增的行
+    assert_eq!(screen_text(model), ["l1", "l2", "l3", "l4", "l5"], "{label}");
+    assert_eq!(model.snapshot().history_size, 0, "{label}: 历史被拉空");
+    assert_eq!(cursor(model), Some((4, 2)), "{label}");
+  } else {
+    // ghostty 内容锚定：视口内容不动，新增的行补在下方，历史不动
+    assert_eq!(screen_text(model), ["l3", "l4", "l5", "", ""], "{label}");
+    assert_eq!(model.snapshot().history_size, 2, "{label}: 历史不拉回");
+    assert_eq!(cursor(model), Some((2, 2)), "{label}");
+  }
   model.resize(40, 3);
-  checkpoints.push(model.snapshot());
-  checkpoints
+  assert_grid_shape(&model.snapshot(), label);
 });
 
-diff!(diff_shrink_height_cursor_at_bottom, |model| {
-  let mut checkpoints = Vec::new();
+reflow!(resize_shrinks_height_with_cursor_at_bottom, |model, label| {
   model.advance(b"a\r\nb\r\nc\r\nd\r\ne");
-  checkpoints.push(model.snapshot());
   model.resize(40, 2);
-  checkpoints.push(model.snapshot());
-  checkpoints
+  // 两后端一致：末两行留在视口、光标仍在末行，上面的行进历史
+  assert_eq!(screen_text(model), ["d", "e"], "{label}");
+  assert_eq!(model.snapshot().history_size, 3, "{label}");
+  assert_eq!(cursor(model), Some((1, 1)), "{label}");
 });
 
-diff_content_anchored!(diff_shrink_height_cursor_at_top, |model| {
-  let mut checkpoints = Vec::new();
+reflow!(resize_shrinks_height_with_cursor_at_top, |model, label| {
   model.advance(b"a\r\nb\r\nc\r\nd\r\ne");
   model.advance(b"\x1b[1;1H");
-  checkpoints.push(model.snapshot());
   model.resize(40, 2);
-  checkpoints.push(model.snapshot());
-  checkpoints
+  // 光标钉在首行（两边都是 (0, 0)），但让出视口的行数不同：alacritty
+  // 保住光标下的 a/b 之后还留 c/d，ghostty 内容锚定只让出最上面一行
+  assert_eq!(cursor(model), Some((0, 0)), "{label}");
+  let (screen, history) = if label == "alacritty" {
+    (vec!["c", "d"], 2)
+  } else {
+    (vec!["d", "e"], 3)
+  };
+  assert_eq!(screen_text(model), screen, "{label}");
+  assert_eq!(model.snapshot().history_size, history, "{label}");
 });
 
-diff!(diff_shrink_width_with_wide_chars, |model| {
-  let mut checkpoints = Vec::new();
+reflow!(resize_shrinks_width_with_wide_chars, |model, label| {
   model.advance("甲乙丙丁戊己庚辛壬癸".repeat(4).as_bytes());
   model.advance(b"\r\nsecond");
-  checkpoints.push(model.snapshot());
   model.resize(20, 3);
-  checkpoints.push(model.snapshot());
+  // 20 列下 40 个宽字符折成四行，前两行进历史
+  assert_eq!(
+    screen_text(model),
+    ["甲乙丙丁戊己庚辛壬癸", "甲乙丙丁戊己庚辛壬癸", "second"],
+    "{label}"
+  );
+  assert_eq!(model.snapshot().history_size, 2, "{label}");
   model.resize(40, 3);
-  checkpoints.push(model.snapshot());
-  checkpoints
+  assert_grid_shape(&model.snapshot(), label);
 });
 
-diff_content_anchored!(diff_shrink_width_cursor_inside_text, |model| {
-  let mut checkpoints = Vec::new();
+reflow!(resize_shrinks_width_with_cursor_inside_text, |model, label| {
   model.advance(b"0123456789012345678901234567890123456789012345");
   model.advance(b"\x1b[1;31H");
-  checkpoints.push(model.snapshot());
   model.resize(20, 3);
-  checkpoints.push(model.snapshot());
-  checkpoints
+  assert_grid_shape(&model.snapshot(), label);
 });
 
-diff!(diff_grow_width_unwraps_styled_rows, |model| {
-  let mut checkpoints = Vec::new();
+reflow!(resize_grows_width_and_unwraps_styled_rows, |model, label| {
   // 折行的带样式内容：宽度放大后接回原行
   model.advance(b"\x1b[31mred0123456789012345678901234567890123456789\x1b[0mtail\r\nmore");
-  checkpoints.push(model.snapshot());
   model.resize(60, 3);
-  checkpoints.push(model.snapshot());
-  checkpoints
+  assert_eq!(
+    screen_text(model),
+    ["red0123456789012345678901234567890123456789tail", "more", ""],
+    "{label}"
+  );
+  assert_eq!(cursor(model), Some((1, 4)), "{label}");
 });
 
-diff_content_anchored!(diff_odd_width_splits_wide_chars_with_spacer, |model| {
-  let mut checkpoints = Vec::new();
+reflow!(resize_to_odd_width_splits_wide_chars, |model, label| {
   // 缩到 21 列：宽字符跨在末列时行末留占位格，下一行接字符
   model.advance("甲乙丙丁戊己庚辛壬癸".repeat(2).as_bytes());
   model.advance(b"\x1b[1;1H");
-  checkpoints.push(model.snapshot());
   model.resize(21, 3);
-  checkpoints.push(model.snapshot());
-  checkpoints
+  assert_eq!(cursor(model), Some((0, 0)), "{label}");
+  if label == "alacritty" {
+    // 上游把第二组推进历史，视口只剩首行
+    assert_eq!(screen_text(model), ["甲乙丙丁戊己庚辛壬癸", "", ""], "{label}");
+    assert_eq!(model.snapshot().history_size, 1, "{label}");
+  } else {
+    // ghostty 两组都留在视口
+    assert_eq!(
+      screen_text(model),
+      ["甲乙丙丁戊己庚辛壬癸", "甲乙丙丁戊己庚辛壬癸", ""],
+      "{label}"
+    );
+    assert_eq!(model.snapshot().history_size, 0, "{label}");
+  }
 });
 
 /// ghostty 后端的簇宽度直达快照（ADR-051）：核心原生 mode 2027 字形簇

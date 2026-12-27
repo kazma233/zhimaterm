@@ -186,6 +186,8 @@ impl ZhimaTermApp {
         .map(|store| store.powershell_cwd_integration_or_default())
         .unwrap_or(true),
       trace_log: store.map(|store| store.trace_log_or_default()).unwrap_or(false),
+      minimum_contrast: store.map(|store| store.minimum_contrast_or_default()).unwrap_or(1.0),
+      padding_color: store.map(|store| store.padding_color_or_default()).unwrap_or_default(),
     };
     // 候选只在打开时取一次：系统字体列表与注册表不会在表单打开期间变化
     let lists = CandidateLists {
@@ -475,10 +477,16 @@ impl ZhimaTermApp {
     // 编辑器档位（ADR-055）：立即推给全部已开会话（字体同一时机）
     self.text_editor = crate::editor::EditorChoice::from_setting(edited.text_editor.as_deref());
     let editor = self.text_editor.clone();
+    // 渲染外观（UX-18–31）：最小对比度与留白底色与字体同一时机即时生效
+    let minimum_contrast = edited.minimum_contrast;
+    let padding_color = edited.padding_color;
     for view in self.views() {
       view.update(cx, |view, cx| view.set_font(font.clone(), metrics, cx));
       view.update(cx, |view, _| view.set_runtime_params(runtime));
       view.update(cx, |view, _| view.set_editor(editor.clone()));
+      view.update(cx, |view, cx| {
+        view.set_render_options(minimum_contrast, padding_color, cx)
+      });
     }
     // 非活动标签没有画布回调：格度量变了，按新度量把布局几何重新推给它们
     self.sync_inactive_pane_geometry(cx);

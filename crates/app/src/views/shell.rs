@@ -9,7 +9,7 @@ use gpui::prelude::*;
 use gpui::{AnyElement, App, Keystroke, Window, div, px};
 
 use crate::workspace::PaneId;
-use zhimaterm_session::LOCAL_SOURCE_LABEL;
+use zhimaterm_session::{LOCAL_SOURCE_LABEL, ProgressState};
 use zhimaterm_ui::WindowAction;
 use zhimaterm_ui::icon;
 use zhimaterm_ui::overlay::KeyHandling;
@@ -207,13 +207,91 @@ pub fn header_button(
     .hover(|style| style.bg(gpui::rgb(tokens.bg_hover)))
 }
 
+/// 侧栏会话行徽标（M3）：响铃、后台通知（UX-33）与进度（UX-36）。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SessionRowNotice {
+  /// 响过铃且未看过（响铃标记，切到该标签清除）。
+  pub bell: bool,
+  /// 后台会话来了通知（「通知」标记，切到该标签清除，UX-33）。
+  pub notification: bool,
+  /// 当前进度（UX-36）：None = 不显示。
+  pub progress: Option<ProgressBadge>,
+}
+
+/// 会话行的进度徽标：文案与色调由状态唯一决定。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProgressBadge {
+  /// 文案（如 "37%"、「暂停」）；不确定态为空串（画进行中图标）。
+  pub label: String,
+  /// 错误态（OSC 9;4 状态 2）：danger 色调。
+  pub error: bool,
+  /// 暂停态（状态 4）：muted 色调。
+  pub paused: bool,
+  /// 不确定进度：画进行中样式（spinner 图标），不带文案。
+  pub indefinite: bool,
+}
+
+/// 进度状态 → 会话行徽标（UX-36，纯函数）：`Remove` 不显示；带百分比的
+/// Set / Error / Pause 显示百分比；不带百分比与 Indefinite 都是进行中样式。
+pub fn progress_badge(state: ProgressState) -> Option<ProgressBadge> {
+  let indefinite = || {
+    Some(ProgressBadge {
+      label: String::new(),
+      error: false,
+      paused: false,
+      indefinite: true,
+    })
+  };
+  let percent_label = |percent: Option<u8>| percent.map(|value| format!("{value}%")).unwrap_or_default();
+  match state {
+    ProgressState::Remove => None,
+    ProgressState::Indefinite | ProgressState::Set { percent: None } => indefinite(),
+    ProgressState::Set { percent } => Some(ProgressBadge {
+      label: percent_label(percent),
+      error: false,
+      paused: false,
+      indefinite: false,
+    }),
+    ProgressState::Error { percent } => {
+      let label = match percent {
+        Some(value) => format!("错误 {value}%"),
+        None => "错误".to_owned(),
+      };
+      Some(ProgressBadge {
+        label,
+        error: true,
+        paused: false,
+        indefinite: false,
+      })
+    }
+    ProgressState::Pause { percent } => {
+      let label = match percent {
+        Some(value) => format!("暂停 {value}%"),
+        None => "暂停".to_owned(),
+      };
+      Some(ProgressBadge {
+        label,
+        error: false,
+        paused: true,
+        indefinite: false,
+      })
+    }
+  }
+}
+
 /// 一行会话：行高恒为两行标题文本（单行标题在块内垂直居中，最多两行、
 /// 超长末行省略；已结束的会话用暗色区分）。行底三态走专属 token：选中
 /// `bg_accent`（强调色暗调，色相差异一眼可辨，与 WSL 管理页激活态同款）、
 /// 未选中 `bg_row`、未选中悬停 `bg_row_hover`（选中行悬停不再变化）。
 /// 🔔 响铃告警仅以图标内联在标题之前（主题语义色着色，行内垂直居中）。
 /// 拖拽排序的落点高亮与幻影在调用侧接线，这里只管一行本身的样子。
-pub fn render_sidebar_row(tokens: &UiTokens, label: &str, active: bool, exited: bool, bell: bool) -> gpui::Div {
+pub fn render_sidebar_row(
+  tokens: &UiTokens,
+  label: &str,
+  active: bool,
+  exited: bool,
+  notice: SessionRowNotice,
+) -> gpui::Div {
   let (row_bg, row_hover_bg) = if active {
     (tokens.bg_accent, tokens.bg_accent)
   } else {
@@ -230,9 +308,13 @@ pub fn render_sidebar_row(tokens: &UiTokens, label: &str, active: bool, exited: 
     .gap_x(ui_rems(space::SM))
     .bg(gpui::rgb(row_bg))
     .hover(move |style| style.bg(gpui::rgb(row_hover_bg)))
-    // 告警在标题之前，仅图标（flex_none 不吃标题宽度）；SVG 跟随主题语义色
-    // 响铃通知：该格响过铃且用户还没看过（看过即清）
-    .children(bell.then(|| icon::bell(11., tokens.warn)))
+    // 告警在标题之前，仅图标（flex_none 不吃标题宽度）；SVG 跟随主题语义色。
+    // 响铃：该格响过铃且用户还没看过（看过即清）；后台通知（UX-33）：
+    // 非活动会话来了 OSC 9/777 通知，「通知」图标点亮（切到该标签清除）；
+    // 进度（UX-36）：百分比 / 错误 / 暂停文案或进行中图标，不抢焦点
+    .children(notice.bell.then(|| icon::bell(11., tokens.warn)))
+    .children(notice.notification.then(|| icon::message(11., tokens.accent)))
+    .children(notice.progress.map(|badge| progress_chip(tokens, &badge)))
     .child(
       // 行高恒为两行文本：块高与行高都显式标定（2 × 行高），单行在块内
       // 垂直居中，不依赖字体的隐式行框
@@ -249,6 +331,27 @@ pub fn render_sidebar_row(tokens: &UiTokens, label: &str, active: bool, exited: 
         .text_color(gpui::rgb(if exited { tokens.fg_muted } else { tokens.fg_value }))
         .child(label.to_owned()),
     )
+}
+
+/// 会话行的进度徽标（UX-36）：不确定画进行中图标，其余画文案（错误
+/// danger 色、暂停 muted 色、正常 accent 色）。
+fn progress_chip(tokens: &UiTokens, badge: &ProgressBadge) -> gpui::AnyElement {
+  if badge.indefinite {
+    return icon::spinner(10., tokens.accent).into_any_element();
+  }
+  let color = if badge.error {
+    tokens.danger
+  } else if badge.paused {
+    tokens.fg_muted
+  } else {
+    tokens.accent
+  };
+  div()
+    .flex_none()
+    .text_size(ui_rems(text::META))
+    .text_color(gpui::rgb(color))
+    .child(badge.label.clone())
+    .into_any_element()
 }
 
 /// 待确认的关闭目标：一个格（分屏里的 ⌘W）或整个标签（侧栏 ✕）。
@@ -369,7 +472,39 @@ impl zhimaterm_ui::overlay::ModalView for ConfirmCloseModal {
 
 #[cfg(test)]
 mod tests {
-  use super::close_sources_line;
+  use super::{ProgressState, SessionRowNotice, close_sources_line, progress_badge};
+
+  /// 进度徽标的状态序列（UX-36）：37% → 不确定 → 暂停 → 错误 80% → 无。
+  #[test]
+  fn progress_badge_follows_the_reported_states() {
+    let badge = |state| progress_badge(state).expect("非 Remove 状态都有徽标");
+    assert_eq!(badge(ProgressState::Set { percent: Some(37) }).label, "37%");
+    assert!(badge(ProgressState::Indefinite).indefinite);
+    assert!(
+      badge(ProgressState::Set { percent: None }).indefinite,
+      "无百分比的进行中按不确定样式"
+    );
+    let paused = badge(ProgressState::Pause { percent: None });
+    assert_eq!(paused.label, "暂停");
+    assert!(paused.paused);
+    let error = badge(ProgressState::Error { percent: Some(80) });
+    assert_eq!(error.label, "错误 80%");
+    assert!(error.error);
+    assert_eq!(progress_badge(ProgressState::Remove), None, "清除后不显示");
+  }
+
+  /// 行徽标结构默认无任何标记。
+  #[test]
+  fn session_row_notice_defaults_to_quiet() {
+    assert_eq!(
+      SessionRowNotice::default(),
+      SessionRowNotice {
+        bell: false,
+        notification: false,
+        progress: None
+      }
+    );
+  }
 
   /// 关闭确认来源行：纯本地Shell 目标没有身份可列，不显示；含 SSH/WSL 时
   /// 逐个列出全部来源（包括同标签里的本地Shell 格）。

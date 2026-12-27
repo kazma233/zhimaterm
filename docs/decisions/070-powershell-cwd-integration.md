@@ -63,3 +63,11 @@ CurrentDirectory；之后启动外部程序也不回写。因此 PEB 对 PowerSh
   覆盖 PEB 并去重。
 - 手工：Win + PowerShell 5.1 / 7，设置开启 → 开新本地会话 → `cd` 到另一
   目录 → 退出应用 → 重启，目录恢复；设置关闭时行为保持旧状。
+
+## 修订（2026-12-26）：设置语义收窄为「是否注入提示符包装」（ADR-078）
+
+ghostty 核心原生解析 OSC 7（PWD 回调上报），ghostty 会话收到的 OSC 7
+一律进核心、由 `CwdChanged` 路径上报，与本设置的开关无关（
+[CORE-21b](../context/bdd-core-native.md)）；OSC 7 前置剥离与代解析只对
+alacritty 会话生效且受本设置门控。设置项改名之外的键位与默认值不变，
+语义从「是否启用 cwd 集成」收窄为「是否注入 PowerShell 提示符包装」。

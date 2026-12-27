@@ -32,6 +32,10 @@ perf-acceptance §5、mobaxterm-gap-and-priorities，现以本文件为唯一入
   同格旧 Pi + 新 Claude 的取新规则、Unix 配置 mode 保持。
 - WSL 管理剩余：稀疏 VHD 开/关、调整磁盘大小、移动的真实执行；命令进行中
   禁用态；关停 WSL / 强制关停的实际执行与确认。
+- 终端外观与核心事件呈现（ADR-078，2026-12-26）：临时字号缩放与标记导航
+  手感、留白延伸（含非整像素缩放的 UX-31 接缝）、最小对比度、通知 toast /
+  侧栏标记 / 会话行进度观感、OSC 22 指针形状、相对路径链接打开与拖选边缘
+  自动滚动——清单见 `manual-acceptance.md` 同名小节。
 
 ## 平台验证
 
@@ -54,6 +58,17 @@ perf-acceptance §5、mobaxterm-gap-and-priorities，现以本文件为唯一入
   验证（表格对齐、TUI、IME、SSH 长尾；Windows 已于同日实机过探针三内核
   对照，见 platform-verification）；验证通过后把默认后端从 alacritty 切到
   ghostty（切默认是单独决策，需先更新 ADR-060 再动行为）。
+
+## 依赖缺口（gpui 0.3.0 不提供，ADR-078 批次 2026-12-26 记账）
+
+- **Linux 主选区（primary selection）与中键粘贴**：gpui 0.3.0 没有主选区
+  读写接口（`write_to_clipboard` 只写全局剪贴板），终端惯例的「选中即选区、
+  中键粘贴」无法实现。等 gpui 提供 primary selection 后另行立项。
+- **系统级桌面通知**：gpui 0.3.0 不提供系统通知接口，OSC 9/777 通知只走
+  窗口内呈现（前台 toast / 后台侧栏标记，ADR-067 修订段）；后台会话的通知
+  在窗口最小化或被遮挡时用户不可见，属记录在案的边界。
+- **IME 逐段下划线**与**Wayland resize 后的帧调度**：既有记录不变（分别见
+  ADR-078 的「明确不做」与 manual-acceptance 的 bug 节）。
 
 ## 功能池 P2 剩余
 

@@ -46,6 +46,16 @@ pub const DA_DEVICE_TYPE_VT510: u16 = 61;
 pub const DA_DEVICE_TYPE_VT520: u16 = 64;
 pub const DA_DEVICE_TYPE_VT525: u16 = 65;
 pub const STYLE_UNDERLINE_SHIFT: u32 = 8;
+pub const MODS_SHIFT: u16 = 1;
+pub const MODS_CTRL: u16 = 2;
+pub const MODS_ALT: u16 = 4;
+pub const MODS_SUPER: u16 = 8;
+pub const MODS_CAPS_LOCK: u16 = 16;
+pub const MODS_NUM_LOCK: u16 = 32;
+pub const MODS_SHIFT_SIDE: u16 = 64;
+pub const MODS_CTRL_SIDE: u16 = 128;
+pub const MODS_ALT_SIDE: u16 = 256;
+pub const MODS_SUPER_SIDE: u16 = 512;
 pub const KITTY_KEY_DISABLED: u8 = 0;
 pub const KITTY_KEY_DISAMBIGUATE: u8 = 1;
 pub const KITTY_KEY_REPORT_EVENTS: u8 = 2;
@@ -84,6 +94,20 @@ pub struct TerminalImpl {
 }
 #[doc = " Opaque handle to a terminal instance.\n"]
 pub type Terminal = *mut TerminalImpl;
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct SnapshotDecoderImpl {
+  _unused: [u8; 0],
+}
+#[doc = " Opaque handle to an incremental terminal snapshot decoder.\n"]
+pub type SnapshotDecoder = *mut SnapshotDecoderImpl;
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct TrackedGridRefImpl {
+  _unused: [u8; 0],
+}
+#[doc = " Opaque handle to a tracked grid reference.\n\n A tracked grid reference is owned by you and must be freed with\n ghostty_tracked_grid_ref_free(). If the terminal that created it is freed\n first, the handle remains valid only for tracked-grid-ref APIs: it reports no\n value and can still be freed.\n"]
+pub type TrackedGridRef = *mut TrackedGridRefImpl;
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct KittyGraphicsImpl {
@@ -126,6 +150,20 @@ pub struct RenderStateImageIteratorImpl {
 }
 #[doc = " Opaque handle to an iterator over the image placements of a render\n state.\n"]
 pub type RenderStateImageIterator = *mut RenderStateImageIteratorImpl;
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct SearchImpl {
+  _unused: [u8; 0],
+}
+#[doc = " Opaque handle to a terminal search.\n\n A search is bound to the terminal it was created with. It borrows the\n terminal, so it never frees it, and the search must be freed with\n ghostty_search_free(). If the terminal is freed first, the search\n detects this: calls that need the terminal fail cleanly and the\n search can still be freed.\n"]
+pub type Search = *mut SearchImpl;
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct FormatterImpl {
+  _unused: [u8; 0],
+}
+#[doc = " Opaque handle to a formatter instance.\n"]
+pub type Formatter = *mut FormatterImpl;
 pub mod CursorStyle {
   #[doc = " The shape of the cursor.\n\n Programs change the cursor's shape with the DECSCUSR escape sequence\n (CSI Ps SP q). Set the shape that DECSCUSR 0 restores with\n GHOSTTY_TERMINAL_OPT_DEFAULT_CURSOR_STYLE. Read the shape to draw with\n GHOSTTY_RENDER_STATE_DATA_CURSOR_VISUAL_STYLE.\n"]
   pub type Type = ::std::os::raw::c_int;
@@ -205,6 +243,22 @@ impl Default for Buffer {
     }
   }
 }
+#[doc = " A surface-space position in pixels.\n\n This is not a terminal grid coordinate. It represents an x/y position in the\n rendered surface coordinate space, with (0, 0) at the top-left of the\n surface.\n"]
+#[repr(C)]
+#[derive(Debug, Default, Copy, Clone)]
+pub struct SurfacePosition {
+  #[doc = " X position in surface pixels."]
+  pub x: f64,
+  #[doc = " Y position in surface pixels."]
+  pub y: f64,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+  ["Size of SurfacePosition"][::std::mem::size_of::<SurfacePosition>() - 16usize];
+  ["Alignment of SurfacePosition"][::std::mem::align_of::<SurfacePosition>() - 8usize];
+  ["Offset of field: SurfacePosition::x"][::std::mem::offset_of!(SurfacePosition, x) - 0usize];
+  ["Offset of field: SurfacePosition::y"][::std::mem::offset_of!(SurfacePosition, y) - 8usize];
+};
 #[doc = " Allocate a block of memory.\n\n This is the `alloc` function of a GhosttyAllocatorVtable. It's required.\n\n   `1 << alignment` bytes. See @ref memory-alignment.\n"]
 pub type AllocatorAllocFn = ::std::option::Option<
   unsafe extern "C" fn(
@@ -483,6 +537,34 @@ impl Default for DeviceAttributes {
     }
   }
 }
+unsafe extern "C" {
+  #[doc = " Encode a color scheme report into an escape sequence.\n\n Encodes a color scheme report into the provided buffer. Dark color schemes\n emit ESC [ ? 997 ; 1 n, and light color schemes emit ESC [ ? 997 ; 2 n.\n The encoded bytes are identical to the terminal's internal CSI ? 996 n\n query response.\n\n Hosts should gate unsolicited sends on GHOSTTY_MODE_REPORT_COLOR_SCHEME\n (mode 2031) being set. Read it with ghostty_terminal_get() and\n GHOSTTY_TERMINAL_DATA_MODE.\n\n If @p buf is too small, this returns GHOSTTY_OUT_OF_SPACE and sets\n sequence, which you should discard. To get the size without encoding\n anything, pass NULL for @p buf and 0 for @p buf_len.\n\n            is 0.\n             if the result is GHOSTTY_OUT_OF_SPACE\n         is too small, or GHOSTTY_INVALID_VALUE if @p out_written is NULL"]
+  pub fn ghostty_color_scheme_report_encode(
+    scheme: ColorScheme::Type,
+    buf: *mut u8,
+    buf_len: usize,
+    out_written: *mut usize,
+  ) -> Result::Type;
+}
+pub mod FocusEvent {
+  #[doc = " Focus event types for focus reporting mode (mode 1004)."]
+  pub type Type = ::std::os::raw::c_int;
+  #[doc = " Terminal window gained focus"]
+  pub const GHOSTTY_FOCUS_GAINED: Type = 0;
+  #[doc = " Terminal window lost focus"]
+  pub const GHOSTTY_FOCUS_LOST: Type = 1;
+  #[doc = " Terminal window lost focus"]
+  pub const GHOSTTY_FOCUS_MAX_VALUE: Type = 2147483647;
+}
+unsafe extern "C" {
+  #[doc = " Encode a focus event into a terminal escape sequence.\n\n Encodes a focus gained (CSI I) or focus lost (CSI O) report into the\n provided buffer.\n\n If @p buf is too small, this returns GHOSTTY_OUT_OF_SPACE and sets\n sequence, which you should discard. To get the size without encoding\n anything, pass NULL for @p buf and 0 for @p buf_len.\n\n            is 0.\n             if the result is GHOSTTY_OUT_OF_SPACE\n         is too small, or GHOSTTY_INVALID_VALUE if @p event is not a known\n         focus event or @p out_written is NULL"]
+  pub fn ghostty_focus_encode(
+    event: FocusEvent::Type,
+    buf: *mut u8,
+    buf_len: usize,
+    out_written: *mut usize,
+  ) -> Result::Type;
+}
 #[doc = " Packed cell value.\n\n Represents a single terminal cell. Portable callers can query fields via\n ghostty_cell_get(). Boundary-sensitive callers can decode the packed value\n using the GhosttyCell descriptor returned by ghostty_type_json(). The\n manifest is authoritative for the linked build; hardcoding bit positions\n is unsupported.\n"]
 pub type Cell = u64;
 #[doc = " Opaque row value.\n\n Represents a single terminal row. The internal layout is opaque and\n must be queried via ghostty_row_get(). Obtain row values from\n terminal query APIs.\n"]
@@ -500,6 +582,18 @@ pub mod CellWide {
   pub const SPACER_HEAD: Type = 3;
   #[doc = " Spacer at end of soft-wrapped line for a wide character."]
   pub const MAX_VALUE: Type = 2147483647;
+}
+pub mod CellSemanticContent {
+  #[doc = " Semantic content type of a cell.\n\n Set by semantic prompt sequences (OSC 133) to distinguish between\n command output, user input, and shell prompt text.\n"]
+  pub type Type = ::std::os::raw::c_int;
+  #[doc = " Regular output content, such as command output."]
+  pub const GHOSTTY_CELL_SEMANTIC_OUTPUT: Type = 0;
+  #[doc = " Content that is part of user input."]
+  pub const GHOSTTY_CELL_SEMANTIC_INPUT: Type = 1;
+  #[doc = " Content that is part of a shell prompt."]
+  pub const GHOSTTY_CELL_SEMANTIC_PROMPT: Type = 2;
+  #[doc = " Content that is part of a shell prompt."]
+  pub const GHOSTTY_CELL_SEMANTIC_MAX_VALUE: Type = 2147483647;
 }
 pub mod CellData {
   #[doc = " Cell data types.\n\n These values specify what type of data to extract from a cell\n using `ghostty_cell_get`.\n"]
@@ -529,6 +623,18 @@ pub mod CellData {
   #[doc = " The RGB value for the cell's background color.\n Only valid when content_tag is GHOSTTY_CELL_CONTENT_BG_COLOR_RGB.\n\n Output type: GhosttyColorRgb *"]
   pub const COLOR_RGB: Type = 11;
   #[doc = " The RGB value for the cell's background color.\n Only valid when content_tag is GHOSTTY_CELL_CONTENT_BG_COLOR_RGB.\n\n Output type: GhosttyColorRgb *"]
+  pub const MAX_VALUE: Type = 2147483647;
+}
+pub mod RowSemanticPrompt {
+  #[doc = " Row semantic prompt state.\n\n Indicates whether any cells in a row are part of a shell prompt,\n as reported by OSC 133 sequences.\n"]
+  pub type Type = ::std::os::raw::c_int;
+  #[doc = " No prompt cells in this row."]
+  pub const NONE: Type = 0;
+  #[doc = " Prompt cells exist and this is a primary prompt line."]
+  pub const PROMPT: Type = 1;
+  #[doc = " Prompt cells exist and this is a continuation line."]
+  pub const PROMPT_CONTINUATION: Type = 2;
+  #[doc = " Prompt cells exist and this is a continuation line."]
   pub const MAX_VALUE: Type = 2147483647;
 }
 pub mod RowData {
@@ -791,6 +897,295 @@ impl Default for Point {
     }
   }
 }
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct SelectionGestureImpl {
+  _unused: [u8; 0],
+}
+#[doc = " Opaque handle to state for interpreting terminal selection gestures.\n\n The gesture owns only the state required to interpret pointer events. Calls\n that use a gesture are not concurrency-safe and must be serialized with\n terminal mutations.\n"]
+pub type SelectionGesture = *mut SelectionGestureImpl;
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct SelectionGestureEventImpl {
+  _unused: [u8; 0],
+}
+#[doc = " Opaque handle to reusable input data for selection gesture operations.\n\n Event options are set with ghostty_selection_gesture_event_set(). Individual\n gesture operations document which options are required or optional.\n"]
+pub type SelectionGestureEvent = *mut SelectionGestureEventImpl;
+#[doc = " A range of terminal content between two cells.\n\n A selection is described by the two cells at its ends, `start` and `end`.\n Both ends are included in the selection. By default the selection is\n linear: it runs from `start` to `end` the way text flows, wrapping from\n the end of one row to the start of the next. Set `rectangle` to true to\n select a rectangular block instead, with `start` and `end` at opposite\n corners.\n\n The ends keep the direction the user selected in. If the user dragged\n up or to the left, `start` comes after `end` in the terminal. Don't\n assume `start` is the top-left end. Use\n ghostty_terminal_selection_ordered() when you need the ends in order.\n\n Both ends are untracked grid references, so a selection is only valid\n until the next call that changes the terminal. To keep a selection\n across changes, track its ends with GhosttyTrackedGridRef and build a new\n GhosttySelection from fresh snapshots when you need one.\n\n Start with a zero-initialized value. The example below selects the first\n ten cells of the second row and makes that the terminal's active\n selection.\n\n GhosttyPoint start_pt = {\n     .tag = GHOSTTY_POINT_TAG_ACTIVE,\n     .value = { .coordinate = { .x = 0, .y = 1 } },\n };\n GhosttyPoint end_pt = {\n     .tag = GHOSTTY_POINT_TAG_ACTIVE,\n     .value = { .coordinate = { .x = 9, .y = 1 } },\n };\n\n GhosttySelection selection = {0};\n ghostty_terminal_grid_ref(terminal, start_pt, &selection.start);\n ghostty_terminal_grid_ref(terminal, end_pt, &selection.end);\n ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_SELECTION, &selection);\n\n The layout of this struct is frozen. It is 40 bytes on 64-bit targets\n and 20 bytes on 32-bit targets such as wasm32. If it ever needs to hold\n more, that will be a new type.\n"]
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct Selection {
+  #[doc = " The cell where the selection starts. It is included in the selection."]
+  pub start: GridRef,
+  #[doc = " The cell where the selection ends. It is included in the selection."]
+  pub end: GridRef,
+  #[doc = " Whether this is a rectangular selection. When true, `start` and `end`\n are opposite corners of a block of cells."]
+  pub rectangle: bool,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+  ["Size of Selection"][::std::mem::size_of::<Selection>() - 40usize];
+  ["Alignment of Selection"][::std::mem::align_of::<Selection>() - 8usize];
+  ["Offset of field: Selection::start"][::std::mem::offset_of!(Selection, start) - 0usize];
+  ["Offset of field: Selection::end"][::std::mem::offset_of!(Selection, end) - 16usize];
+  ["Offset of field: Selection::rectangle"][::std::mem::offset_of!(Selection, rectangle) - 32usize];
+};
+impl Default for Selection {
+  fn default() -> Self {
+    let mut s = ::std::mem::MaybeUninit::<Self>::uninit();
+    unsafe {
+      ::std::ptr::write_bytes(s.as_mut_ptr(), 0, 1);
+      s.assume_init()
+    }
+  }
+}
+#[doc = " A caller-provided buffer of selections.\n\n This follows the same conventions as GhosttyBuffer: ptr may be NULL with\n cap 0 to query the required capacity. APIs that fill this type set len to\n the number of entries written on GHOSTTY_SUCCESS, or to the required entry\n capacity on GHOSTTY_OUT_OF_SPACE.\n"]
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct SelectionBuffer {
+  #[doc = " Destination buffer for selections. May be NULL when cap is 0 to query\n the required capacity."]
+  pub ptr: *mut Selection,
+  #[doc = " Capacity of ptr in entries."]
+  pub cap: usize,
+  #[doc = " Entries written on success, or required entry capacity on\n GHOSTTY_OUT_OF_SPACE."]
+  pub len: usize,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+  ["Size of SelectionBuffer"][::std::mem::size_of::<SelectionBuffer>() - 24usize];
+  ["Alignment of SelectionBuffer"][::std::mem::align_of::<SelectionBuffer>() - 8usize];
+  ["Offset of field: SelectionBuffer::ptr"][::std::mem::offset_of!(SelectionBuffer, ptr) - 0usize];
+  ["Offset of field: SelectionBuffer::cap"][::std::mem::offset_of!(SelectionBuffer, cap) - 8usize];
+  ["Offset of field: SelectionBuffer::len"][::std::mem::offset_of!(SelectionBuffer, len) - 16usize];
+};
+impl Default for SelectionBuffer {
+  fn default() -> Self {
+    let mut s = ::std::mem::MaybeUninit::<Self>::uninit();
+    unsafe {
+      ::std::ptr::write_bytes(s.as_mut_ptr(), 0, 1);
+      s.assume_init()
+    }
+  }
+}
+pub mod SelectionOrder {
+  #[doc = " Ordering of a selection's endpoints in terminal coordinates.\n\n Mirrored orders are only produced by rectangular selections whose start\n and end endpoints are on opposite diagonal corners that are not simple\n top-left-to-bottom-right or bottom-right-to-top-left orderings.\n"]
+  pub type Type = ::std::os::raw::c_int;
+  #[doc = " Start is before end in top-left to bottom-right order."]
+  pub const FORWARD: Type = 0;
+  #[doc = " End is before start in top-left to bottom-right order."]
+  pub const REVERSE: Type = 1;
+  #[doc = " Rectangular selection from top-right to bottom-left."]
+  pub const MIRRORED_FORWARD: Type = 2;
+  #[doc = " Rectangular selection from bottom-left to top-right."]
+  pub const MIRRORED_REVERSE: Type = 3;
+  #[doc = " Rectangular selection from bottom-left to top-right."]
+  pub const MAX_VALUE: Type = 2147483647;
+}
+pub mod SelectionGestureBehavior {
+  #[doc = " Selection behavior chosen for a gesture's click sequence.\n"]
+  pub type Type = ::std::os::raw::c_int;
+  #[doc = " Cell-granular drag selection."]
+  pub const CELL: Type = 0;
+  #[doc = " Word selection on press and word-granular drag selection."]
+  pub const WORD: Type = 1;
+  #[doc = " Line selection on press and line-granular drag selection."]
+  pub const LINE: Type = 2;
+  #[doc = " Semantic command output selection on press and drag."]
+  pub const OUTPUT: Type = 3;
+  #[doc = " Semantic command output selection on press and drag."]
+  pub const MAX_VALUE: Type = 2147483647;
+}
+#[doc = " Selection behaviors for single-, double-, and triple-click gestures.\n"]
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct SelectionGestureBehaviors {
+  #[doc = " Behavior for single-click selection gestures."]
+  pub single_click: SelectionGestureBehavior::Type,
+  #[doc = " Behavior for double-click selection gestures."]
+  pub double_click: SelectionGestureBehavior::Type,
+  #[doc = " Behavior for triple-click selection gestures."]
+  pub triple_click: SelectionGestureBehavior::Type,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+  ["Size of SelectionGestureBehaviors"][::std::mem::size_of::<SelectionGestureBehaviors>() - 12usize];
+  ["Alignment of SelectionGestureBehaviors"][::std::mem::align_of::<SelectionGestureBehaviors>() - 4usize];
+  ["Offset of field: SelectionGestureBehaviors::single_click"]
+    [::std::mem::offset_of!(SelectionGestureBehaviors, single_click) - 0usize];
+  ["Offset of field: SelectionGestureBehaviors::double_click"]
+    [::std::mem::offset_of!(SelectionGestureBehaviors, double_click) - 4usize];
+  ["Offset of field: SelectionGestureBehaviors::triple_click"]
+    [::std::mem::offset_of!(SelectionGestureBehaviors, triple_click) - 8usize];
+};
+impl Default for SelectionGestureBehaviors {
+  fn default() -> Self {
+    let mut s = ::std::mem::MaybeUninit::<Self>::uninit();
+    unsafe {
+      ::std::ptr::write_bytes(s.as_mut_ptr(), 0, 1);
+      s.assume_init()
+    }
+  }
+}
+#[doc = " Display geometry used to interpret selection gesture drag events.\n"]
+#[repr(C)]
+#[derive(Debug, Default, Copy, Clone)]
+pub struct SelectionGestureGeometry {
+  #[doc = " Number of columns in the rendered terminal grid. Must be non-zero."]
+  pub columns: u32,
+  #[doc = " Width of one terminal cell in surface pixels. Must be non-zero."]
+  pub cell_width: u32,
+  #[doc = " Left padding before the terminal grid begins in surface pixels."]
+  pub padding_left: u32,
+  #[doc = " Height of the rendered terminal surface in surface pixels. Must be non-zero."]
+  pub screen_height: u32,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+  ["Size of SelectionGestureGeometry"][::std::mem::size_of::<SelectionGestureGeometry>() - 16usize];
+  ["Alignment of SelectionGestureGeometry"][::std::mem::align_of::<SelectionGestureGeometry>() - 4usize];
+  ["Offset of field: SelectionGestureGeometry::columns"]
+    [::std::mem::offset_of!(SelectionGestureGeometry, columns) - 0usize];
+  ["Offset of field: SelectionGestureGeometry::cell_width"]
+    [::std::mem::offset_of!(SelectionGestureGeometry, cell_width) - 4usize];
+  ["Offset of field: SelectionGestureGeometry::padding_left"]
+    [::std::mem::offset_of!(SelectionGestureGeometry, padding_left) - 8usize];
+  ["Offset of field: SelectionGestureGeometry::screen_height"]
+    [::std::mem::offset_of!(SelectionGestureGeometry, screen_height) - 12usize];
+};
+pub mod SelectionGestureAutoscroll {
+  #[doc = " Current autoscroll direction for an active selection drag gesture.\n"]
+  pub type Type = ::std::os::raw::c_int;
+  #[doc = " No selection autoscroll is requested."]
+  pub const NONE: Type = 0;
+  #[doc = " Selection dragging should autoscroll the viewport upward."]
+  pub const UP: Type = 1;
+  #[doc = " Selection dragging should autoscroll the viewport downward."]
+  pub const DOWN: Type = 2;
+  #[doc = " Selection dragging should autoscroll the viewport downward."]
+  pub const MAX_VALUE: Type = 2147483647;
+}
+pub mod SelectionGestureData {
+  #[doc = " Data fields readable from a selection gesture with\n ghostty_selection_gesture_get().\n"]
+  pub type Type = ::std::os::raw::c_int;
+  #[doc = " Not a real data type. ghostty_selection_gesture_get() returns\n GHOSTTY_INVALID_VALUE for it. Its value is 0, so a zeroed or\n uninitialized variable is never mistaken for a real data type."]
+  pub const INVALID: Type = 0;
+  #[doc = " Current click count: uint8_t*. 0 means inactive."]
+  pub const CLICK_COUNT: Type = 1;
+  #[doc = " Whether the current/last left-click gesture has dragged: bool*."]
+  pub const DRAGGED: Type = 2;
+  #[doc = " Current autoscroll request: GhosttySelectionGestureAutoscroll*."]
+  pub const AUTOSCROLL: Type = 3;
+  #[doc = " Current gesture behavior: GhosttySelectionGestureBehavior*."]
+  pub const BEHAVIOR: Type = 4;
+  #[doc = " Current left-click anchor: GhosttyGridRef*.\n\n Returns GHOSTTY_NO_VALUE if there is no valid active anchor. On success,\n writes an untracked GhosttyGridRef snapshot with normal GhosttyGridRef\n lifetime rules."]
+  pub const ANCHOR: Type = 5;
+  #[doc = " Current left-click anchor: GhosttyGridRef*.\n\n Returns GHOSTTY_NO_VALUE if there is no valid active anchor. On success,\n writes an untracked GhosttyGridRef snapshot with normal GhosttyGridRef\n lifetime rules."]
+  pub const MAX_VALUE: Type = 2147483647;
+}
+pub mod SelectionGestureEventType {
+  #[doc = " Selection gesture event type.\n\n The event type is fixed when the event is created. Each event type documents\n which options are valid and which options are required by gesture operations.\n"]
+  pub type Type = ::std::os::raw::c_int;
+  #[doc = " Press event for ghostty_selection_gesture_event()."]
+  pub const PRESS: Type = 0;
+  #[doc = " Release event for ghostty_selection_gesture_event()."]
+  pub const RELEASE: Type = 1;
+  #[doc = " Drag event for ghostty_selection_gesture_event()."]
+  pub const DRAG: Type = 2;
+  #[doc = " Autoscroll tick event for ghostty_selection_gesture_event()."]
+  pub const AUTOSCROLL_TICK: Type = 3;
+  #[doc = " Deep press event for ghostty_selection_gesture_event()."]
+  pub const DEEP_PRESS: Type = 4;
+  #[doc = " Deep press event for ghostty_selection_gesture_event()."]
+  pub const MAX_VALUE: Type = 2147483647;
+}
+pub mod SelectionGestureEventOption {
+  #[doc = " Options stored on a reusable selection gesture event.\n\n Passing NULL as the value to ghostty_selection_gesture_event_set() clears the\n corresponding option.\n"]
+  pub type Type = ::std::os::raw::c_int;
+  #[doc = " Not a real option. ghostty_selection_gesture_event_set() returns\n GHOSTTY_INVALID_VALUE for it. Its value is 0, so a zeroed or\n uninitialized variable is never mistaken for a real option."]
+  pub const GHOSTTY_SELECTION_GESTURE_EVENT_OPT_INVALID: Type = 0;
+  #[doc = " Grid reference under the pointer: GhosttyGridRef*.\n\n Required for PRESS and DRAG events. Optional for RELEASE events; when unset\n or cleared, release records that the pointer did not map to a valid cell."]
+  pub const GHOSTTY_SELECTION_GESTURE_EVENT_OPT_REF: Type = 1;
+  #[doc = " Surface-space pointer position: GhosttySurfacePosition*.\n\n Valid for PRESS, DRAG, and AUTOSCROLL_TICK."]
+  pub const GHOSTTY_SELECTION_GESTURE_EVENT_OPT_POSITION: Type = 2;
+  #[doc = " Maximum repeat-click distance in pixels: double*."]
+  pub const GHOSTTY_SELECTION_GESTURE_EVENT_OPT_REPEAT_DISTANCE: Type = 3;
+  #[doc = " Optional monotonic event time in nanoseconds: uint64_t*.\n\n If unset, press treats the event as untimed and only single-click behavior\n is available."]
+  pub const GHOSTTY_SELECTION_GESTURE_EVENT_OPT_TIME_NS: Type = 4;
+  #[doc = " Maximum interval between repeat clicks in nanoseconds: uint64_t*."]
+  pub const GHOSTTY_SELECTION_GESTURE_EVENT_OPT_REPEAT_INTERVAL_NS: Type = 5;
+  #[doc = " Word-boundary codepoints: GhosttyCodepoints*.\n\n The codepoints are copied into event-owned storage when set. If unset,\n operations that need word boundaries use Ghostty's defaults.\n\n Valid for PRESS, DRAG, AUTOSCROLL_TICK, and DEEP_PRESS."]
+  pub const GHOSTTY_SELECTION_GESTURE_EVENT_OPT_WORD_BOUNDARY_CODEPOINTS: Type = 6;
+  #[doc = " Selection behavior table: GhosttySelectionGestureBehaviors*.\n\n If unset, press uses the default behavior table: cell, word, line."]
+  pub const GHOSTTY_SELECTION_GESTURE_EVENT_OPT_BEHAVIORS: Type = 7;
+  #[doc = " Whether a drag or autoscroll tick should produce a rectangular selection: bool*."]
+  pub const GHOSTTY_SELECTION_GESTURE_EVENT_OPT_RECTANGLE: Type = 8;
+  #[doc = " Drag display geometry: GhosttySelectionGestureGeometry*. Required for DRAG and AUTOSCROLL_TICK."]
+  pub const GHOSTTY_SELECTION_GESTURE_EVENT_OPT_GEOMETRY: Type = 9;
+  #[doc = " Viewport coordinate for an autoscroll tick: GhosttyPointCoordinate*. Required for AUTOSCROLL_TICK."]
+  pub const GHOSTTY_SELECTION_GESTURE_EVENT_OPT_VIEWPORT: Type = 10;
+  #[doc = " Viewport coordinate for an autoscroll tick: GhosttyPointCoordinate*. Required for AUTOSCROLL_TICK."]
+  pub const GHOSTTY_SELECTION_GESTURE_EVENT_OPT_MAX_VALUE: Type = 2147483647;
+}
+unsafe extern "C" {
+  #[doc = " Create a reusable selection gesture event object.\n\n         NULL or type is invalid, or GHOSTTY_OUT_OF_MEMORY if allocation fails\n"]
+  pub fn ghostty_selection_gesture_event_new(
+    allocator: *const Allocator,
+    out_event: *mut SelectionGestureEvent,
+    type_: SelectionGestureEventType::Type,
+  ) -> Result::Type;
+}
+unsafe extern "C" {
+  #[doc = " Free a selection gesture event object.\n\n Passing NULL is allowed and is a no-op.\n\n"]
+  pub fn ghostty_selection_gesture_event_free(event: SelectionGestureEvent);
+}
+unsafe extern "C" {
+  #[doc = " Set or clear an option on a selection gesture event.\n\n The value type depends on option and is documented by\n GhosttySelectionGestureEventOption. Passing NULL for value clears the option.\n\n         event-owned data fails, GHOSTTY_INVALID_VALUE if `event` or `value`\n         is invalid, or GHOSTTY_UNSUPPORTED if `option` is not known to this\n         version of the library\n"]
+  pub fn ghostty_selection_gesture_event_set(
+    event: SelectionGestureEvent,
+    option: SelectionGestureEventOption::Type,
+    value: *const ::std::os::raw::c_void,
+  ) -> Result::Type;
+}
+unsafe extern "C" {
+  #[doc = " Apply a selection gesture event and return the resulting selection snapshot.\n\n This dispatches to the gesture operation matching the event's fixed type.\n For GHOSTTY_SELECTION_GESTURE_EVENT_TYPE_PRESS, the event must have\n GHOSTTY_SELECTION_GESTURE_EVENT_OPT_REF set before calling this function.\n All other press options use their initialized defaults when unset or cleared.\n\n For GHOSTTY_SELECTION_GESTURE_EVENT_TYPE_RELEASE, only\n GHOSTTY_SELECTION_GESTURE_EVENT_OPT_REF is valid. It is optional; if unset or\n cleared, release records that the pointer did not map to a valid cell. Release\n events update gesture state but do not produce a selection, so this function\n returns GHOSTTY_NO_VALUE after applying them.\n\n For GHOSTTY_SELECTION_GESTURE_EVENT_TYPE_DRAG,\n GHOSTTY_SELECTION_GESTURE_EVENT_OPT_REF and\n GHOSTTY_SELECTION_GESTURE_EVENT_OPT_GEOMETRY are required. Position,\n rectangle, and word-boundary codepoints are optional and use initialized\n defaults when unset or cleared.\n\n For GHOSTTY_SELECTION_GESTURE_EVENT_TYPE_AUTOSCROLL_TICK,\n GHOSTTY_SELECTION_GESTURE_EVENT_OPT_VIEWPORT and\n GHOSTTY_SELECTION_GESTURE_EVENT_OPT_GEOMETRY are required. Position,\n rectangle, and word-boundary codepoints are optional and use initialized\n defaults when unset or cleared.\n\n An autoscroll tick scrolls the viewport exactly one row in the direction\n GHOSTTY_SELECTION_GESTURE_DATA_AUTOSCROLL reports, then continues the drag at\n the viewport coordinate. The gesture has no timer of its own. While that\n direction is up or down, send ticks from a timer you run. The interval is up\n to you, and ticking faster scrolls faster. A tick returns GHOSTTY_NO_VALUE\n and scrolls nothing if there's no direction to scroll in. If the cell of the\n original press is no longer on the active screen, it also resets the gesture\n and leaves any existing terminal selection alone, so stop your timer.\n\n For GHOSTTY_SELECTION_GESTURE_EVENT_TYPE_DEEP_PRESS, only\n GHOSTTY_SELECTION_GESTURE_EVENT_OPT_WORD_BOUNDARY_CODEPOINTS is valid. It is\n optional and uses initialized defaults when unset or cleared.\n\n The returned selection is not installed as the terminal's current selection.\n It is a snapshot with the same lifetime rules as GhosttySelection.\n\n             be NULL to apply the event and discard the selection result.\n         currently produce a selection, GHOSTTY_OUT_OF_MEMORY if tracking\n         gesture state fails, or GHOSTTY_INVALID_VALUE if gesture, terminal,\n         event, or required event data is invalid\n"]
+  pub fn ghostty_selection_gesture_event(
+    gesture: SelectionGesture,
+    terminal: Terminal,
+    event: SelectionGestureEvent,
+    out_selection: *mut Selection,
+  ) -> Result::Type;
+}
+unsafe extern "C" {
+  #[doc = " Create a selection gesture object.\n\n The gesture stores mutable state for terminal text selection gestures. The\n gesture is not bound to a terminal at creation time; terminal-dependent APIs\n take the terminal explicitly.\n\n         NULL, or GHOSTTY_OUT_OF_MEMORY if allocation fails\n"]
+  pub fn ghostty_selection_gesture_new(allocator: *const Allocator, out_gesture: *mut SelectionGesture)
+  -> Result::Type;
+}
+unsafe extern "C" {
+  #[doc = " Free a selection gesture object.\n\n This releases any tracked terminal references owned by the gesture using the\n provided terminal, then frees the gesture object. Passing NULL for gesture is\n allowed and is a no-op.\n\n If the terminal is still alive, pass the terminal most recently used with the\n gesture so any tracked terminal references can be released correctly. If the\n terminal has already been freed, pass NULL for terminal; the terminal's page\n storage has already released the underlying tracked references, so the\n gesture wrapper can be safely discarded without touching the stale terminal\n state.\n\n                 the terminal has already been freed\n"]
+  pub fn ghostty_selection_gesture_free(gesture: SelectionGesture, terminal: Terminal);
+}
+unsafe extern "C" {
+  #[doc = " Reset any active selection gesture state.\n\n This cancels the active click sequence and releases any tracked terminal\n references owned by the gesture without freeing the gesture object.\n Passing NULL is allowed and is a no-op.\n\n"]
+  pub fn ghostty_selection_gesture_reset(gesture: SelectionGesture, terminal: Terminal);
+}
+unsafe extern "C" {
+  #[doc = " Read data from a selection gesture.\n\n The type of value depends on data and is documented by\n GhosttySelectionGestureData. For GHOSTTY_SELECTION_GESTURE_DATA_ANCHOR,\n the returned GhosttyGridRef is an untracked snapshot with normal grid-ref\n lifetime rules.\n\n         has no value, GHOSTTY_INVALID_VALUE if `gesture`, `terminal`, or\n         `out` is invalid, or GHOSTTY_UNSUPPORTED if `data` is not known to\n         this version of the library\n"]
+  pub fn ghostty_selection_gesture_get(
+    gesture: SelectionGesture,
+    terminal: Terminal,
+    data: SelectionGestureData::Type,
+    value: *mut ::std::os::raw::c_void,
+  ) -> Result::Type;
+}
+unsafe extern "C" {
+  #[doc = " Return a selection snapshot with endpoints ordered as requested.\n\n Use GHOSTTY_SELECTION_ORDER_FORWARD to get top-left to bottom-right bounds,\n and GHOSTTY_SELECTION_ORDER_REVERSE to get bottom-right to top-left bounds.\n Mirrored desired orders are accepted but normalized the same as forward.\n The output selection is a fresh untracked snapshot and is not installed as\n the terminal's current selection.\n\n The selection's start and end grid refs must both be valid untracked\n snapshots for the given terminal's currently active screen. In practice,\n they must come from that terminal and screen, and no mutating terminal call\n may have occurred since the refs were produced or reconstructed from\n tracked refs. Passing refs from another terminal, another screen, or stale\n refs violates this precondition.\n\n         selection, desired order, or output pointer are invalid. Selection\n         reference validity is a precondition and is not checked.\n"]
+  pub fn ghostty_terminal_selection_ordered(
+    terminal: Terminal,
+    selection: *const Selection,
+    desired: SelectionOrder::Type,
+    out_selection: *mut Selection,
+  ) -> Result::Type;
+}
 #[doc = " A packed 16-bit terminal mode.\n\n Encodes a mode value (bits 0–14) and an ANSI flag (bit 15) into a\n single 16-bit integer. Use the inline helper functions to construct\n and inspect modes rather than manipulating bits directly."]
 pub type Mode = u16;
 #[doc = " Terminal size information for encoding size reports."]
@@ -852,6 +1247,11 @@ pub mod KittyGraphicsImageData {
   pub const MAX_VALUE: Type = 2147483647;
 }
 unsafe extern "C" {
+  #[doc = " Advance playing animations and get the time of the next frame.\n\n Every playing animation moves to the frame that is due at `now_ms`.\n An animation moves forward at most one frame per call. If calls\n arrive late, playback slows down rather than skipping frames.\n\n Images that moved to a new frame get a new\n\n Time is measured in milliseconds on a clock you choose, such as the\n time since your application started. The clock must only move\n forward, and you must keep using the same clock with the same\n starting point for as long as the terminal exists. The time written\n to `next_ms` uses the same clock.\n\n This call changes the image storage. Like ghostty_terminal_vt_write(),\n it invalidates any @ref GhosttyKittyGraphicsImage handles and image\n data pointers you are holding, so look images up again afterwards.\n The @ref GhosttyKittyGraphics handle itself stays valid.\n\n Call this once each time you prepare a frame to draw, not in a loop.\n schedule redraws with the returned time and includes an example.\n\n   milliseconds on the same clock as `now_ms`. Only written when the\n   function returns GHOSTTY_SUCCESS.\n   set, GHOSTTY_NO_VALUE if nothing is playing, GHOSTTY_UNSUPPORTED if\n   Kitty graphics are disabled at build time, GHOSTTY_INVALID_VALUE if\n   `next_ms` is NULL\n"]
+  pub fn ghostty_kitty_graphics_animation_tick(graphics: KittyGraphics, now_ms: u64, next_ms: *mut u64)
+  -> Result::Type;
+}
+unsafe extern "C" {
   #[doc = " Look up a Kitty graphics image by its image ID.\n\n Returns NULL if no image with the given ID exists or if Kitty graphics\n are disabled at build time.\n\n"]
   pub fn ghostty_kitty_graphics_image(graphics: KittyGraphics, image_id: u32) -> KittyGraphicsImage;
 }
@@ -862,6 +1262,28 @@ unsafe extern "C" {
     data: KittyGraphicsImageData::Type,
     out: *mut ::std::os::raw::c_void,
   ) -> Result::Type;
+}
+pub mod TerminalCompressionMode {
+  #[doc = " Amount of compression work to perform before returning.\n"]
+  pub type Type = ::std::os::raw::c_int;
+  #[doc = " Perform one bounded compression step suitable for idle scheduling."]
+  pub const INCREMENTAL: Type = 0;
+  #[doc = " Synchronously inspect every currently eligible page."]
+  pub const FULL: Type = 1;
+  #[doc = " Synchronously inspect every currently eligible page."]
+  pub const MAX_VALUE: Type = 2147483647;
+}
+pub mod TerminalCompressionResult {
+  #[doc = " Scheduling result from terminal compression.\n"]
+  pub type Type = ::std::os::raw::c_int;
+  #[doc = " Retained-mapping reclamation is unavailable on this target."]
+  pub const UNSUPPORTED: Type = 0;
+  #[doc = " More incremental compression work remains."]
+  pub const PENDING: Type = 1;
+  #[doc = " The pass has no continuation to schedule."]
+  pub const COMPLETE: Type = 2;
+  #[doc = " The pass has no continuation to schedule."]
+  pub const MAX_VALUE: Type = 2147483647;
 }
 pub mod TerminalScrollViewportTag {
   #[doc = " Scroll viewport behavior tag.\n"]
@@ -936,6 +1358,16 @@ impl Default for TerminalScrollViewport {
       s.assume_init()
     }
   }
+}
+pub mod TerminalScreen {
+  #[doc = " Terminal screen identifier.\n\n Identifies which screen buffer is active in the terminal.\n"]
+  pub type Type = ::std::os::raw::c_int;
+  #[doc = " The primary (normal) screen."]
+  pub const PRIMARY: Type = 0;
+  #[doc = " The alternate screen."]
+  pub const ALTERNATE: Type = 1;
+  #[doc = " The alternate screen."]
+  pub const MAX_VALUE: Type = 2147483647;
 }
 #[doc = " Scrollbar state for the terminal viewport.\n\n Represents the scrollable area dimensions needed to render a scrollbar.\n"]
 #[repr(C)]
@@ -1092,6 +1524,169 @@ impl Default for ClipboardWrite {
 pub type TerminalClipboardWriteFn = ::std::option::Option<
   unsafe extern "C" fn(terminal: Terminal, userdata: *mut ::std::os::raw::c_void, write: *const ClipboardWrite),
 >;
+#[doc = " A request to show a desktop notification.\n\n Both strings are borrowed and only valid until the callback returns.\n Copy them if you need them later.\n\n This struct has a frozen layout and will never gain fields. It is 32 bytes\n on 64-bit targets and 16 bytes on wasm32. If a later version of\n libghostty-vt has more to report, it will add a new option with a new\n struct, and this callback will keep receiving this struct unchanged.\n"]
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct TerminalDesktopNotification {
+  #[doc = " Notification title, or an empty string when the protocol omits it."]
+  pub title: String,
+  #[doc = " Notification body."]
+  pub body: String,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+  ["Size of TerminalDesktopNotification"][::std::mem::size_of::<TerminalDesktopNotification>() - 32usize];
+  ["Alignment of TerminalDesktopNotification"][::std::mem::align_of::<TerminalDesktopNotification>() - 8usize];
+  ["Offset of field: TerminalDesktopNotification::title"]
+    [::std::mem::offset_of!(TerminalDesktopNotification, title) - 0usize];
+  ["Offset of field: TerminalDesktopNotification::body"]
+    [::std::mem::offset_of!(TerminalDesktopNotification, body) - 16usize];
+};
+impl Default for TerminalDesktopNotification {
+  fn default() -> Self {
+    let mut s = ::std::mem::MaybeUninit::<Self>::uninit();
+    unsafe {
+      ::std::ptr::write_bytes(s.as_mut_ptr(), 0, 1);
+      s.assume_init()
+    }
+  }
+}
+#[doc = " Callback function type for desktop notifications.\n\n Called synchronously when the terminal receives OSC 9 or OSC 777.\n\n"]
+pub type TerminalDesktopNotificationFn = ::std::option::Option<
+  unsafe extern "C" fn(
+    terminal: Terminal,
+    userdata: *mut ::std::os::raw::c_void,
+    notification: *const TerminalDesktopNotification,
+  ),
+>;
+pub mod TerminalProgressState {
+  #[doc = " State of a terminal progress report.\n"]
+  pub type Type = ::std::os::raw::c_int;
+  #[doc = " Remove any visible progress indication."]
+  pub const REMOVE: Type = 0;
+  #[doc = " Show determinate progress."]
+  pub const SET: Type = 1;
+  #[doc = " Show a failed progress state."]
+  pub const ERROR: Type = 2;
+  #[doc = " Show indeterminate progress."]
+  pub const INDETERMINATE: Type = 3;
+  #[doc = " Show paused progress."]
+  pub const PAUSE: Type = 4;
+  #[doc = " Show paused progress."]
+  pub const MAX_VALUE: Type = 2147483647;
+}
+#[doc = " A progress report emitted by the running program.\n\n This struct has a frozen layout and will never gain fields. It is 8 bytes\n on every target. If a later version of libghostty-vt has more to report,\n it will add a new option with a new struct, and this callback will keep\n receiving this struct unchanged.\n"]
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct TerminalProgressReport {
+  #[doc = " Literal progress state reported by the running program."]
+  pub state: TerminalProgressState::Type,
+  #[doc = " Progress percentage from 0 through 100, or -1 when omitted."]
+  pub progress: i8,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+  ["Size of TerminalProgressReport"][::std::mem::size_of::<TerminalProgressReport>() - 8usize];
+  ["Alignment of TerminalProgressReport"][::std::mem::align_of::<TerminalProgressReport>() - 4usize];
+  ["Offset of field: TerminalProgressReport::state"][::std::mem::offset_of!(TerminalProgressReport, state) - 0usize];
+  ["Offset of field: TerminalProgressReport::progress"]
+    [::std::mem::offset_of!(TerminalProgressReport, progress) - 4usize];
+};
+impl Default for TerminalProgressReport {
+  fn default() -> Self {
+    let mut s = ::std::mem::MaybeUninit::<Self>::uninit();
+    unsafe {
+      ::std::ptr::write_bytes(s.as_mut_ptr(), 0, 1);
+      s.assume_init()
+    }
+  }
+}
+#[doc = " Callback function type for progress reports.\n\n Called synchronously when the terminal receives OSC 9;4.\n\n"]
+pub type TerminalProgressReportFn = ::std::option::Option<
+  unsafe extern "C" fn(
+    terminal: Terminal,
+    userdata: *mut ::std::os::raw::c_void,
+    report: *const TerminalProgressReport,
+  ),
+>;
+pub mod SemanticPromptKind {
+  #[doc = " The step of a command that a shell integration event reports.\n\n More kinds may be added in later versions, so ignore any kind you don't\n handle.\n"]
+  pub type Type = ::std::os::raw::c_int;
+  #[doc = " Never reported. This exists so that a zeroed value is not mistaken\n for a real event."]
+  pub const GHOSTTY_SEMANTIC_PROMPT_INVALID: Type = 0;
+  #[doc = " The shell started drawing a prompt. `prompt_kind` says which one."]
+  pub const GHOSTTY_SEMANTIC_PROMPT_PROMPT_START: Type = 1;
+  #[doc = " The prompt is drawn and the user can start typing a command."]
+  pub const GHOSTTY_SEMANTIC_PROMPT_INPUT_START: Type = 2;
+  #[doc = " The user submitted the command and it started running. Anything the\n terminal receives after this is the command's output."]
+  pub const GHOSTTY_SEMANTIC_PROMPT_OUTPUT_START: Type = 3;
+  #[doc = " The command finished running."]
+  pub const GHOSTTY_SEMANTIC_PROMPT_COMMAND_END: Type = 4;
+  #[doc = " The command finished running."]
+  pub const GHOSTTY_SEMANTIC_PROMPT_MAX_VALUE: Type = 2147483647;
+}
+pub mod SemanticPromptPromptKind {
+  #[doc = " Which prompt a `GHOSTTY_SEMANTIC_PROMPT_PROMPT_START` event starts.\n\n Most shells only draw a primary prompt. Some also draw a prompt on the\n right side of the line, or a prompt at the start of each extra line\n when a command spans several lines.\n"]
+  pub type Type = ::std::os::raw::c_int;
+  #[doc = " The main prompt shown before each command. This is used when the\n shell doesn't say which prompt it is drawing."]
+  pub const GHOSTTY_SEMANTIC_PROMPT_PROMPT_PRIMARY: Type = 0;
+  #[doc = " A prompt drawn at the right edge of the line, such as zsh's\n RPROMPT."]
+  pub const GHOSTTY_SEMANTIC_PROMPT_PROMPT_RIGHT: Type = 1;
+  #[doc = " A prompt at the start of an extra line of a command that spans\n several lines."]
+  pub const GHOSTTY_SEMANTIC_PROMPT_PROMPT_CONTINUATION: Type = 2;
+  #[doc = " Another prompt for an extra line of input, such as bash's PS2.\n Shells differ in whether they report extra lines as continuation or\n secondary prompts, so most applications should treat the two the\n same."]
+  pub const GHOSTTY_SEMANTIC_PROMPT_PROMPT_SECONDARY: Type = 3;
+  #[doc = " Another prompt for an extra line of input, such as bash's PS2.\n Shells differ in whether they report extra lines as continuation or\n secondary prompts, so most applications should treat the two the\n same."]
+  pub const GHOSTTY_SEMANTIC_PROMPT_PROMPT_MAX_VALUE: Type = 2147483647;
+}
+#[doc = " A shell integration event, passed to the\n `GHOSTTY_TERMINAL_OPT_SEMANTIC_PROMPT` callback.\n\n `kind` says which step of the command this is. The other fields only\n carry information for the kinds listed on each field, and are zero or\n empty otherwise.\n\n Strings are only valid during the callback. Copy them if you need them\n later.\n\n This struct has a frozen layout and will never gain fields. It is 48 bytes\n on 64-bit targets and 32 bytes on wasm32. If a later version of\n libghostty-vt has more to report, it will add a new option with a new\n struct, and this callback will keep receiving this struct unchanged.\n\n Two fields are likely to be added this way in the future:\n\n - An identifier the shell assigns to each command.\n - A flag on `GHOSTTY_SEMANTIC_PROMPT_PROMPT_START` that says the shell\n   redrew a prompt it had already drawn, instead of starting a new one.\n\n Neither exists yet.\n"]
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct TerminalSemanticPrompt {
+  #[doc = " Which step of the command this event reports."]
+  pub kind: SemanticPromptKind::Type,
+  #[doc = " Which prompt is starting. Set for\n `GHOSTTY_SEMANTIC_PROMPT_PROMPT_START`. Always\n `GHOSTTY_SEMANTIC_PROMPT_PROMPT_PRIMARY` for other kinds."]
+  pub prompt_kind: SemanticPromptPromptKind::Type,
+  #[doc = " True if the shell reported the command's exit code. Only ever true\n for `GHOSTTY_SEMANTIC_PROMPT_COMMAND_END`."]
+  pub has_exit_code: bool,
+  #[doc = " The command's exit code. Only meaningful when `has_exit_code` is\n true. Exit codes can be negative, for example on Windows, so use\n `has_exit_code` rather than a special value to tell whether one was\n reported."]
+  pub exit_code: i32,
+  #[doc = " The command line that is about to run, for\n `GHOSTTY_SEMANTIC_PROMPT_OUTPUT_START`. The shell sends it encoded,\n and this is the decoded text. Empty (len=0) if the shell didn't send\n one or it couldn't be decoded."]
+  pub command: String,
+  #[doc = " A description of what went wrong, for\n `GHOSTTY_SEMANTIC_PROMPT_COMMAND_END` when the shell sent one. Empty\n (len=0) otherwise. Few shells send this. The exit code is the usual\n way to tell whether a command failed."]
+  pub error: String,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+  ["Size of TerminalSemanticPrompt"][::std::mem::size_of::<TerminalSemanticPrompt>() - 48usize];
+  ["Alignment of TerminalSemanticPrompt"][::std::mem::align_of::<TerminalSemanticPrompt>() - 8usize];
+  ["Offset of field: TerminalSemanticPrompt::kind"][::std::mem::offset_of!(TerminalSemanticPrompt, kind) - 0usize];
+  ["Offset of field: TerminalSemanticPrompt::prompt_kind"]
+    [::std::mem::offset_of!(TerminalSemanticPrompt, prompt_kind) - 4usize];
+  ["Offset of field: TerminalSemanticPrompt::has_exit_code"]
+    [::std::mem::offset_of!(TerminalSemanticPrompt, has_exit_code) - 8usize];
+  ["Offset of field: TerminalSemanticPrompt::exit_code"]
+    [::std::mem::offset_of!(TerminalSemanticPrompt, exit_code) - 12usize];
+  ["Offset of field: TerminalSemanticPrompt::command"]
+    [::std::mem::offset_of!(TerminalSemanticPrompt, command) - 16usize];
+  ["Offset of field: TerminalSemanticPrompt::error"][::std::mem::offset_of!(TerminalSemanticPrompt, error) - 32usize];
+};
+impl Default for TerminalSemanticPrompt {
+  fn default() -> Self {
+    let mut s = ::std::mem::MaybeUninit::<Self>::uninit();
+    unsafe {
+      ::std::ptr::write_bytes(s.as_mut_ptr(), 0, 1);
+      s.assume_init()
+    }
+  }
+}
+#[doc = " Callback function type for semantic_prompt.\n\n Called when the shell reports a step of a command. Each command goes\n through four steps, in this order: the prompt starts, input starts,\n output starts, and the command ends. Then the next prompt starts.\n\n Shells differ in what they report. Many don't send the command line or\n the exit code, and some skip steps, so handle each event on its own\n instead of expecting a strict order. A shell may also start the same\n prompt more than once, for example when it redraws the prompt after a\n resize, so treat a repeated `GHOSTTY_SEMANTIC_PROMPT_PROMPT_START` as\n harmless.\n\n The terminal has already updated its screen when this is called. A\n sequence the terminal rejects as malformed is never reported.\n\n              call.\n"]
+pub type TerminalSemanticPromptFn = ::std::option::Option<
+  unsafe extern "C" fn(terminal: Terminal, userdata: *mut ::std::os::raw::c_void, event: *const TerminalSemanticPrompt),
+>;
+#[doc = " Callback function type for reset.\n\n Called when the running program performs a full reset (RIS, `ESC c`).\n A full reset clears the screen and scrollback, returns modes to their\n defaults, and clears the title and working directory. Use this callback\n to reset any state your application keeps about what's running in the\n terminal, such as the current command.\n\n The terminal has already reset itself when this is called. The\n GHOSTTY_TERMINAL_OPT_TITLE_CHANGED and GHOSTTY_TERMINAL_OPT_PWD_CHANGED\n callbacks are not called for the cleared title and working directory,\n so update anything you show for them here. A full reset also removes\n any progress report and program status records. If you set\n GHOSTTY_TERMINAL_OPT_PROGRESS_REPORT or\n GHOSTTY_TERMINAL_OPT_PROGRAM_STATUS, those callbacks are called before\n this one.\n\n A soft reset (DECSTR, `CSI ! p`) keeps the screen, title and working\n directory, and doesn't call this.\n\n"]
+pub type TerminalResetFn =
+  ::std::option::Option<unsafe extern "C" fn(terminal: Terminal, userdata: *mut ::std::os::raw::c_void)>;
 #[doc = " Callback function type for color scheme queries (CSI ? 996 n).\n\n Called when the terminal receives a color scheme device status report\n query. Return true and fill *out_scheme with the current color scheme,\n or return false to silently ignore the query.\n\n The library sets *out_scheme to GHOSTTY_COLOR_SCHEME_LIGHT (zero)\n before the call, so returning true without writing it reports light.\n If the callback writes a value that isn't a GhosttyColorScheme, the\n library ignores the query, the same as if the callback returned false.\n\n"]
 pub type TerminalColorSchemeFn = ::std::option::Option<
   unsafe extern "C" fn(
@@ -1125,6 +1720,9 @@ pub type TerminalTitleChangedFn =
 #[doc = " Callback function type for render_hold.\n\n Called when the running program asks the terminal to stop updating\n the screen, and again when it lets the screen update again. We call\n the time in between a \"render hold\". See @ref guide-rendering-holds for\n what to do about one.\n\n `held` is true when the program sets mode 2026\n (GHOSTTY_MODE_SYNCHRONIZED_OUTPUT), which is the only way to start a hold today.\n\n `held` is false when the hold ends, which happens when:\n\n   - the program resets mode 2026\n   - the terminal is fully reset, by the program (RIS) or by\n     ghostty_terminal_reset()\n   - the terminal is resized with ghostty_terminal_resize()\n\n The two calls always come in pairs. Setting the mode while a hold is\n already active does nothing, and neither does resetting it when there\n is no hold. Changing the mode yourself with GHOSTTY_TERMINAL_OPT_MODE\n never invokes the callback.\n\n"]
 pub type TerminalRenderHoldFn =
   ::std::option::Option<unsafe extern "C" fn(terminal: Terminal, userdata: *mut ::std::os::raw::c_void, held: bool)>;
+#[doc = " Callback function type for pwd_changed.\n\n Called when the terminal pwd (current working directory) changes via\n escape sequences: OSC 7 (file:// URI), OSC 9 (ConEmu CurrentDir), or\n OSC 1337 CurrentDir (iTerm2). Use ghostty_terminal_get() with\n GHOSTTY_TERMINAL_DATA_PWD inside the callback to read the new value.\n\n The terminal stores whatever bytes the shell emitted, without parsing.\n That means for OSC 7 the value is the raw URI (typically file://...);\n for OSC 9/OSC 1337 it is typically a bare path. You are\n responsible for decoding any URI scheme or host if it cares about them.\n\n The callback also fires when the shell clears the pwd (e.g. an empty\n OSC 7). In that case GHOSTTY_TERMINAL_DATA_PWD returns a zero-length\n string.\n\n"]
+pub type TerminalPwdChangedFn =
+  ::std::option::Option<unsafe extern "C" fn(terminal: Terminal, userdata: *mut ::std::os::raw::c_void)>;
 #[doc = " Callback function type for write_pty.\n\n Called when the terminal needs to write data back to the pty, for\n example in response to a device status report, mode query, or VT-driven\n mode 2048 enable. The data is only valid for the duration of the call;\n you must copy it if it needs to persist.\n\n"]
 pub type TerminalWritePtyFn = ::std::option::Option<
   unsafe extern "C" fn(terminal: Terminal, userdata: *mut ::std::os::raw::c_void, data: *const u8, len: usize),
@@ -1384,6 +1982,18 @@ unsafe extern "C" {
   pub fn ghostty_terminal_scroll_viewport(terminal: Terminal, behavior: TerminalScrollViewport) -> Result::Type;
 }
 unsafe extern "C" {
+  #[doc = " Return the current compression activity token.\n\n The token is opaque and only equality comparisons are meaningful. An\n embedding application should cache it and restart its compression idle\n delay whenever the value changes. The value may wrap and changes in either\n direction have the same meaning.\n\n This function only observes terminal state. It does not perform or schedule\n compression.\n\n         is NULL\n"]
+  pub fn ghostty_terminal_compression_activity(terminal: Terminal, out_activity: *mut u64) -> Result::Type;
+}
+unsafe extern "C" {
+  #[doc = " Compress eligible terminal scrollback.\n\n Incremental mode performs bounded work suitable for an idle callback. A\n pending result means the application should invoke another step while the\n terminal remains idle. A complete result means no continuation is needed\n until ghostty_terminal_compression_activity() changes. Full mode performs\n one synchronous scan and can stall on large scrollback buffers.\n\n Compression is opportunistic. Complete means the pass has finished, not\n that every page was compressed: pages may be unprofitable or encounter an\n allocation or reclamation failure. Compression changes only the terminal's\n storage representation and never its logical contents or scrollback limit.\n Accessing compressed history restores it transparently.\n\n This function is not thread-safe with other operations on the same\n terminal. You must serialize it with writes, rendering, searches,\n and other terminal access.\n\n         or mode is invalid\n"]
+  pub fn ghostty_terminal_compress(
+    terminal: Terminal,
+    mode: TerminalCompressionMode::Type,
+    out_result: *mut TerminalCompressionResult::Type,
+  ) -> Result::Type;
+}
+unsafe extern "C" {
   #[doc = " Get data from a terminal instance.\n\n Extracts typed data from the given terminal based on the specified\n data type. The output pointer must be of the appropriate type for the\n requested data kind. Valid data types and output types are documented\n in the `GhosttyTerminalData` enum.\n\n         NULL or `data` is GHOSTTY_TERMINAL_DATA_INVALID, or\n         GHOSTTY_UNSUPPORTED if `data` is not known to this version of the\n         library\n"]
   pub fn ghostty_terminal_get(
     terminal: Terminal,
@@ -1394,6 +2004,62 @@ unsafe extern "C" {
 unsafe extern "C" {
   #[doc = " Resolve a point in the terminal grid to a grid reference.\n\n Resolves the given point (which can be in active, viewport, screen,\n or history coordinates) to a grid reference for that location. Use\n ghostty_grid_ref_cell() and ghostty_grid_ref_row() to extract the cell\n and row.\n\n Lookups using the `active` and `viewport` tags are fast. The `screen`\n and `history` tags may require traversing the full scrollback page list\n to resolve the y coordinate, so they can be expensive for large\n scrollback buffers.\n\n This function isn't meant to be used as the core of render loop. It\n isn't built to sustain the framerates needed for rendering large screens.\n Use the render state API for that. This API is instead meant for less\n strictly performance-sensitive use cases.\n\n         is NULL or the point is out of bounds\n"]
   pub fn ghostty_terminal_grid_ref(terminal: Terminal, point: Point, out_ref: *mut GridRef) -> Result::Type;
+}
+unsafe extern "C" {
+  #[doc = " Convert a grid reference back to a point in the given coordinate system.\n\n This is the inverse of ghostty_terminal_grid_ref(): given a grid reference,\n it returns the x/y coordinates in the requested coordinate system (active,\n viewport, screen, or history).\n\n The grid reference must have been obtained from the same terminal instance.\n Like all grid references, it is only valid until the next mutating terminal\n call.\n\n Not every grid reference is representable in every coordinate system. For\n example, a cell in scrollback history cannot be expressed in active\n coordinates, and a cell that has scrolled off the visible area cannot be\n expressed in viewport coordinates. In these cases, the function returns\n GHOSTTY_NO_VALUE.\n\n            GHOSTTY_INVALID_VALUE)\n         or ref is NULL/invalid, GHOSTTY_NO_VALUE if the ref falls outside\n         the requested coordinate system\n"]
+  pub fn ghostty_terminal_point_from_grid_ref(
+    terminal: Terminal,
+    ref_: *const GridRef,
+    tag: PointTag::Type,
+    out: *mut PointCoordinate,
+  ) -> Result::Type;
+}
+pub mod FormatterOption {
+  #[doc = " Formatter options, set with ghostty_formatter_set() and read with\n ghostty_formatter_get().\n\n A new formatter emits plain text with trailing whitespace trimmed. To\n change that, call ghostty_formatter_set() with a GhosttyFormatterOption\n and a pointer to the new value. Options stay set across format calls, and\n a change takes effect on the next one. ghostty_formatter_get() reads an\n option back.\n\n | Option                            | Value type               | Default                            |\n | --------------------------------- | ------------------------ | ---------------------------------- |\n | `GHOSTTY_FORMATTER_OPT_EMIT`      | `GhosttyFormatterFormat` | `GHOSTTY_FORMATTER_FORMAT_PLAIN`   |\n | `GHOSTTY_FORMATTER_OPT_UNWRAP`    | `bool`                   | `false`                            |\n | `GHOSTTY_FORMATTER_OPT_TRIM`      | `bool`                   | `true`                             |\n | `GHOSTTY_FORMATTER_OPT_SELECTION` | `GhosttySelection`       | None (the whole screen)            |\n | `GHOSTTY_FORMATTER_OPT_EXTRAS`    | `GhosttyFormatterExtras` | `GHOSTTY_FORMATTER_EXTRAS_DEFAULT` |\n\n Each option lists the type its value points to. To set an option, pass a\n pointer to a value of that type. To read one, pass a pointer to a\n variable of that type and the formatter writes the current value there.\n"]
+  pub type Type = ::std::os::raw::c_int;
+  #[doc = " Not an option. Setting or reading it returns GHOSTTY_INVALID_VALUE."]
+  pub const GHOSTTY_FORMATTER_OPT_INVALID: Type = 0;
+  #[doc = " The output format: plain text, VT sequences, or HTML.\n\n Value type: GhosttyFormatterFormat. Default:\n GHOSTTY_FORMATTER_FORMAT_PLAIN."]
+  pub const GHOSTTY_FORMATTER_OPT_EMIT: Type = 1;
+  #[doc = " Join lines that wrapped because they were too long for the screen.\n\n When false, each row of the screen is its own line in the output. When\n true, a line the terminal wrapped onto several rows comes out as one\n line, the way the program originally wrote it.\n\n Value type: bool. Default: false."]
+  pub const GHOSTTY_FORMATTER_OPT_UNWRAP: Type = 2;
+  #[doc = " Remove spaces from the end of each line that has other text.\n\n Blank lines at the end of the output are always removed. The one\n exception is VT output with trimming turned off, which keeps them so\n the output fills the same rows as the screen.\n\n Value type: bool. Default: true."]
+  pub const GHOSTTY_FORMATTER_OPT_TRIM: Type = 3;
+  #[doc = " Format only the content inside a selection.\n\n The formatter keeps its own copy of the selection, so the\n GhosttySelection you pass doesn't need to stay around. Like any\n selection, the copy is only valid until the next call that changes the\n terminal. After the terminal changes, set the selection again before\n you format, or clear it.\n\n Set NULL to clear the selection and format the whole screen again. When\n no selection is set, ghostty_formatter_get() returns GHOSTTY_NO_VALUE.\n\n To format the terminal's active selection, read it with\n GHOSTTY_TERMINAL_DATA_SELECTION and set it here. For the same text\n Ghostty copies to the clipboard, use plain output with\n GHOSTTY_FORMATTER_OPT_UNWRAP and GHOSTTY_FORMATTER_OPT_TRIM both true.\n\n // Format only the selected text.\n ghostty_formatter_set(formatter, GHOSTTY_FORMATTER_OPT_SELECTION, &selection);\n ghostty_formatter_format_alloc(formatter, NULL, &buf, &len);\n\n // Go back to formatting the whole screen.\n ghostty_formatter_set(formatter, GHOSTTY_FORMATTER_OPT_SELECTION, NULL);\n\n Value type: GhosttySelection. Default: none, so the whole screen is\n formatted."]
+  pub const GHOSTTY_FORMATTER_OPT_SELECTION: Type = 4;
+  #[doc = " Terminal state to add to VT output. See GhosttyFormatterExtras.\n\n Value type: GhosttyFormatterExtras. Default:\n GHOSTTY_FORMATTER_EXTRAS_DEFAULT."]
+  pub const GHOSTTY_FORMATTER_OPT_EXTRAS: Type = 5;
+  #[doc = " Terminal state to add to VT output. See GhosttyFormatterExtras.\n\n Value type: GhosttyFormatterExtras. Default:\n GHOSTTY_FORMATTER_EXTRAS_DEFAULT."]
+  pub const GHOSTTY_FORMATTER_OPT_MAX_VALUE: Type = 2147483647;
+}
+unsafe extern "C" {
+  #[doc = " Create a formatter for a terminal's active screen.\n\n The terminal must outlive the formatter. The formatter stores a borrowed\n reference to the terminal and reads its current state on each format call.\n\n The new formatter starts with the default for every option, as listed on\n GhosttyFormatterOption. Change them with ghostty_formatter_set().\n\n                  returns GHOSTTY_INVALID_VALUE)\n"]
+  pub fn ghostty_formatter_terminal_new(
+    allocator: *const Allocator,
+    formatter: *mut Formatter,
+    terminal: Terminal,
+  ) -> Result::Type;
+}
+unsafe extern "C" {
+  #[doc = " Set a formatter option.\n\n `value` points to the option's new value. Its type is listed on each\n GhosttyFormatterOption. The formatter copies the value, so it only has\n to be valid during the call. The change applies to every format call\n after this one.\n\n Passing NULL for `value` puts the option back to its default, the same\n value a new formatter starts with.\n\n GhosttyFormatterFormat emit = GHOSTTY_FORMATTER_FORMAT_HTML;\n ghostty_formatter_set(formatter, GHOSTTY_FORMATTER_OPT_EMIT, &emit);\n\n // Later, go back to the default (plain text).\n ghostty_formatter_set(formatter, GHOSTTY_FORMATTER_OPT_EMIT, NULL);\n\n If the call fails, the option keeps its previous value.\n\n              default\n         is NULL or the value is not valid for the option (such as an\n         unknown format, an extras bit with no meaning, or a selection\n         with a zeroed grid reference), or GHOSTTY_UNSUPPORTED if\n         `option` is not known to this version of the library\n"]
+  pub fn ghostty_formatter_set(
+    formatter: Formatter,
+    option: FormatterOption::Type,
+    value: *const ::std::os::raw::c_void,
+  ) -> Result::Type;
+}
+unsafe extern "C" {
+  #[doc = " Run the formatter and return an allocated buffer with the output.\n\n Each call formats the current terminal state. The buffer is allocated\n using the provided allocator (or the default allocator if NULL).\n You are responsible for freeing the returned buffer with\n ghostty_free(), passing the same allocator (or NULL for the default)\n that was used for the allocation.\n Empty output returns GHOSTTY_SUCCESS with *out_ptr set to NULL and\n *out_len set to zero. This result can be passed to ghostty_free().\n\n                GHOSTTY_INVALID_VALUE)\n                returns GHOSTTY_INVALID_VALUE)\n         failure, GHOSTTY_INVALID_VALUE if an output pointer is NULL\n"]
+  pub fn ghostty_formatter_format_alloc(
+    formatter: Formatter,
+    allocator: *const Allocator,
+    out_ptr: *mut *mut u8,
+    out_len: *mut usize,
+  ) -> Result::Type;
+}
+unsafe extern "C" {
+  #[doc = " Free a formatter instance.\n\n Releases all resources associated with the formatter. After this call,\n the formatter handle becomes invalid.\n\n"]
+  pub fn ghostty_formatter_free(formatter: Formatter);
 }
 pub mod RenderStateData {
   #[doc = " Queryable data kinds for ghostty_render_state_get().\n"]
@@ -1585,6 +2251,10 @@ unsafe extern "C" {
 unsafe extern "C" {
   #[doc = " Update a render state instance from a terminal.\n\n This consumes terminal/screen dirty state in the same way as the internal\n render state update path.\n\n This is a convenience function that performs a full update in one call,\n equivalent to ghostty_render_state_begin_update immediately followed by\n ghostty_render_state_end_update. Callers that hold a lock over the\n terminal state should prefer calling the two phases directly so that the\n lock is only held for the begin phase.\n\n `terminal` is NULL, GHOSTTY_OUT_OF_MEMORY if updating the state requires\n allocation and that allocation fails\n"]
   pub fn ghostty_render_state_update(state: RenderState, terminal: Terminal) -> Result::Type;
+}
+unsafe extern "C" {
+  #[doc = " Mark all dirty render-state data as consumed.\n\n This sets the global dirty state to GHOSTTY_RENDER_STATE_DIRTY_FALSE and\n clears every per-row dirty flag. It is idempotent and does not modify cell\n contents or dirty state owned by the terminal. Call this only after a\n complete frame has been rendered successfully; partial consumers should\n use ghostty_render_state_set() and ghostty_render_state_row_set() instead.\n\n         NULL\n"]
+  pub fn ghostty_render_state_clean(state: RenderState) -> Result::Type;
 }
 unsafe extern "C" {
   #[doc = " Get a value from a render state.\n\n The `out` pointer must point to a value of the type corresponding to the\n requested data kind (see GhosttyRenderStateData).\n\n         value right now, GHOSTTY_INVALID_VALUE if `state` or `out` is NULL\n         or a sized output struct is smaller than its base layout, or\n         GHOSTTY_UNSUPPORTED if `data` is not known to this version of the\n         library\n"]
@@ -1780,4 +2450,711 @@ pub mod SysOption {
 unsafe extern "C" {
   #[doc = " Set a system-level option.\n\n Configures a process-global implementation function. These should be\n set once at startup before using any terminal functionality that\n depends on them.\n\n               or NULL to clear it\n         option is not known to this build (see GhosttyResult)"]
   pub fn ghostty_sys_set(option: SysOption::Type, value: *const ::std::os::raw::c_void) -> Result::Type;
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct KeyEventImpl {
+  _unused: [u8; 0],
+}
+#[doc = " Opaque handle to a key event.\n\n This handle represents a keyboard input event containing information about\n the physical key pressed, modifiers, and generated text.\n"]
+pub type KeyEvent = *mut KeyEventImpl;
+pub mod KeyAction {
+  #[doc = " Keyboard input event types.\n"]
+  pub type Type = ::std::os::raw::c_int;
+  #[doc = " Key was released"]
+  pub const RELEASE: Type = 0;
+  #[doc = " Key was pressed"]
+  pub const PRESS: Type = 1;
+  #[doc = " Key is being repeated (held down)"]
+  pub const REPEAT: Type = 2;
+  #[doc = " Key is being repeated (held down)"]
+  pub const MAX_VALUE: Type = 2147483647;
+}
+#[doc = " Keyboard modifier keys bitmask.\n\n A bitmask representing all keyboard modifiers. This tracks which modifier keys\n are pressed and, where supported by the platform, which side (left or right)\n of each modifier is active.\n\n Use the GHOSTTY_MODS_* constants to test and set individual modifiers.\n\n Modifier side bits are only meaningful when the corresponding modifier bit is set.\n Not all platforms support distinguishing between left and right modifier\n keys and Ghostty is built to expect that some platforms may not provide this\n information.\n"]
+pub type Mods = u16;
+pub mod Key {
+  #[doc = " Physical key codes.\n\n The set of key codes that Ghostty is aware of. These represent physical keys\n on the keyboard and are layout-independent. For example, the \"a\" key on a US\n keyboard is the same as the \"ф\" key on a Russian keyboard, but both will\n report the same key_a value.\n\n Layout-dependent strings are provided separately as UTF-8 text and are produced\n by the platform. These values are based on the W3C UI Events KeyboardEvent code\n standard. See: https://www.w3.org/TR/uievents-code\n"]
+  pub type Type = ::std::os::raw::c_int;
+  pub const UNIDENTIFIED: Type = 0;
+  pub const BACKQUOTE: Type = 1;
+  pub const BACKSLASH: Type = 2;
+  pub const BRACKET_LEFT: Type = 3;
+  pub const BRACKET_RIGHT: Type = 4;
+  pub const COMMA: Type = 5;
+  pub const DIGIT_0: Type = 6;
+  pub const DIGIT_1: Type = 7;
+  pub const DIGIT_2: Type = 8;
+  pub const DIGIT_3: Type = 9;
+  pub const DIGIT_4: Type = 10;
+  pub const DIGIT_5: Type = 11;
+  pub const DIGIT_6: Type = 12;
+  pub const DIGIT_7: Type = 13;
+  pub const DIGIT_8: Type = 14;
+  pub const DIGIT_9: Type = 15;
+  pub const EQUAL: Type = 16;
+  pub const INTL_BACKSLASH: Type = 17;
+  pub const INTL_RO: Type = 18;
+  pub const INTL_YEN: Type = 19;
+  pub const A: Type = 20;
+  pub const B: Type = 21;
+  pub const C: Type = 22;
+  pub const D: Type = 23;
+  pub const E: Type = 24;
+  pub const F: Type = 25;
+  pub const G: Type = 26;
+  pub const H: Type = 27;
+  pub const I: Type = 28;
+  pub const J: Type = 29;
+  pub const K: Type = 30;
+  pub const L: Type = 31;
+  pub const M: Type = 32;
+  pub const N: Type = 33;
+  pub const O: Type = 34;
+  pub const P: Type = 35;
+  pub const Q: Type = 36;
+  pub const R: Type = 37;
+  pub const S: Type = 38;
+  pub const T: Type = 39;
+  pub const U: Type = 40;
+  pub const V: Type = 41;
+  pub const W: Type = 42;
+  pub const X: Type = 43;
+  pub const Y: Type = 44;
+  pub const Z: Type = 45;
+  pub const MINUS: Type = 46;
+  pub const PERIOD: Type = 47;
+  pub const QUOTE: Type = 48;
+  pub const SEMICOLON: Type = 49;
+  pub const SLASH: Type = 50;
+  pub const ALT_LEFT: Type = 51;
+  pub const ALT_RIGHT: Type = 52;
+  pub const BACKSPACE: Type = 53;
+  pub const CAPS_LOCK: Type = 54;
+  pub const CONTEXT_MENU: Type = 55;
+  pub const CONTROL_LEFT: Type = 56;
+  pub const CONTROL_RIGHT: Type = 57;
+  pub const ENTER: Type = 58;
+  pub const META_LEFT: Type = 59;
+  pub const META_RIGHT: Type = 60;
+  pub const SHIFT_LEFT: Type = 61;
+  pub const SHIFT_RIGHT: Type = 62;
+  pub const SPACE: Type = 63;
+  pub const TAB: Type = 64;
+  pub const CONVERT: Type = 65;
+  pub const KANA_MODE: Type = 66;
+  pub const NON_CONVERT: Type = 67;
+  pub const DELETE: Type = 68;
+  pub const END: Type = 69;
+  pub const HELP: Type = 70;
+  pub const HOME: Type = 71;
+  pub const INSERT: Type = 72;
+  pub const PAGE_DOWN: Type = 73;
+  pub const PAGE_UP: Type = 74;
+  pub const ARROW_DOWN: Type = 75;
+  pub const ARROW_LEFT: Type = 76;
+  pub const ARROW_RIGHT: Type = 77;
+  pub const ARROW_UP: Type = 78;
+  pub const NUM_LOCK: Type = 79;
+  pub const NUMPAD_0: Type = 80;
+  pub const NUMPAD_1: Type = 81;
+  pub const NUMPAD_2: Type = 82;
+  pub const NUMPAD_3: Type = 83;
+  pub const NUMPAD_4: Type = 84;
+  pub const NUMPAD_5: Type = 85;
+  pub const NUMPAD_6: Type = 86;
+  pub const NUMPAD_7: Type = 87;
+  pub const NUMPAD_8: Type = 88;
+  pub const NUMPAD_9: Type = 89;
+  pub const NUMPAD_ADD: Type = 90;
+  pub const NUMPAD_BACKSPACE: Type = 91;
+  pub const NUMPAD_CLEAR: Type = 92;
+  pub const NUMPAD_CLEAR_ENTRY: Type = 93;
+  pub const NUMPAD_COMMA: Type = 94;
+  pub const NUMPAD_DECIMAL: Type = 95;
+  pub const NUMPAD_DIVIDE: Type = 96;
+  pub const NUMPAD_ENTER: Type = 97;
+  pub const NUMPAD_EQUAL: Type = 98;
+  pub const NUMPAD_MEMORY_ADD: Type = 99;
+  pub const NUMPAD_MEMORY_CLEAR: Type = 100;
+  pub const NUMPAD_MEMORY_RECALL: Type = 101;
+  pub const NUMPAD_MEMORY_STORE: Type = 102;
+  pub const NUMPAD_MEMORY_SUBTRACT: Type = 103;
+  pub const NUMPAD_MULTIPLY: Type = 104;
+  pub const NUMPAD_PAREN_LEFT: Type = 105;
+  pub const NUMPAD_PAREN_RIGHT: Type = 106;
+  pub const NUMPAD_SUBTRACT: Type = 107;
+  pub const NUMPAD_SEPARATOR: Type = 108;
+  pub const NUMPAD_UP: Type = 109;
+  pub const NUMPAD_DOWN: Type = 110;
+  pub const NUMPAD_RIGHT: Type = 111;
+  pub const NUMPAD_LEFT: Type = 112;
+  pub const NUMPAD_BEGIN: Type = 113;
+  pub const NUMPAD_HOME: Type = 114;
+  pub const NUMPAD_END: Type = 115;
+  pub const NUMPAD_INSERT: Type = 116;
+  pub const NUMPAD_DELETE: Type = 117;
+  pub const NUMPAD_PAGE_UP: Type = 118;
+  pub const NUMPAD_PAGE_DOWN: Type = 119;
+  pub const ESCAPE: Type = 120;
+  pub const F1: Type = 121;
+  pub const F2: Type = 122;
+  pub const F3: Type = 123;
+  pub const F4: Type = 124;
+  pub const F5: Type = 125;
+  pub const F6: Type = 126;
+  pub const F7: Type = 127;
+  pub const F8: Type = 128;
+  pub const F9: Type = 129;
+  pub const F10: Type = 130;
+  pub const F11: Type = 131;
+  pub const F12: Type = 132;
+  pub const F13: Type = 133;
+  pub const F14: Type = 134;
+  pub const F15: Type = 135;
+  pub const F16: Type = 136;
+  pub const F17: Type = 137;
+  pub const F18: Type = 138;
+  pub const F19: Type = 139;
+  pub const F20: Type = 140;
+  pub const F21: Type = 141;
+  pub const F22: Type = 142;
+  pub const F23: Type = 143;
+  pub const F24: Type = 144;
+  pub const F25: Type = 145;
+  pub const FN: Type = 146;
+  pub const FN_LOCK: Type = 147;
+  pub const PRINT_SCREEN: Type = 148;
+  pub const SCROLL_LOCK: Type = 149;
+  pub const PAUSE: Type = 150;
+  pub const BROWSER_BACK: Type = 151;
+  pub const BROWSER_FAVORITES: Type = 152;
+  pub const BROWSER_FORWARD: Type = 153;
+  pub const BROWSER_HOME: Type = 154;
+  pub const BROWSER_REFRESH: Type = 155;
+  pub const BROWSER_SEARCH: Type = 156;
+  pub const BROWSER_STOP: Type = 157;
+  pub const EJECT: Type = 158;
+  pub const LAUNCH_APP_1: Type = 159;
+  pub const LAUNCH_APP_2: Type = 160;
+  pub const LAUNCH_MAIL: Type = 161;
+  pub const MEDIA_PLAY_PAUSE: Type = 162;
+  pub const MEDIA_SELECT: Type = 163;
+  pub const MEDIA_STOP: Type = 164;
+  pub const MEDIA_TRACK_NEXT: Type = 165;
+  pub const MEDIA_TRACK_PREVIOUS: Type = 166;
+  pub const POWER: Type = 167;
+  pub const SLEEP: Type = 168;
+  pub const AUDIO_VOLUME_DOWN: Type = 169;
+  pub const AUDIO_VOLUME_MUTE: Type = 170;
+  pub const AUDIO_VOLUME_UP: Type = 171;
+  pub const WAKE_UP: Type = 172;
+  pub const COPY: Type = 173;
+  pub const CUT: Type = 174;
+  pub const PASTE: Type = 175;
+  pub const MAX_VALUE: Type = 2147483647;
+}
+unsafe extern "C" {
+  #[doc = " Create a new key event instance.\n\n Creates a new key event with default values. The event must be freed using\n ghostty_key_event_free() when no longer needed.\n\n              GHOSTTY_INVALID_VALUE)\n"]
+  pub fn ghostty_key_event_new(allocator: *const Allocator, event: *mut KeyEvent) -> Result::Type;
+}
+unsafe extern "C" {
+  #[doc = " Free a key event instance.\n\n Releases all resources associated with the key event. After this call,\n the event handle becomes invalid and must not be used.\n\n"]
+  pub fn ghostty_key_event_free(event: KeyEvent);
+}
+unsafe extern "C" {
+  #[doc = " Set the key action (press, release, repeat).\n\n         NULL or `action` is not a GhosttyKeyAction value this version of the\n         library knows. On error the event is not changed.\n"]
+  pub fn ghostty_key_event_set_action(event: KeyEvent, action: KeyAction::Type) -> Result::Type;
+}
+unsafe extern "C" {
+  #[doc = " Set the physical key code.\n\n         NULL or `key` is not a GhosttyKey value this version of the\n         library knows. On error the event is not changed.\n"]
+  pub fn ghostty_key_event_set_key(event: KeyEvent, key: Key::Type) -> Result::Type;
+}
+unsafe extern "C" {
+  #[doc = " Set the modifier keys bitmask.\n\n         is NULL. On error the event is not changed.\n"]
+  pub fn ghostty_key_event_set_mods(event: KeyEvent, mods: Mods) -> Result::Type;
+}
+unsafe extern "C" {
+  #[doc = " Set the consumed modifiers bitmask.\n\n         is NULL. On error the event is not changed.\n"]
+  pub fn ghostty_key_event_set_consumed_mods(event: KeyEvent, consumed_mods: Mods) -> Result::Type;
+}
+unsafe extern "C" {
+  #[doc = " Set whether the key event is part of a composition sequence.\n\n         is NULL. On error the event is not changed.\n"]
+  pub fn ghostty_key_event_set_composing(event: KeyEvent, composing: bool) -> Result::Type;
+}
+unsafe extern "C" {
+  #[doc = " Set the UTF-8 text generated by the key for the current keyboard layout.\n\n Must contain the unmodified character before any Ctrl/Meta transformations.\n The encoder derives modifier sequences from the logical key and mods\n bitmask, not from this text. Do not pass C0 control characters\n (U+0000-U+001F, U+007F) or platform function key codes (e.g. macOS PUA\n U+F700-U+F8FF). For those keys, pass an empty string and the encoder will\n use the logical key instead.\n\n A string with a length of zero clears the text. The library does not read\n its pointer, so the pointer may be NULL.\n\n The key event does not copy the text. The bytes must stay valid until the\n event is freed or its text is set again. String literals and buffers that\n outlive the event are both fine.\n\n // Set the text for a key that produced \"a\".\n const char *text = \"a\";\n GhosttyString utf8 = {\n     .ptr = (const uint8_t *)text,\n     .len = strlen(text),\n };\n GhosttyResult result = ghostty_key_event_set_utf8(event, utf8);\n\n // Clear the text, for example for a function key.\n result = ghostty_key_event_set_utf8(event, (GhosttyString){0});\n\n         is NULL. On error the event is not changed.\n"]
+  pub fn ghostty_key_event_set_utf8(event: KeyEvent, utf8: String) -> Result::Type;
+}
+unsafe extern "C" {
+  #[doc = " Set the unshifted Unicode codepoint.\n\n         is NULL. On error the event is not changed.\n"]
+  pub fn ghostty_key_event_set_unshifted_codepoint(event: KeyEvent, codepoint: u32) -> Result::Type;
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct KeyEncoderImpl {
+  _unused: [u8; 0],
+}
+#[doc = " Opaque handle to a key encoder instance.\n\n This handle represents a key encoder that converts key events into terminal\n escape sequences.\n"]
+pub type KeyEncoder = *mut KeyEncoderImpl;
+pub mod OptionAsAlt {
+  #[doc = " macOS option key behavior.\n\n Determines whether the \"option\" key on macOS is treated as \"alt\" or not.\n See the Ghostty `macos-option-as-alt` configuration option for more details.\n"]
+  pub type Type = ::std::os::raw::c_int;
+  #[doc = " Option key is not treated as alt"]
+  pub const FALSE: Type = 0;
+  #[doc = " Option key is treated as alt"]
+  pub const TRUE: Type = 1;
+  #[doc = " Only left option key is treated as alt"]
+  pub const LEFT: Type = 2;
+  #[doc = " Only right option key is treated as alt"]
+  pub const RIGHT: Type = 3;
+  #[doc = " Only right option key is treated as alt"]
+  pub const MAX_VALUE: Type = 2147483647;
+}
+pub mod KeyEncoderOption {
+  #[doc = " Key encoder option identifiers.\n\n These values are used with ghostty_key_encoder_set() to configure\n the behavior of the key encoder.\n"]
+  pub type Type = ::std::os::raw::c_int;
+  #[doc = " Not a real option. ghostty_key_encoder_set() returns\n GHOSTTY_INVALID_VALUE for it. Its value is 0, so a zeroed or\n uninitialized variable is never mistaken for a real option."]
+  pub const GHOSTTY_KEY_ENCODER_OPT_INVALID: Type = 0;
+  #[doc = " Terminal DEC mode 1: cursor key application mode (value: bool,\n  default: false)"]
+  pub const GHOSTTY_KEY_ENCODER_OPT_CURSOR_KEY_APPLICATION: Type = 1;
+  #[doc = " Terminal DEC mode 66: keypad key application mode (value: bool,\n  default: false)"]
+  pub const GHOSTTY_KEY_ENCODER_OPT_KEYPAD_KEY_APPLICATION: Type = 2;
+  #[doc = " Terminal DEC mode 1035: ignore keypad with numlock (value: bool,\n  default: false)"]
+  pub const GHOSTTY_KEY_ENCODER_OPT_IGNORE_KEYPAD_WITH_NUMLOCK: Type = 3;
+  #[doc = " Terminal DEC mode 1036: alt sends escape prefix (value: bool,\n  default: false)"]
+  pub const GHOSTTY_KEY_ENCODER_OPT_ALT_ESC_PREFIX: Type = 4;
+  #[doc = " xterm modifyOtherKeys mode 2 (value: bool, default: false)"]
+  pub const GHOSTTY_KEY_ENCODER_OPT_MODIFY_OTHER_KEYS_STATE_2: Type = 5;
+  #[doc = " Kitty keyboard protocol flags (value: GhosttyKittyKeyFlags bitmask,\n  default: GHOSTTY_KITTY_KEY_DISABLED)"]
+  pub const GHOSTTY_KEY_ENCODER_OPT_KITTY_FLAGS: Type = 6;
+  #[doc = " macOS option-as-alt setting (value: GhosttyOptionAsAlt,\n  default: GHOSTTY_OPTION_AS_ALT_FALSE)"]
+  pub const GHOSTTY_KEY_ENCODER_OPT_MACOS_OPTION_AS_ALT: Type = 7;
+  #[doc = " Backarrow key mode (value: bool)\n See https://vt100.net/dec/ek-vt3xx-tp-002.pdf page 170\n If `false` (the default), `backspace` emits 0x7f\n If `true`, `backspace` emits 0x08"]
+  pub const GHOSTTY_KEY_ENCODER_OPT_BACKARROW_KEY_MODE: Type = 8;
+  #[doc = " Backarrow key mode (value: bool)\n See https://vt100.net/dec/ek-vt3xx-tp-002.pdf page 170\n If `false` (the default), `backspace` emits 0x7f\n If `true`, `backspace` emits 0x08"]
+  pub const GHOSTTY_KEY_ENCODER_OPT_MAX_VALUE: Type = 2147483647;
+}
+unsafe extern "C" {
+  #[doc = " Create a new key encoder instance.\n\n Creates a new key encoder with default options. The encoder can be configured\n using ghostty_key_encoder_set() and must be freed using\n ghostty_key_encoder_free() when no longer needed.\n\n                GHOSTTY_INVALID_VALUE)\n"]
+  pub fn ghostty_key_encoder_new(allocator: *const Allocator, encoder: *mut KeyEncoder) -> Result::Type;
+}
+unsafe extern "C" {
+  #[doc = " Free a key encoder instance.\n\n Releases all resources associated with the key encoder. After this call,\n the encoder handle becomes invalid and must not be used.\n\n"]
+  pub fn ghostty_key_encoder_free(encoder: KeyEncoder);
+}
+unsafe extern "C" {
+  #[doc = " Set an option on the key encoder.\n\n Configures the behavior of the key encoder. Options control various aspects\n of encoding such as terminal modes (cursor key application mode, keypad mode),\n protocol selection (Kitty keyboard protocol flags), and platform-specific\n behaviors (macOS option-as-alt).\n\n If you are using a terminal instance, you can set the key encoding\n options based on the active terminal state (e.g. legacy vs Kitty mode\n and associated flags) with ghostty_key_encoder_set_from_terminal().\n\n Passing NULL for `value` resets the option to its default, the same\n value a new encoder starts with. Each option's default is listed on\n GhosttyKeyEncoderOption.\n\n bool enabled = true;\n ghostty_key_encoder_set(\n     encoder, GHOSTTY_KEY_ENCODER_OPT_CURSOR_KEY_APPLICATION, &enabled);\n\n // Later, put the option back to its default (false).\n ghostty_key_encoder_set(\n     encoder, GHOSTTY_KEY_ENCODER_OPT_CURSOR_KEY_APPLICATION, NULL);\n\n              NULL to reset the option to its default\n         NULL or the value is out of range (such as an unknown\n         GhosttyOptionAsAlt), or GHOSTTY_UNSUPPORTED if `option` is not\n         known to this version of the library\n"]
+  pub fn ghostty_key_encoder_set(
+    encoder: KeyEncoder,
+    option: KeyEncoderOption::Type,
+    value: *const ::std::os::raw::c_void,
+  ) -> Result::Type;
+}
+unsafe extern "C" {
+  #[doc = " Set encoder options from a terminal's current state.\n\n Reads the terminal's current modes and flags and applies them to the\n encoder's options. This sets cursor key application mode, keypad mode,\n backarrow key mode, ignore-keypad-with-numlock, alt escape prefix,\n modifyOtherKeys state, and Kitty keyboard protocol flags from the terminal\n state.\n\n Note that the `macos_option_as_alt` option cannot be determined from\n terminal state and is reset to `GHOSTTY_OPTION_AS_ALT_FALSE` by this\n call. Use ghostty_key_encoder_set() to set it afterward if needed.\n\n         or `terminal` is NULL. On error the encoder is not changed.\n"]
+  pub fn ghostty_key_encoder_set_from_terminal(encoder: KeyEncoder, terminal: Terminal) -> Result::Type;
+}
+unsafe extern "C" {
+  #[doc = " Encode a key event into a terminal escape sequence.\n\n Converts a key event into the appropriate terminal escape sequence based on\n the encoder's current options. The sequence is written to the provided buffer.\n\n Not all key events produce output. For example, unmodified modifier keys\n typically don't generate escape sequences. For those events this returns\n GHOSTTY_SUCCESS with @p out_written set to 0.\n\n If @p buf is too small, this returns GHOSTTY_OUT_OF_SPACE and sets\n sequence, which you should discard. To get the size without encoding\n anything, pass NULL for @p buf and 0 for @p buf_len. An event with no\n output still returns GHOSTTY_SUCCESS in that case, because it needs no\n space.\n\n            is 0.\n             if the result is GHOSTTY_OUT_OF_SPACE. NULL returns GHOSTTY_INVALID_VALUE.\n\n ## Example: Calculate required buffer size\n\n // Query the required size with a NULL buffer\n size_t required = 0;\n GhosttyResult result = ghostty_key_encoder_encode(encoder, event, NULL, 0, &required);\n if (result == GHOSTTY_SUCCESS) {\n   // This event produces no output, so there is nothing to send\n   return;\n }\n assert(result == GHOSTTY_OUT_OF_SPACE);\n\n // Allocate buffer of required size\n uint8_t *buf = malloc(required);\n\n // Encode with properly sized buffer\n size_t written = 0;\n result = ghostty_key_encoder_encode(encoder, event, buf, required, &written);\n assert(result == GHOSTTY_SUCCESS);\n\n // Use the encoded sequence...\n\n free(buf);\n\n ## Example: Direct encoding with static buffer\n\n // Most escape sequences are short, so a static buffer often suffices\n uint8_t buf[128];\n size_t written = 0;\n GhosttyResult result = ghostty_key_encoder_encode(encoder, event, buf, sizeof(buf), &written);\n\n if (result == GHOSTTY_SUCCESS) {\n   // Write the encoded sequence to the terminal\n   write(pty_fd, buf, written);\n } else if (result == GHOSTTY_OUT_OF_SPACE) {\n   // Buffer too small, written contains required size\n   uint8_t *dynamic_buf = malloc(written);\n   result = ghostty_key_encoder_encode(encoder, event, dynamic_buf, written, &written);\n   assert(result == GHOSTTY_SUCCESS);\n   write(pty_fd, dynamic_buf, written);\n   free(dynamic_buf);\n }\n"]
+  pub fn ghostty_key_encoder_encode(
+    encoder: KeyEncoder,
+    event: KeyEvent,
+    buf: *mut u8,
+    buf_len: usize,
+    out_written: *mut usize,
+  ) -> Result::Type;
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct MouseEventImpl {
+  _unused: [u8; 0],
+}
+#[doc = " Opaque handle to a mouse event.\n\n This handle represents a normalized mouse input event containing\n action, button, modifiers, and surface-space position.\n"]
+pub type MouseEvent = *mut MouseEventImpl;
+pub mod MouseAction {
+  #[doc = " Mouse event action type.\n"]
+  pub type Type = ::std::os::raw::c_int;
+  #[doc = " Mouse button was pressed."]
+  pub const PRESS: Type = 0;
+  #[doc = " Mouse button was released."]
+  pub const RELEASE: Type = 1;
+  #[doc = " Mouse moved."]
+  pub const MOTION: Type = 2;
+  #[doc = " Mouse moved."]
+  pub const MAX_VALUE: Type = 2147483647;
+}
+pub mod MouseButton {
+  #[doc = " Mouse button identity.\n"]
+  pub type Type = ::std::os::raw::c_int;
+  pub const UNKNOWN: Type = 0;
+  pub const LEFT: Type = 1;
+  pub const RIGHT: Type = 2;
+  pub const MIDDLE: Type = 3;
+  pub const FOUR: Type = 4;
+  pub const FIVE: Type = 5;
+  pub const SIX: Type = 6;
+  pub const SEVEN: Type = 7;
+  pub const EIGHT: Type = 8;
+  pub const NINE: Type = 9;
+  pub const TEN: Type = 10;
+  pub const ELEVEN: Type = 11;
+  pub const MAX_VALUE: Type = 2147483647;
+}
+#[doc = " Mouse position in surface-space pixels.\n"]
+#[repr(C)]
+#[derive(Debug, Default, Copy, Clone)]
+pub struct MousePosition {
+  pub x: f32,
+  pub y: f32,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+  ["Size of MousePosition"][::std::mem::size_of::<MousePosition>() - 8usize];
+  ["Alignment of MousePosition"][::std::mem::align_of::<MousePosition>() - 4usize];
+  ["Offset of field: MousePosition::x"][::std::mem::offset_of!(MousePosition, x) - 0usize];
+  ["Offset of field: MousePosition::y"][::std::mem::offset_of!(MousePosition, y) - 4usize];
+};
+unsafe extern "C" {
+  #[doc = " Create a new mouse event instance.\n\n              GHOSTTY_INVALID_VALUE)\n"]
+  pub fn ghostty_mouse_event_new(allocator: *const Allocator, event: *mut MouseEvent) -> Result::Type;
+}
+unsafe extern "C" {
+  #[doc = " Free a mouse event instance.\n\n"]
+  pub fn ghostty_mouse_event_free(event: MouseEvent);
+}
+unsafe extern "C" {
+  #[doc = " Set the event action.\n\n         NULL or `action` is not a GhosttyMouseAction value this version of the\n         library knows. On error the event is not changed.\n"]
+  pub fn ghostty_mouse_event_set_action(event: MouseEvent, action: MouseAction::Type) -> Result::Type;
+}
+unsafe extern "C" {
+  #[doc = " Set the event button.\n\n This sets a concrete button identity for the event.\n To represent \"no button\" (for motion events), use\n ghostty_mouse_event_clear_button().\n\n         NULL or `button` is not a GhosttyMouseButton value this version of the\n         library knows. On error the event is not changed.\n"]
+  pub fn ghostty_mouse_event_set_button(event: MouseEvent, button: MouseButton::Type) -> Result::Type;
+}
+unsafe extern "C" {
+  #[doc = " Clear the event button.\n\n This sets the event button to \"none\".\n\n         is NULL. On error the event is not changed.\n"]
+  pub fn ghostty_mouse_event_clear_button(event: MouseEvent) -> Result::Type;
+}
+unsafe extern "C" {
+  #[doc = " Set keyboard modifiers held during the event.\n\n         is NULL. On error the event is not changed.\n"]
+  pub fn ghostty_mouse_event_set_mods(event: MouseEvent, mods: Mods) -> Result::Type;
+}
+unsafe extern "C" {
+  #[doc = " Set the event position in surface-space pixels.\n\n         is NULL. On error the event is not changed.\n"]
+  pub fn ghostty_mouse_event_set_position(event: MouseEvent, position: MousePosition) -> Result::Type;
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct MouseEncoderImpl {
+  _unused: [u8; 0],
+}
+#[doc = " Opaque handle to a mouse encoder instance.\n\n This handle represents a mouse encoder that converts normalized\n mouse events into terminal escape sequences.\n"]
+pub type MouseEncoder = *mut MouseEncoderImpl;
+pub mod MouseTrackingMode {
+  #[doc = " Mouse tracking mode.\n"]
+  pub type Type = ::std::os::raw::c_int;
+  #[doc = " Mouse reporting disabled."]
+  pub const GHOSTTY_MOUSE_TRACKING_NONE: Type = 0;
+  #[doc = " X10 mouse mode."]
+  pub const GHOSTTY_MOUSE_TRACKING_X10: Type = 1;
+  #[doc = " Normal mouse mode (button press/release only)."]
+  pub const GHOSTTY_MOUSE_TRACKING_NORMAL: Type = 2;
+  #[doc = " Button-event tracking mode."]
+  pub const GHOSTTY_MOUSE_TRACKING_BUTTON: Type = 3;
+  #[doc = " Any-event tracking mode."]
+  pub const GHOSTTY_MOUSE_TRACKING_ANY: Type = 4;
+  #[doc = " Any-event tracking mode."]
+  pub const GHOSTTY_MOUSE_TRACKING_MAX_VALUE: Type = 2147483647;
+}
+pub mod MouseFormat {
+  #[doc = " Mouse output format.\n"]
+  pub type Type = ::std::os::raw::c_int;
+  pub const X10: Type = 0;
+  pub const UTF8: Type = 1;
+  pub const SGR: Type = 2;
+  pub const URXVT: Type = 3;
+  pub const SGR_PIXELS: Type = 4;
+  pub const MAX_VALUE: Type = 2147483647;
+}
+#[doc = " Mouse encoder size and geometry context.\n\n This describes the rendered terminal geometry used to convert\n surface-space positions into encoded coordinates.\n\n This is a sized struct. Initialize it with GHOSTTY_INIT_SIZED(), then set\n the fields you need. See @ref sized-structs.\n"]
+#[repr(C)]
+#[derive(Debug, Default, Copy, Clone)]
+pub struct MouseEncoderSize {
+  #[doc = " Size of this struct in bytes. Must be set to sizeof(GhosttyMouseEncoderSize)."]
+  pub size: usize,
+  #[doc = " Full screen width in pixels."]
+  pub screen_width: u32,
+  #[doc = " Full screen height in pixels."]
+  pub screen_height: u32,
+  #[doc = " Cell width in pixels. Must be non-zero."]
+  pub cell_width: u32,
+  #[doc = " Cell height in pixels. Must be non-zero."]
+  pub cell_height: u32,
+  #[doc = " Top padding in pixels."]
+  pub padding_top: u32,
+  #[doc = " Bottom padding in pixels."]
+  pub padding_bottom: u32,
+  #[doc = " Right padding in pixels."]
+  pub padding_right: u32,
+  #[doc = " Left padding in pixels."]
+  pub padding_left: u32,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+  ["Size of MouseEncoderSize"][::std::mem::size_of::<MouseEncoderSize>() - 40usize];
+  ["Alignment of MouseEncoderSize"][::std::mem::align_of::<MouseEncoderSize>() - 8usize];
+  ["Offset of field: MouseEncoderSize::size"][::std::mem::offset_of!(MouseEncoderSize, size) - 0usize];
+  ["Offset of field: MouseEncoderSize::screen_width"][::std::mem::offset_of!(MouseEncoderSize, screen_width) - 8usize];
+  ["Offset of field: MouseEncoderSize::screen_height"]
+    [::std::mem::offset_of!(MouseEncoderSize, screen_height) - 12usize];
+  ["Offset of field: MouseEncoderSize::cell_width"][::std::mem::offset_of!(MouseEncoderSize, cell_width) - 16usize];
+  ["Offset of field: MouseEncoderSize::cell_height"][::std::mem::offset_of!(MouseEncoderSize, cell_height) - 20usize];
+  ["Offset of field: MouseEncoderSize::padding_top"][::std::mem::offset_of!(MouseEncoderSize, padding_top) - 24usize];
+  ["Offset of field: MouseEncoderSize::padding_bottom"]
+    [::std::mem::offset_of!(MouseEncoderSize, padding_bottom) - 28usize];
+  ["Offset of field: MouseEncoderSize::padding_right"]
+    [::std::mem::offset_of!(MouseEncoderSize, padding_right) - 32usize];
+  ["Offset of field: MouseEncoderSize::padding_left"][::std::mem::offset_of!(MouseEncoderSize, padding_left) - 36usize];
+};
+pub mod MouseEncoderOption {
+  #[doc = " Mouse encoder option identifiers.\n\n These values are used with ghostty_mouse_encoder_set() to configure\n the behavior of the mouse encoder.\n"]
+  pub type Type = ::std::os::raw::c_int;
+  #[doc = " Not a real option. ghostty_mouse_encoder_set() returns\n GHOSTTY_INVALID_VALUE for it. Its value is 0, so a zeroed or\n uninitialized variable is never mistaken for a real option."]
+  pub const GHOSTTY_MOUSE_ENCODER_OPT_INVALID: Type = 0;
+  #[doc = " Mouse tracking mode (value: GhosttyMouseTrackingMode,\n  default: GHOSTTY_MOUSE_TRACKING_NONE)."]
+  pub const GHOSTTY_MOUSE_ENCODER_OPT_EVENT: Type = 1;
+  #[doc = " Mouse output format (value: GhosttyMouseFormat,\n  default: GHOSTTY_MOUSE_FORMAT_X10)."]
+  pub const GHOSTTY_MOUSE_ENCODER_OPT_FORMAT: Type = 2;
+  #[doc = " Renderer size context (value: GhosttyMouseEncoderSize, default: a\n  1x1 pixel screen with 1x1 pixel cells and no padding)."]
+  pub const GHOSTTY_MOUSE_ENCODER_OPT_SIZE: Type = 3;
+  #[doc = " Whether any mouse button is currently pressed (value: bool,\n  default: false)."]
+  pub const GHOSTTY_MOUSE_ENCODER_OPT_ANY_BUTTON_PRESSED: Type = 4;
+  #[doc = " Whether to enable motion deduplication by last cell (value: bool,\n  default: false)."]
+  pub const GHOSTTY_MOUSE_ENCODER_OPT_TRACK_LAST_CELL: Type = 5;
+  #[doc = " Whether to enable motion deduplication by last cell (value: bool,\n  default: false)."]
+  pub const GHOSTTY_MOUSE_ENCODER_OPT_MAX_VALUE: Type = 2147483647;
+}
+unsafe extern "C" {
+  #[doc = " Create a new mouse encoder instance.\n\n                GHOSTTY_INVALID_VALUE)\n"]
+  pub fn ghostty_mouse_encoder_new(allocator: *const Allocator, encoder: *mut MouseEncoder) -> Result::Type;
+}
+unsafe extern "C" {
+  #[doc = " Free a mouse encoder instance.\n\n"]
+  pub fn ghostty_mouse_encoder_free(encoder: MouseEncoder);
+}
+unsafe extern "C" {
+  #[doc = " Set an option on the mouse encoder.\n\n Passing NULL for `value` resets the option to its default, the same\n value a new encoder starts with. Each option's default is listed on\n GhosttyMouseEncoderOption.\n\n GhosttyMouseFormat format = GHOSTTY_MOUSE_FORMAT_SGR;\n GhosttyResult result = ghostty_mouse_encoder_set(\n     encoder, GHOSTTY_MOUSE_ENCODER_OPT_FORMAT, &format);\n\n              reset the option to its default\n         NULL or the value is not valid (an unknown tracking mode or\n         format, or a size that is too small or has a zero cell\n         dimension), or GHOSTTY_UNSUPPORTED if `option` is not known to\n         this version of the library\n"]
+  pub fn ghostty_mouse_encoder_set(
+    encoder: MouseEncoder,
+    option: MouseEncoderOption::Type,
+    value: *const ::std::os::raw::c_void,
+  ) -> Result::Type;
+}
+unsafe extern "C" {
+  #[doc = " Set encoder options from a terminal's current state.\n\n This sets tracking mode and output format from terminal state.\n It also clears the last-cell state, as ghostty_mouse_encoder_reset() does,\n so the next motion event isn't dropped as a repeat of the last cell.\n It does not modify size or any-button state.\n\n         or `terminal` is NULL. On error the encoder is not changed.\n"]
+  pub fn ghostty_mouse_encoder_set_from_terminal(encoder: MouseEncoder, terminal: Terminal) -> Result::Type;
+}
+unsafe extern "C" {
+  #[doc = " Encode a mouse event into a terminal escape sequence.\n\n Not all mouse events produce output. In such cases this returns\n GHOSTTY_SUCCESS with @p out_written set to 0.\n\n If @p buf is too small, this returns GHOSTTY_OUT_OF_SPACE and sets\n sequence, which you should discard. To get the size without encoding\n anything, pass NULL for @p buf and 0 for @p buf_len. An event with no\n output still returns GHOSTTY_SUCCESS in that case, because it needs no\n space.\n\n A 128-byte buffer is enough for typical events:\n\n uint8_t buf[128];\n size_t written = 0;\n if (ghostty_mouse_encoder_encode(encoder, event, buf, sizeof(buf),\n                                  &written) == GHOSTTY_SUCCESS &&\n     written > 0) {\n   write(pty_fd, buf, written);\n }\n\n            is 0.\n             if the result is GHOSTTY_OUT_OF_SPACE. NULL returns GHOSTTY_INVALID_VALUE.\n         or another error code\n"]
+  pub fn ghostty_mouse_encoder_encode(
+    encoder: MouseEncoder,
+    event: MouseEvent,
+    buf: *mut u8,
+    buf_len: usize,
+    out_written: *mut usize,
+  ) -> Result::Type;
+}
+pub mod MouseShape {
+  #[doc = " Mouse pointer shapes based on the W3C cursor names.\n\n Hosts map these values to their native pointer shapes; not every platform\n supports every shape. These are pointer shapes, not terminal text cursors.\n"]
+  pub type Type = ::std::os::raw::c_int;
+  pub const DEFAULT: Type = 0;
+  pub const CONTEXT_MENU: Type = 1;
+  pub const HELP: Type = 2;
+  pub const POINTER: Type = 3;
+  pub const PROGRESS: Type = 4;
+  pub const WAIT: Type = 5;
+  pub const CELL: Type = 6;
+  pub const CROSSHAIR: Type = 7;
+  pub const TEXT: Type = 8;
+  pub const VERTICAL_TEXT: Type = 9;
+  pub const ALIAS: Type = 10;
+  pub const COPY: Type = 11;
+  pub const MOVE: Type = 12;
+  pub const NO_DROP: Type = 13;
+  pub const NOT_ALLOWED: Type = 14;
+  pub const GRAB: Type = 15;
+  pub const GRABBING: Type = 16;
+  pub const ALL_SCROLL: Type = 17;
+  pub const COL_RESIZE: Type = 18;
+  pub const ROW_RESIZE: Type = 19;
+  pub const N_RESIZE: Type = 20;
+  pub const E_RESIZE: Type = 21;
+  pub const S_RESIZE: Type = 22;
+  pub const W_RESIZE: Type = 23;
+  pub const NE_RESIZE: Type = 24;
+  pub const NW_RESIZE: Type = 25;
+  pub const SE_RESIZE: Type = 26;
+  pub const SW_RESIZE: Type = 27;
+  pub const EW_RESIZE: Type = 28;
+  pub const NS_RESIZE: Type = 29;
+  pub const NESW_RESIZE: Type = 30;
+  pub const NWSE_RESIZE: Type = 31;
+  pub const ZOOM_IN: Type = 32;
+  pub const ZOOM_OUT: Type = 33;
+  pub const MAX_VALUE: Type = 2147483647;
+}
+unsafe extern "C" {
+  #[doc = " Encode paste data for writing to the terminal pty.\n\n This function prepares paste data for terminal input by:\n - Stripping unsafe control bytes (NUL, ESC, DEL, etc.) by replacing\n   them with spaces\n - Wrapping the data in bracketed paste sequences if @p bracketed is true\n - Replacing newlines with carriage returns if @p bracketed is false\n\n The input @p data buffer is modified in place during encoding. The\n encoded result (potentially with bracketed paste prefix/suffix) is\n written to the output buffer.\n\n If @p buf is too small, this returns GHOSTTY_OUT_OF_SPACE, sets\n the size first, pass NULL for @p buf and 0 for @p buf_len. An empty\n result needs no space, so empty input with @p bracketed false returns\n GHOSTTY_SUCCESS with @p out_written set to 0.\n\n The function modifies @p data even when it returns GHOSTTY_OUT_OF_SPACE.\n Encoding the modified data again gives the same result, so you can retry\n with the same @p data and a larger buffer:\n\n size_t needed = 0;\n GhosttyResult result = ghostty_paste_encode(data, data_len, bracketed,\n                                             NULL, 0, &needed);\n if (result == GHOSTTY_OUT_OF_SPACE) {\n   uint8_t *buf = malloc(needed);\n   size_t written = 0;\n   result = ghostty_paste_encode(data, data_len, bracketed, buf, needed,\n                                 &written);\n   if (result == GHOSTTY_SUCCESS) write(pty_fd, buf, written);\n   free(buf);\n }\n\n This is the encoder ghostty_terminal_paste() uses for a text paste;\n use it directly when there is no terminal to paste into.\n\n             if the result is GHOSTTY_OUT_OF_SPACE\n         is too small, or GHOSTTY_INVALID_VALUE if @p out_written is NULL"]
+  pub fn ghostty_paste_encode(
+    data: *mut ::std::os::raw::c_char,
+    data_len: usize,
+    bracketed: bool,
+    buf: *mut u8,
+    buf_len: usize,
+    out_written: *mut usize,
+  ) -> Result::Type;
+}
+pub mod SearchStatus {
+  #[doc = " Progress state of a search.\n"]
+  pub type Type = ::std::os::raw::c_int;
+  #[doc = " ghostty_search_tick() can make progress without terminal access."]
+  pub const RUNNING: Type = 0;
+  #[doc = " Blocked until ghostty_search_feed(). This is also the state right\n after a needle is set, since the search has not yet seen the\n terminal."]
+  pub const FEED_REQUIRED: Type = 1;
+  #[doc = " Caught up with the terminal state as of the last feed. This never\n means finished forever, since later terminal writes require\n another feed to be seen. A search with no needle set also reports\n complete, since there is nothing to look for."]
+  pub const COMPLETE: Type = 2;
+  #[doc = " Caught up with the terminal state as of the last feed. This never\n means finished forever, since later terminal writes require\n another feed to be seen. A search with no needle set also reports\n complete, since there is nothing to look for."]
+  pub const MAX_VALUE: Type = 2147483647;
+}
+pub mod SearchScroll {
+  #[doc = " Scroll policy applied when a match becomes selected via\n ghostty_search_select_next() or ghostty_search_select_prev().\n"]
+  pub type Type = ::std::os::raw::c_int;
+  #[doc = " Scroll the viewport so the match is visible, only if it is not\n already visible. This is the default."]
+  pub const IF_NEEDED: Type = 0;
+  #[doc = " Never scroll the viewport."]
+  pub const NONE: Type = 1;
+  #[doc = " Never scroll the viewport."]
+  pub const MAX_VALUE: Type = 2147483647;
+}
+pub mod SearchData {
+  #[doc = " Data fields readable with ghostty_search_get(). The output value\n type is documented per field.\n\n All reads reflect the terminal's active screen as of the last feed.\n When the running application switches to the alternate screen, the\n next feed switches counts, matches, and selection to that screen's\n results. Primary screen results, including completed scrollback\n searches, are retained and restored on the way back.\n"]
+  pub type Type = ::std::os::raw::c_int;
+  #[doc = " Not a real data type. ghostty_search_get() returns GHOSTTY_INVALID_VALUE\n for it. Its value is 0, so a zeroed or uninitialized variable is never\n mistaken for a real data type."]
+  pub const INVALID: Type = 0;
+  #[doc = " Current search status: GhosttySearchStatus*."]
+  pub const STATUS: Type = 1;
+  #[doc = " The needle this search is looking for: GhosttyString*. The bytes\n are borrowed from the search and remain valid until the needle is\n changed or the search is freed. Returns GHOSTTY_NO_VALUE when no\n needle is set."]
+  pub const NEEDLE: Type = 2;
+  #[doc = " Total matches found so far on the active screen: size_t*. Zero\n until the first feed."]
+  pub const TOTAL_MATCHES: Type = 3;
+  #[doc = " Index of the selected match: size_t*. This indexes the newest to\n oldest ordering of GHOSTTY_SEARCH_DATA_MATCHES, where 0 is the\n newest match, so a \"k of n\" find bar renders index + 1 of\n GHOSTTY_SEARCH_DATA_TOTAL_MATCHES. Returns GHOSTTY_NO_VALUE when\n nothing is selected."]
+  pub const SELECTED_INDEX: Type = 4;
+  #[doc = " The selected match: GhosttySelection*. This is an untracked\n snapshot with standard GhosttySelection lifetime rules. Returns\n GHOSTTY_NO_VALUE when nothing is selected."]
+  pub const SELECTED_MATCH: Type = 5;
+  #[doc = " All matches on the active screen, ordered newest to oldest, from\n the bottom of the active area up through scrollback:\n GhosttySelectionBuffer*. Set ptr to NULL with cap 0 to query the\n required capacity. An undersized buffer returns\n GHOSTTY_OUT_OF_SPACE with the required capacity in len."]
+  pub const MATCHES: Type = 6;
+  #[doc = " Matches on the pages covering the viewport, for drawing highlight\n rectangles: GhosttySelectionBuffer*. The list is computed during\n feeds and cached, so it reflects the viewport as of the last\n feed.\n\n Matches are found a page at a time, so the list can include\n matches slightly outside the visible viewport when they share a\n page with it. Ghostty's own renderer behaves the same way.\n Converting each match to viewport coordinates with\n ghostty_terminal_point_from_grid_ref() clips this naturally: skip\n matches that fail the conversion or whose row is beyond the\n visible row count."]
+  pub const VIEWPORT_MATCHES: Type = 7;
+  #[doc = " Current scroll policy: GhosttySearchScroll*."]
+  pub const SELECT_SCROLL: Type = 8;
+  #[doc = " Current scroll policy: GhosttySearchScroll*."]
+  pub const MAX_VALUE: Type = 2147483647;
+}
+pub mod SearchOption {
+  #[doc = " Options writable with ghostty_search_set(). The value type, and\n what a NULL value means, is documented per option.\n"]
+  pub type Type = ::std::os::raw::c_int;
+  #[doc = " Not a real option. ghostty_search_set() returns GHOSTTY_INVALID_VALUE for\n it. Its value is 0, so a zeroed or uninitialized variable is never\n mistaken for a real option."]
+  pub const GHOSTTY_SEARCH_OPT_INVALID: Type = 0;
+  #[doc = " Set the needle to search for: const GhosttyString*. The bytes are\n copied, so your memory does not need to outlive the call.\n Matching is byte-exact except ASCII letters, which compare\n case-insensitively.\n\n Changing the needle restarts the search from scratch and drops\n all results. As an exception, setting a needle equal to the current\n one (compared the same way as matching) keeps existing results,\n so find bars can resubmit freely. A NULL or empty value clears\n the needle and returns the search to idle.\n\n Replacing or clearing a needle releases tracked state held\n within the terminal, so you must serialize this with all\n other access to the same terminal. Returns GHOSTTY_INVALID_VALUE\n after the terminal was freed."]
+  pub const GHOSTTY_SEARCH_OPT_NEEDLE: Type = 1;
+  #[doc = " Set the scroll policy applied by ghostty_search_select_next() and\n ghostty_search_select_prev(): const GhosttySearchScroll*. The\n policy persists until changed. A NULL value resets it to\n GHOSTTY_SEARCH_SCROLL_IF_NEEDED. This only modifies search-owned\n state and never reads the terminal."]
+  pub const GHOSTTY_SEARCH_OPT_SELECT_SCROLL: Type = 4;
+  #[doc = " Set the scroll policy applied by ghostty_search_select_next() and\n ghostty_search_select_prev(): const GhosttySearchScroll*. The\n policy persists until changed. A NULL value resets it to\n GHOSTTY_SEARCH_SCROLL_IF_NEEDED. This only modifies search-owned\n state and never reads the terminal."]
+  pub const GHOSTTY_SEARCH_OPT_MAX_VALUE: Type = 2147483647;
+}
+unsafe extern "C" {
+  #[doc = " Create a search bound to a terminal.\n\n The search borrows the terminal and never frees it. The search and\n the terminal can be freed in either order; see ghostty_search_free().\n\n The search starts idle with no needle: it reports\n GHOSTTY_SEARCH_STATUS_COMPLETE and finds nothing. Set\n GHOSTTY_SEARCH_OPT_NEEDLE to start searching.\n\n Creation is cheap and does not read terminal contents, but it\n registers the search with the terminal so the two can be freed in\n any order. You must serialize this call with all other\n access to the same terminal.\n\n         out_search or terminal is invalid, or GHOSTTY_OUT_OF_MEMORY\n         if allocation fails\n"]
+  pub fn ghostty_search_new(allocator: *const Allocator, out_search: *mut Search, terminal: Terminal) -> Result::Type;
+}
+unsafe extern "C" {
+  #[doc = " Free a search.\n\n If the bound terminal is still alive, this releases tracked state\n the search holds within it, so you must serialize this call\n with all other access to the same terminal. If the terminal was\n already freed, the search has been detached and this releases only\n search-owned memory. Passing NULL is allowed and is a no-op.\n\n"]
+  pub fn ghostty_search_free(search: Search);
+}
+unsafe extern "C" {
+  #[doc = " Make a bounded amount of search progress.\n\n This only works on data the search has already copied and never\n reads the terminal, so it is safe to call while another thread\n modifies the terminal. Call it in a loop while the status is\n GHOSTTY_SEARCH_STATUS_RUNNING. When the status becomes\n GHOSTTY_SEARCH_STATUS_FEED_REQUIRED, call ghostty_search_feed() to\n unblock it.\n\n         search is NULL or the terminal was freed\n"]
+  pub fn ghostty_search_tick(search: Search, out_status: *mut SearchStatus::Type) -> Result::Type;
+}
+unsafe extern "C" {
+  #[doc = " Read the terminal to update the search.\n\n Each feed catches the search up with the terminal: it reconciles\n the tracked screens against the live ones, re-scans the active\n area, refreshes the viewport match list, gives the scrollback\n searcher its next chunk of data, and prunes results that scrollback\n eviction invalidated. Feeding is also the only way the search\n learns about terminal changes, so keep feeding periodically while\n the search is in use, even after it reports complete.\n\n This reads the terminal, so you must serialize it with all\n other access to the same terminal. Each call does a bounded amount\n of work so that any caller-held terminal lock is held only briefly.\n\n         search is NULL or the terminal was freed\n"]
+  pub fn ghostty_search_feed(search: Search) -> Result::Type;
+}
+unsafe extern "C" {
+  #[doc = " Select the next match, moving toward older content.\n\n \"Next\" goes from the bottom of the screen upward into history, the\n direction a search from the prompt usually wants. After the oldest\n match, selection wraps around to the newest one.\n\n You can call this at any time, even if the terminal changed since the\n last feed, because it first brings the search up to date with the\n terminal. The viewport then scrolls to the selected match as set by\n GHOSTTY_SEARCH_OPT_SELECT_SCROLL. This reads the terminal, so\n you must serialize it with all other access to the same terminal.\n\n A find bar typically calls this when the user presses Enter, then reads\n the selected match to highlight it:\n\n if (ghostty_search_select_next(search) == GHOSTTY_SUCCESS) {\n   GhosttySelection match = {0};\n   ghostty_search_get(search, GHOSTTY_SEARCH_DATA_SELECTED_MATCH, &match);\n   // Highlight `match` and show its position in the find bar.\n }\n\n         there are no matches, GHOSTTY_OUT_OF_MEMORY if allocation fails,\n         or GHOSTTY_INVALID_VALUE if `search` is NULL or the terminal was\n         freed\n"]
+  pub fn ghostty_search_select_next(search: Search) -> Result::Type;
+}
+unsafe extern "C" {
+  #[doc = " Select the previous match, moving toward newer content.\n\n This is the opposite direction of ghostty_search_select_next(). After\n the newest match, selection wraps around to the oldest one. Everything\n else, including scrolling and thread safety, works the same as\n ghostty_search_select_next().\n\n         there are no matches, GHOSTTY_OUT_OF_MEMORY if allocation fails,\n         or GHOSTTY_INVALID_VALUE if `search` is NULL or the terminal was\n         freed\n"]
+  pub fn ghostty_search_select_prev(search: Search) -> Result::Type;
+}
+unsafe extern "C" {
+  #[doc = " Write an option to a search.\n\n The value type, and what a NULL value means, depends on the option\n and is documented by GhosttySearchOption. GHOSTTY_SEARCH_OPT_NEEDLE\n touches the terminal, so you must serialize it with all other\n access to the same terminal. GHOSTTY_SEARCH_OPT_SELECT_SCROLL only\n modifies search-owned state.\n\n To move between matches, use ghostty_search_select_next() and\n ghostty_search_select_prev().\n\n              of NULL is documented per option.\n         fails, GHOSTTY_INVALID_VALUE if `search` or `value` is invalid or the\n         option needs a terminal that was already freed, or\n         GHOSTTY_UNSUPPORTED if `option` is not known to this version of the\n         library\n"]
+  pub fn ghostty_search_set(
+    search: Search,
+    option: SearchOption::Type,
+    value: *const ::std::os::raw::c_void,
+  ) -> Result::Type;
+}
+unsafe extern "C" {
+  #[doc = " Read a data field from a search.\n\n The output value type depends on data and is documented by\n GhosttySearchData. This never reads the terminal, so it is safe to\n call while another thread modifies the terminal. Returned\n selections are untracked snapshots with standard GhosttySelection\n lifetime rules.\n\n         has no value, GHOSTTY_OUT_OF_SPACE if a provided\n         GhosttySelectionBuffer is too small (required capacity in its len),\n         GHOSTTY_OUT_OF_MEMORY if collecting viewport matches fails,\n         GHOSTTY_INVALID_VALUE if `search` or `value` is invalid, or\n         GHOSTTY_UNSUPPORTED if `data` is not known to this version of the\n         library\n"]
+  pub fn ghostty_search_get(search: Search, data: SearchData::Type, value: *mut ::std::os::raw::c_void)
+  -> Result::Type;
+}
+pub mod SnapshotDecoderOption {
+  #[doc = " Configurable snapshot decoder options.\n\n Options may only be changed before decoding starts. Calling\n ghostty_snapshot_decoder_set() after ghostty_snapshot_decoder_ready() or\n ghostty_snapshot_decoder_decode() returns GHOSTTY_INVALID_VALUE."]
+  pub type Type = ::std::os::raw::c_int;
+  #[doc = " Not a real option. ghostty_snapshot_decoder_set() returns\n GHOSTTY_INVALID_VALUE for it. Its value is 0, so a zeroed or\n uninitialized variable is never mistaken for a real option."]
+  pub const GHOSTTY_SNAPSHOT_DECODER_OPT_INVALID: Type = 0;
+  #[doc = " Largest non-ground continuation the decoder will accept.\n\n A value of zero accepts only snapshots whose VT parser is in the ground\n state. The decoder default matches the largest built-in APC protocol\n buffer limit, currently 65 MiB. A NULL value restores the default.\n\n This is primarily an input validation limit. When\n GHOSTTY_SNAPSHOT_DECODER_OPT_RETAIN_CONTINUATION is true, the same value\n also becomes the continuation tracking limit on the returned terminal.\n\n Input type: size_t *"]
+  pub const GHOSTTY_SNAPSHOT_DECODER_OPT_MAX_CONTINUATION_BYTES: Type = 1;
+  #[doc = " Retain the decoded continuation on the returned terminal.\n\n When true, terminals returned by ghostty_snapshot_decoder_ready() and\n ghostty_snapshot_decoder_decode() use\n GHOSTTY_SNAPSHOT_DECODER_OPT_MAX_CONTINUATION_BYTES as their continuation\n tracking limit. The existing ghostty_terminal_continuation_* APIs can then\n export the exact unfinished VT or UTF-8 input restored from the snapshot.\n\n This is false by default, and a NULL value restores false. A maximum\n continuation size of zero leaves tracking disabled. With a nonzero\n maximum, tracking remains enabled even when the decoded continuation is\n empty. Exporting an empty continuation does not disable it. Callers\n that do not need ongoing tracking must still set\n GHOSTTY_TERMINAL_OPT_CONTINUATION_MAX_BYTES to zero after export and\n before writing post-snapshot input.\n\n Input type: bool *"]
+  pub const GHOSTTY_SNAPSHOT_DECODER_OPT_RETAIN_CONTINUATION: Type = 2;
+  #[doc = " Compress scrollback history while it is restored.\n\n By default, restoring a snapshot leaves all of its scrollback history\n uncompressed, even if the terminal that produced the snapshot had\n compressed it. The history stays that size until the application calls\n ghostty_terminal_compress(). For a terminal with a lot of scrollback,\n that can be many times more memory than the terminal needed before.\n\n When this option is true, the decoder compresses each history page right\n after restoring it. The restored terminal starts out compressed, and the\n decode never holds more than one uncompressed history page at a time.\n The result is the same as decoding normally and then calling\n ghostty_terminal_compress() with GHOSTTY_TERMINAL_COMPRESSION_MODE_FULL,\n without the memory spike in between.\n\n A history page that is on screen when it is restored stays uncompressed.\n This only happens if the viewport is scrolled to the top of the\n scrollback during an incremental decode. Compressed history is\n uncompressed automatically when it is accessed later, for example by\n scrolling or searching.\n\n This only changes how the restored terminal stores its history in\n memory. The snapshot format is unchanged, so it works with any snapshot.\n On platforms that do not support scrollback compression, this option is\n accepted and has no effect.\n\n This is false by default, and a NULL value restores false.\n\n Input type: bool *"]
+  pub const GHOSTTY_SNAPSHOT_DECODER_OPT_COMPRESS_HISTORY: Type = 3;
+  #[doc = " Kitty graphics image storage limit, in bytes, for each restored screen.\n\n The limit of the terminal that wrote the snapshot is not part of the\n snapshot, so the decoder always applies this one. Images are restored\n oldest first, and an image that does not fit evicts older images,\n exactly as a live transmission would. The newest images are kept, and\n the placements of evicted images are dropped with them. Zero disables\n Kitty graphics on the restored terminal.\n\n The default is the storage limit of a new terminal, and a NULL value\n restores it. Change the limit of a restored terminal later with\n GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_STORAGE_LIMIT.\n\n Input type: uint64_t *"]
+  pub const GHOSTTY_SNAPSHOT_DECODER_OPT_KITTY_IMAGE_STORAGE_LIMIT: Type = 4;
+  #[doc = " Kitty graphics image storage limit, in bytes, for each restored screen.\n\n The limit of the terminal that wrote the snapshot is not part of the\n snapshot, so the decoder always applies this one. Images are restored\n oldest first, and an image that does not fit evicts older images,\n exactly as a live transmission would. The newest images are kept, and\n the placements of evicted images are dropped with them. Zero disables\n Kitty graphics on the restored terminal.\n\n The default is the storage limit of a new terminal, and a NULL value\n restores it. Change the limit of a restored terminal later with\n GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_STORAGE_LIMIT.\n\n Input type: uint64_t *"]
+  pub const GHOSTTY_SNAPSHOT_DECODER_OPT_MAX_VALUE: Type = 2147483647;
+}
+unsafe extern "C" {
+  #[doc = " Encode a complete terminal snapshot to a caller-provided buffer.\n\n Pass NULL for buf with buf_len zero to query the required size. If the\n buffer is too small, this returns GHOSTTY_OUT_OF_SPACE and stores the\n required capacity in out_written. A non-NULL undersized buffer may contain\n a partial snapshot prefix. On success, out_written receives the number of\n bytes encoded.\n\n A terminal can be encoded with tracking disabled when its VT parser and\n UTF-8 decoder are both at ground. If either is unfinished, tracking must\n have been enabled before the input that produced that state was written;\n otherwise this returns GHOSTTY_INVALID_VALUE.\n\n             GHOSTTY_OUT_OF_SPACE (NULL returns GHOSTTY_INVALID_VALUE)\n"]
+  pub fn ghostty_snapshot_encode_buf(
+    terminal: Terminal,
+    buf: *mut u8,
+    buf_len: usize,
+    out_written: *mut usize,
+  ) -> Result::Type;
+}
+unsafe extern "C" {
+  #[doc = " Create a snapshot decoder over a borrowed byte buffer.\n\n The bytes are not copied. ptr must remain valid and immutable until FINISH\n is reached or the decoder is freed. Bytes after FINISH are not consumed;\n query GHOSTTY_SNAPSHOT_DECODER_DATA_SOURCE_OFFSET to locate them.\n\n                  for the default allocator\n"]
+  pub fn ghostty_snapshot_decoder_new_buf(
+    allocator: *const Allocator,
+    decoder: *mut SnapshotDecoder,
+    ptr: *const u8,
+    len: usize,
+  ) -> Result::Type;
+}
+unsafe extern "C" {
+  #[doc = " Free a snapshot decoder.\n\n This does not release your ownership of a terminal returned by\n ready or decode. Abandoning an incremental decode leaves that terminal\n usable with whatever history had already been restored.\n\n"]
+  pub fn ghostty_snapshot_decoder_free(decoder: SnapshotDecoder);
+}
+unsafe extern "C" {
+  #[doc = " Set a snapshot decoder option.\n\n The value pointer must have the type documented by option. Passing NULL\n for `value` restores the option's default, which each\n GhosttySnapshotDecoderOption value documents. Options can only be\n changed before decoding starts.\n\n bool retain = true;\n ghostty_snapshot_decoder_set(\n     decoder, GHOSTTY_SNAPSHOT_DECODER_OPT_RETAIN_CONTINUATION, &retain);\n\n // Changed our mind: go back to the default (false).\n ghostty_snapshot_decoder_set(\n     decoder, GHOSTTY_SNAPSHOT_DECODER_OPT_RETAIN_CONTINUATION, NULL);\n\n         started or an argument is invalid, GHOSTTY_UNSUPPORTED if `option`\n         is not known to this version of the library, or another error code\n         on failure. An unknown `option` always returns\n         GHOSTTY_UNSUPPORTED, even after decoding has started, so it is\n         safe to use for checking whether the library knows an option.\n"]
+  pub fn ghostty_snapshot_decoder_set(
+    decoder: SnapshotDecoder,
+    option: SnapshotDecoderOption::Type,
+    value: *const ::std::os::raw::c_void,
+  ) -> Result::Type;
+}
+unsafe extern "C" {
+  #[doc = " Decode and validate one complete snapshot.\n\n This is the one-shot form of READY followed by all history pages through\n FINISH. It may only be called before decoding starts. Bytes following FINISH\n are left unread. On success terminal receives a caller-owned terminal with\n its persistent VT stream restored. Continuation tracking on the returned\n terminal is disabled by default. When\n GHOSTTY_SNAPSHOT_DECODER_OPT_RETAIN_CONTINUATION is true, the decoder's\n maximum continuation size is applied to the terminal, and the terminal\n continuation APIs export the exact current continuation when that limit is\n nonzero. Tracking remains enabled even if the exported continuation is\n empty. Callers that do not need ongoing tracking must set\n GHOSTTY_TERMINAL_OPT_CONTINUATION_MAX_BYTES to zero after export and before\n writing any post-snapshot bytes, because later input may change it.\n terminal is set to NULL on every error.\n A decoding, I/O, or allocation error after input consumption begins poisons\n the decoder, after which it must be freed. An invalid argument or\n lifecycle error detected before the operation consumes input does not\n poison it.\n\n"]
+  pub fn ghostty_snapshot_decoder_decode(decoder: SnapshotDecoder, terminal: *mut Terminal) -> Result::Type;
 }

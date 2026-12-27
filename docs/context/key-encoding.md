@@ -1,9 +1,13 @@
 # 按键编码对照（键盘 → 终端字节）
 
-用户按键写进 PTY 的字节形态查阅表。编码单点是共享层的
-`TerminalModel::encode_key` / `encode_paste`（`crates/terminal/src/input.rs`，
-ADR-003 的归属与 ADR-050 的共享层），**alacritty / ghostty 两后端共用同一套**——
-差别只在前台程序经转义序列切换的终端模式，不在后端。
+用户按键写进 PTY 的字节形态查阅表。**ADR-078 起编码按后端分家**：ghostty
+走 libghostty-vt 的 KeyEncoder / MouseEncoder / paste / focus encode（模式
+由库从终端状态同步，kitty 键盘协议五 flag 与 modifyOtherKeys 全部核心原生）；
+alacritty 保留一份最小编码（`crates/terminal/src/backend/alacritty.rs`，文本键、
+Ctrl、Alt、DECCKM、功能键、Shift+Tab、括号粘贴、鼠标三协议）——上游
+alacritty_terminal 0.26 不提供编码模块，没有它默认后端无法打字。两后端不再
+被要求一致：本文按后端分列，`TerminalModel::encode_key` 等仍是 worker 的
+唯一入口，内部转发各自后端。
 
 本文是行为口径的查阅面，不是决策记录：口径变更先改 ADR（见文末索引），再改
 实现与本文。每节标注的守护测试是行为的权威定义，本文与之逐行对应；两者不一致
@@ -85,7 +89,10 @@ ADR-003 的归属与 ADR-050 的共享层），**alacritty / ghostty 两后端�
 
 守护测试：`backtab_and_ctrl_space_use_xterm_legacy_encodings`、
 `alt_editing_keys_take_the_meta_prefix_and_shift_stays_inert`、
-`kitty_disambiguate_mode_encodes_modified_editing_keys_as_csi_u`（legacy 基线段）。
+`ghostty_keys_match_legacy_forms`（ghostty 侧 legacy 形态）。随 kitty 协议
+模拟退役（ADR-078），原守护 disambiguate 改报的
+`kitty_disambiguate_mode_encodes_modified_editing_keys_as_csi_u`（含其
+legacy 基线段）随实现一并删除。
 
 ### 3.4 光标键与 Home/End
 
@@ -103,7 +110,8 @@ ADR-003 的归属与 ADR-050 的共享层），**alacritty / ghostty 两后端�
 
 守护测试：`modified_navigation_keys_carry_the_xterm_modifier_parameter`、
 `application_cursor_mode_switches_navigation_keys_to_ss3`、contract 场景
-`application_cursor_switches_navigation_keys`（双后端）。
+`alacritty_navigation_keys_follow_decckm` / `ghostty_navigation_keys_follow_
+decckm`（分后端原样）。
 
 ### 3.5 翻页 / 插删 / F 键
 
@@ -116,65 +124,57 @@ ADR-003 的归属与 ADR-050 的共享层），**alacritty / ghostty 两后端�
 | F5–F12 | `CSI 15/17/18/19/20/21/23/24~` | `CSI n;m~` |
 
 功能键的 Alt 并入修饰参数、**不叠 `ESC` 前缀**（`CSI` 序列再叠 `ESC` 是程序
-不认识的双 `ESC` 废序列）；功能键不受 kitty disambiguate 改报（§4）。
+不认识的双 `ESC` 废序列）；kitty 键盘协议下的按键形态按后端核心原样（§4）。
 
 守护测试：`function_keys_and_insert_use_xterm_encodings`、
 `modified_navigation_keys_carry_the_xterm_modifier_parameter`。
 
-### 3.6 纯 Alt+←/→ 的 meta 翻译（特例）
+### 3.6 纯 Alt+←/→ 的 meta 翻译（已随 ADR-078 退役）
 
-| 组合 | 输出 | 条件 |
-|---|---|---|
-| Alt+← / Alt+→ | `ESC b` / `ESC f` | 仅 legacy、纯 Alt（无 Ctrl/Shift） |
+曾有的特例：legacy、纯 Alt（无 Ctrl/Shift）的 Alt+←/→ 翻译成 `ESC b` / `ESC f`
+（ADR-031 2026-11-10 修订），为吃主流 shell 默认键表的 meta 按词移动。
+ADR-078 把它判定为「在一个核心里模拟另一个终端才有的能力」的胶水并删除
+（移除清单 2）：两后端的 Alt+方向键都发标准修饰序列 `CSI 1;3 D/C`，裸 shell
+的按词移动回到用户键位绑定。调研与各家口径见
+[alt-arrow-word-motion.md](../archive/alt-arrow-word-motion.md)（已归档，口径已被 ADR-078 取代）。
 
-主流 shell 的默认键表只给 meta 形态绑了按词移动（zsh/bash/fish 的
-`^[b`/`^[f`），修饰 CSI（`CSI 1;3D`）会被行编辑器当字面插入。Ctrl/Shift 组合
-维持修饰参数（meta 表达不了 Ctrl）；kitty disambiguate 激活时不翻译（协商了
-协议的程序要标准形式）。表里没有的纯 Alt 功能键（如 Alt+↑）不翻，维持
-`CSI 1;3A`——其余功能键的 meta 形态是双 `ESC` 废序列，无主流绑定。
-详见 ADR-031 修订与 [alt-arrow-word-motion.md](alt-arrow-word-motion.md)。
+守护测试：`modified_navigation_keys_carry_the_xterm_modifier_parameter`
+（断言 Alt+方向键发标准修饰序列）。
 
-守护测试：`modified_navigation_keys_carry_the_xterm_modifier_parameter`、
-`option_as_alt_reports_the_base_key_code_with_meta_prefix`。
+## 4. kitty 键盘协议（分后端）
 
-## 4. kitty disambiguate 模式（`CSI > 1 u`）
+**ghostty**：协议五 flag（disambiguate / 事件类型 / 备用键码 / 全部事件 /
+关联文本）与 modifyOtherKeys 全部核心原生——库 KeyEncoder 每次编码从终端
+状态同步（`ghostty_key_encoder_set_from_terminal`），本仓不含任何模式分支。
+程序 push `CSI > N u` 后按键按 kitty 形态编码（Esc = `CSI 27 u`、带修饰带
+修饰参数）；macOS 的 option_as_alt 映射为库选项 `GHOSTTY_KEY_ENCODER_OPT_
+MACOS_OPTION_AS_ALT`（ADR-033 的选项点）。守护测试：
+`ghostty_keys_match_legacy_forms`、`ghostty_keys_follow_the_core_for_every_
+kitty_flag`、`ghostty_keys_honour_modify_other_keys`。
 
-程序经 `CSI > 1 u`（push flags）协商、`CSI < u`（pop）退出；`CSI ? u` 能力
-查询由 parser 原样回显程序 push 的 flags。只实现 flag 1（disambiguate），
-flag 2（release/repeat 事件）与 flag 4（alternate keys）不做（ADR-031）。
-激活后，legacy 下有歧义的按键改报 CSI u；**其余维持 §3 形态**：
+**alacritty**：上游不提供 kitty 协议，本仓不再模拟（ADR-078 删除清单 1/4、
+CORE-32）：`Config::kitty_keyboard` 保持上游默认（false），程序查询 `CSI ? u`
+无应答、push 后按键仍是 legacy 形态。曾有的 Alt+方向键 meta 翻译
+（ADR-031 2026-11-10 修订）一并退役：alt+←/→ 发标准修饰序列
+`CSI 1;3 D/C`（两后端一致），裸 shell 按词移动回到用户键位绑定——排障
+历史见 [alt-arrow-word-motion](../archive/alt-arrow-word-motion.md)（已归档，
+口径已被 ADR-078 取代）。
+守护测试：contract `kitty_keyboard_protocol_follows_the_backend_core`。
 
-| 按键 | disambiguate 下的输出 | 解决的歧义 |
-|---|---|---|
-| Esc（带不带修饰） | `CSI 27u` / `CSI 27;m u` | 孤立 `ESC` 与转义序列开头同形 |
-| Ctrl/Alt(+Shift)+文本键 | `CSI codepoint;m u`（键码取未按 Shift 的基础字符，如 Ctrl+C → `CSI 99;5u`） | 控制字节撞车（Ctrl+I 与 Tab 同为 `\t`）、`ESC` 前缀与「先 Esc 再键」无法区分 |
-| ⌥ 合成字符 + Ctrl/Alt | 同上，合成字符被忽略（⌥+B → `CSI 98;3u`） | 键码是按键身份，不是合成结果 |
-| 修饰+Enter | `CSI 13;m u`（如 Ctrl+Enter → `CSI 13;5u`） | legacy 下 Ctrl+Enter 与 Enter 同为 `\r` |
-| 修饰+Tab | `CSI 9;m u` | 同上 |
-| 修饰+Backspace | `CSI 127;m u` | 同上 |
-| Ctrl/Alt+Space | `CSI 32;m u` | `NUL` / `ESC NUL` 的歧义 |
+## 5. 粘贴（分后端）
 
-**豁免（仍走 §3 legacy 形态）**：无修饰的 Enter/Tab/Backspace（程序崩溃没来得及
-pop 时 shell 里还能敲 `reset`）；无修饰与仅 Shift 的文本键（本身就是文本）；
-全部功能键与光标键（§3.4/3.5 形态是协议认可的合法形态）。
-
-守护测试：`kitty_disambiguate_mode_encodes_modified_editing_keys_as_csi_u`、
-`kitty_disambiguate_mode_reports_escape_and_modified_text_keys_as_csi_u`、
-`kitty_mode_reports_the_base_key_code_even_with_composed_key_char`、
-`kitty_keyboard_mode_query_is_answered`、contract 场景
-`kitty_keyboard_query_is_answered`（双后端）。
-
-## 5. 粘贴
-
-形式随 bracketed paste（`CSI ?2004 h/l`）切换：
+形式随 bracketed paste（`CSI ?2004 h/l`）切换；包裹开关两边一致，内容的
+净化语义随后端：
 
 | 模式 | 输出 |
 |---|---|
-| 关闭 | 内容剔除 `\r`，其余（含 `ESC`）原样透传 |
-| 开启 | `CSI 200~` + 内容 + `CSI 201~` 包裹；内容中的 `ESC` **剔除**（防粘贴内容伪造控制序列），`\r` 保留由前台程序处理 |
+| 关闭 | ghostty：库 paste encode，`\n` 转 `\r`、`\r` 原样保留（CRLF 产生两连 CR）；alacritty：内容剔除 `\r`，其余（含 `ESC`）原样透传 |
+| 开启 | `CSI 200~` + 内容 + `CSI 201~` 包裹；`ESC` 处理分后端——ghostty 换成空格（库的净化语义），alacritty **剔除**（防粘贴内容伪造控制序列）；`\r` 保留由前台程序处理 |
 
-守护测试：`paste_is_wrapped_only_when_the_program_enabled_bracketed_paste`、
-contract 场景 `paste_encoding_follows_bracketed_paste_mode`（双后端）。
+守护测试：contract 场景 `paste_encoding_follows_the_backend_core`（分后端
+原样断言）。随共享编码层退役（ADR-078），原守护共享语义的
+`paste_is_wrapped_only_when_the_program_enabled_bracketed_paste` 与 contract
+场景 `paste_encoding_follows_bracketed_paste_mode`（双后端一致）一并删除。
 
 ## 6. 口径来源索引
 
@@ -183,6 +183,6 @@ contract 场景 `paste_encoding_follows_bracketed_paste_mode`（双后端）。
 - ADR-032：保真补齐（F 键编码、同步输出等相邻缺口）
 - ADR-033：⌥ 作为 Alt（§3.1 的 macOS 双态）
 - GLOSSARY「按键优先级」：§1 的裁决顺序
-- [alt-arrow-word-motion.md](alt-arrow-word-motion.md)：§3.6 的调研与各家口径
+- [alt-arrow-word-motion.md](../archive/alt-arrow-word-motion.md)：§3.6 的调研与各家口径（已归档）
 - [vt-support-matrix.md](vt-support-matrix.md)：入站方向的对照表（程序发来的序列双核心各自认什么）
 - features.md「输入法」「鼠标与选区」：IME 组合与鼠标上报（不在本文范围）

@@ -87,6 +87,39 @@ pub fn ssh_session(setup: &SshSetup, columns: usize, lines: usize) -> (Session, 
 }
 
 pub fn ssh_session_with(setup: &SshSetup, auth: SshAuth, columns: usize, lines: usize) -> (Session, SessionEvents) {
+  ssh_session_configured(
+    setup,
+    auth,
+    zhimaterm_terminal::backend::BackendKind::Alacritty,
+    columns,
+    lines,
+  )
+}
+
+/// 指定终端后端的公钥 SSH 会话：性能验收整套换后端时用。门控 e2e 固定
+/// alacritty，走 [`ssh_session`]。
+pub fn ssh_session_on_backend(
+  setup: &SshSetup,
+  backend: zhimaterm_terminal::backend::BackendKind,
+  columns: usize,
+  lines: usize,
+) -> (Session, SessionEvents) {
+  ssh_session_configured(
+    setup,
+    SshAuth::private_key(setup.key.clone(), None),
+    backend,
+    columns,
+    lines,
+  )
+}
+
+fn ssh_session_configured(
+  setup: &SshSetup,
+  auth: SshAuth,
+  backend: zhimaterm_terminal::backend::BackendKind,
+  columns: usize,
+  lines: usize,
+) -> (Session, SessionEvents) {
   session_spawn(SessionConfig {
     size: StartupSize::Fixed(columns, lines),
     target: SessionTarget::Ssh(SshTarget {
@@ -97,7 +130,7 @@ pub fn ssh_session_with(setup: &SshSetup, auth: SshAuth, columns: usize, lines: 
       forwards: Vec::new(),
       behavior: Default::default(),
     }),
-    backend: zhimaterm_terminal::backend::BackendKind::Alacritty,
+    backend,
     history: 10_000,
     scrollback: None,
     number: 0,

@@ -90,3 +90,10 @@ emoji 字形簇宽度的表格错位催生了三后端并存（ADR-050/051）：
 - 步骤 2：验证清单与记录归 platform-verification.md。
 - 步骤 3：删除后 `cargo test --workspace` 全绿，设置后端枚举收窄为
   alacritty/ghostty。
+
+> 进度注记（2026-12-26，ADR-078）：决策 1 的「原样接入原则」已由
+> [ADR-078](078-core-native-terminal-capabilities.md) 扩展到全部核心能力
+> （输入编码、选区、搜索、cwd、通知类 OSC、状态导出），共享层里残留的
+> 「与 alacritty 一致」逻辑（kitty 协议模拟、Alt+方向键翻译、共享选区 /
+> 搜索、resize 回拉、历史上限钳制、同步输出切块）一并移除。步骤 2（真实
+> 使用验证）与步骤 3（默认后端切换）的闸门不变，默认后端仍为 alacritty。

@@ -25,8 +25,8 @@ use zhimaterm_base::input::{MouseAction, MouseGesture, WheelDirection};
 use zhimaterm_session as session;
 use zhimaterm_session::agent_hook::{AgentHookStore, AgentHookTool};
 use zhimaterm_session::{
-  CommandError, ControlEvent, ForwardEvent, LocalShell, MonitorEvent, MonitorSample, PointerShape, RuntimeParams,
-  Session, SessionConfig, SessionEvent, SessionTarget, StartupSize,
+  CommandError, ControlEvent, ForwardEvent, LocalShell, MonitorEvent, MonitorSample, PointerShape, ProgressState,
+  RuntimeParams, Session, SessionConfig, SessionEvent, SessionTarget, StartupSize,
 };
 use zhimaterm_terminal::backend::BackendKind;
 use zhimaterm_terminal::{SearchDirection, SearchOutcome, TerminalLink, TerminalSnapshot};
@@ -36,8 +36,8 @@ use zhimaterm_ui::font::{self, CellMetrics, FontConfig};
 use zhimaterm_ui::icon;
 use zhimaterm_ui::input::{Copy as InputCopy, ImeComposition, Paste as InputPaste, TextInput};
 use zhimaterm_ui::keys::{
-  CopySelection, PasteClipboard, gesture_modifiers, horizontal_delta_lines, is_link_modifier, key_input, mouse_button,
-  scroll_delta_lines,
+  CopySelection, JumpNextMark, JumpPreviousMark, PasteClipboard, ZoomFontIn, ZoomFontOut, ZoomFontReset,
+  gesture_modifiers, horizontal_delta_lines, is_link_modifier, key_input, mouse_button, scroll_delta_lines,
 };
 use zhimaterm_ui::menu;
 use zhimaterm_ui::text;
@@ -112,6 +112,20 @@ struct ConfirmOpen {
   column: Option<u32>,
 }
 
+/// 拖选边缘自动滚动的一次延伸参数（CORE-12 视图半边）：column/row 已钳
+/// 制到网格内，overshoot 是指针越出上/下缘的像素量。
+#[derive(Clone, Copy, PartialEq)]
+struct EdgeAutoscroll {
+  column: usize,
+  row: usize,
+  side: zhimaterm_base::input::CellSide,
+  overshoot: zhimaterm_terminal::VerticalOvershoot,
+}
+
+/// 边缘自动滚动的重复节拍：每次至多驱动一档延伸，持续滚动由这个连续
+/// 事件流支撑（CORE-11：单次 extend 至多一档）。取约 30fps。
+const EDGE_AUTOSCROLL_INTERVAL: Duration = Duration::from_millis(33);
+
 /// 恢复提示的来源。忽略/卸载时要按来源决定清哪一侧：hook 状态可删，
 /// Pi 的 7577 记录不能因为一次 hook 卸载被误删。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -142,9 +156,22 @@ pub struct TerminalView {
   /// 与 docs/context/dead-session-key-focus-troubleshooting.md）。
   dead_focus: FocusHandle,
   session: Session,
-  /// 格尺寸与字体来自应用层：所有会话共用同一套度量
+  /// 格尺寸与字体来自应用层：所有会话共用同一套度量。带临时缩放（`zoom`）
+  /// 时这里是缩放后的**生效度量**，设置跟随的基准另存 `base_metrics`。
   metrics: CellMetrics,
+  /// 设置跟随的基准度量（应用层测量）：缩放复位与改设置后按它重推生效值。
+  base_metrics: CellMetrics,
   font: FontConfig,
+  /// 本格的临时字号（UX-01–04）：None = 跟随设置字号；不写设置、不进
+  /// workspace.json，新格与重启后都是 None。
+  zoom: Option<f32>,
+  /// 最小对比度设定（UX-18–24）：设置推送（建格带初始值，应用后扇出），
+  /// 绘制侧按实际画出的颜色对调整，结果走跨帧缓存。
+  minimum_contrast: f32,
+  /// 留白底色模式（UX-25–31）：设置推送，绘制矩形每帧现算。
+  padding_color: crate::settings::PaddingColorMode,
+  /// 对比度调整的跨帧缓存（UX-23）：按（前景, 底色）只算一次。
+  contrast_cache: Rc<RefCell<grid::ContrastCache>>,
   // Arc 包裹：渲染闭包按帧克隆句柄（一次原子操作），避免画面数据随 cx 借用
   // 冻结住可变上下文
   snapshot: Option<Arc<TerminalSnapshot>>,
@@ -182,9 +209,23 @@ pub struct TerminalView {
   /// 分屏焦点描边（ADR-064）：多格标签里本格是否为活动格。由外壳按布局树
   /// 的 `focused` 同步——边框画在整格（含停靠面板与状态底栏）外沿。
   pane_focus_ring: bool,
+  /// 本格是否在当前可见标签里（外壳随标签切换同步）：通知呈现按它分支
+  /// （UX-32/33）——前台 toast，后台侧栏标记。非活动标签不渲染，视图
+  /// 自己判断不了「用户看不看得到我」，只能由外壳告知。
+  visible: bool,
   /// 指针悬停的格与其上的超链接，用来决定下划线与指针形状
   hovered: Option<(usize, usize)>,
   hovered_link: Option<TerminalLink>,
+  /// worker 悬停识别的链接（UX-10–17 相对路径半边）：`HoveredLink` 事件
+  /// 的最新值与它对应的格。worker 按结果变化去重，同一格再次进入时视图
+  /// 直接复用记忆值，不再等一条不会来的事件。
+  worker_link: Option<TerminalLink>,
+  worker_link_cell: Option<(usize, usize)>,
+  /// 拖选越出网格上/下缘的自动滚动状态（CORE-12 视图半边）：Some 时由
+  /// 节拍器按住重复发 drag_selection；回到网格内或松开即 None。
+  edge_autoscroll: Option<EdgeAutoscroll>,
+  /// 边缘自动滚动的节拍器是否在跑（防重复起循环）。
+  autoscroll_running: bool,
   /// 文件路径点击的确认浮层（ADR-055）：待开目标已展开并验证存在；
   /// None = 浮层没开
   confirm_open: Option<ConfirmOpen>,
@@ -370,7 +411,12 @@ impl TerminalView {
       dead_focus,
       session,
       metrics,
+      base_metrics: metrics,
       font,
+      zoom: None,
+      minimum_contrast: 1.0,
+      padding_color: crate::settings::PaddingColorMode::default(),
+      contrast_cache: Rc::new(RefCell::new(grid::ContrastCache::default())),
       snapshot: None,
       // 连接中由网格下方提示块按秒数现算，状态文案不占一份；本地启动提示
       // 也走同一个提示块（ADR-067）
@@ -392,8 +438,15 @@ impl TerminalView {
       window_active: true,
       surface_bounds: Rc::new(Cell::new(Bounds::new(point(px(0.), px(0.)), size(px(0.), px(0.))))),
       pane_focus_ring: false,
+      // 建格即进活动标签的路径由外壳在建格后同步；保守初始 false，
+      // 漏同步只会把首条通知降级成侧栏标记，不会反向抢焦点
+      visible: false,
       hovered: None,
       hovered_link: None,
+      worker_link: None,
+      worker_link_cell: None,
+      edge_autoscroll: None,
+      autoscroll_running: false,
       confirm_open: None,
       editor: EditorChoice::System,
       local_shell,
@@ -544,6 +597,35 @@ impl TerminalView {
   /// 单格标签恒为 false（没有第二个格可混淆）。
   pub fn set_pane_focus_ring(&mut self, focused: bool) {
     self.pane_focus_ring = focused;
+  }
+
+  /// 同步本格所在标签的可见性（通知呈现 UX-32/33 的分支依据）：外壳在
+  /// 标签切换 / 建格 / 关格后对全部格推送。变化才通知，切换标签的常规
+  /// 路径不为不可见的格付重画。
+  pub fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+    if self.visible != visible {
+      self.visible = visible;
+      cx.notify();
+    }
+  }
+
+  /// 后台会话的通知标记是否点亮（UX-33）：侧栏会话行据此画图标。
+  pub fn notification_pending(&self) -> bool {
+    self.state.data().notification_pending
+  }
+
+  /// 侧栏会话行的进度显示（UX-36）：None = 无进度。
+  pub fn progress(&self) -> Option<ProgressState> {
+    self.state.data().progress
+  }
+
+  /// 用户看过这一格（切到该标签）：清掉通知标记（UX-33）。
+  pub fn clear_notification(&mut self, cx: &mut Context<Self>) {
+    if self.state.data().notification_pending {
+      fold_signal(&mut self.state, SessionSignal::NotificationSeen, Instant::now());
+      (self.hooks.sidebar_changed)(cx);
+      cx.notify();
+    }
   }
 
   /// 按布局推来的格几何（ADR-049 修订）：非活动标签不参与渲染、拿不到
@@ -959,13 +1041,102 @@ impl TerminalView {
   /// 像素），下一帧 canvas 会因此重发 Resize，不需要在这里动判重状态。
   pub fn set_font(&mut self, font: FontConfig, metrics: CellMetrics, cx: &mut Context<Self>) {
     self.font = font.clone();
-    self.metrics = metrics;
+    self.base_metrics = metrics;
+    self.apply_zoom(cx);
     // SFTP 面板存着字体给之后创建的输入框（重命名、新建目录）用，跟着换
     if let Some(panel) = self.sftp_panel.as_ref() {
       let panel_font = font::terminal_font(&font.family);
       panel.update(cx, |panel, _| panel.set_font(panel_font));
     }
+  }
+
+  /// 本格当前生效字号：临时缩放值优先，否则跟随设置（UX-02）。
+  fn effective_font_size(&self) -> f32 {
+    self.zoom.unwrap_or(self.font.size)
+  }
+
+  /// 重算生效度量（缩放值或设置字号变化后调用）：设置字号用应用层测好的
+  /// 基准，缩放值按同一字体现量。度量变化经渲染帧的 canvas 判重键重发
+  /// Resize（ADR-052 节流），PTY 行列随之同步，会话与焦点都不动。
+  fn apply_zoom(&mut self, cx: &mut Context<Self>) {
+    let size = self.effective_font_size();
+    self.metrics = if size == self.font.size {
+      self.base_metrics
+    } else {
+      CellMetrics::measure(
+        cx.text_system(),
+        &FontConfig {
+          size,
+          ..self.font.clone()
+        },
+      )
+    };
     cx.notify();
+  }
+
+  /// 临时字号的一次步进（放大 / 缩小 / 复位，UX-01–03）：只动本格状态，
+  /// 不写设置、不写字节。
+  fn zoom_by(&mut self, step: ZoomStep, cx: &mut Context<Self>) {
+    let next = zoom_step(self.zoom, self.font.size, step);
+    if next == self.zoom {
+      return;
+    }
+    self.zoom = next;
+    self.apply_zoom(cx);
+  }
+
+  /// 设置推送的渲染外观（最小对比度 UX-18–24、留白底色 UX-25–31）：与
+  /// 编辑器档位同口径——建格时带初始值，设置「应用」时扇出全部已开会话。
+  /// 通知只重画本格；缓存按新设定值同步（UX-23 的失效边界）。
+  pub fn set_render_options(
+    &mut self,
+    minimum_contrast: f32,
+    padding_color: crate::settings::PaddingColorMode,
+    cx: &mut Context<Self>,
+  ) {
+    let changed = self.minimum_contrast != minimum_contrast || self.padding_color != padding_color;
+    self.minimum_contrast = minimum_contrast;
+    self.padding_color = padding_color;
+    self.contrast_cache.borrow_mut().set_minimum(minimum_contrast);
+    if changed {
+      cx.notify();
+    }
+  }
+
+  /// 本帧的留白延伸矩形（UX-25–31）：画面快照 + 提示符标记 + 设置模式
+  /// 折算成绘制矩形；无画面或 background 模式返回空集（保持终端底色）。
+  fn padding_rects(&self) -> Vec<grid::PaddingRect> {
+    let Some(snapshot) = self.snapshot.as_ref() else {
+      return Vec::new();
+    };
+    let rows: Vec<Vec<grid::EdgeRun>> = snapshot
+      .rows
+      .iter()
+      .map(|row| row.iter().map(grid::EdgeRun::of).collect())
+      .collect();
+    let rects = grid::padding_rects(
+      &rows,
+      snapshot.columns,
+      self.metrics.width,
+      self.metrics.height,
+      TERMINAL_GRID_PADDING,
+      snapshot.default_background,
+      self.padding_color,
+      snapshot.alt_screen,
+      self.top_row_is_prompt(snapshot),
+    );
+    let mut all = rects.top;
+    all.extend(rects.bottom);
+    all.extend(rects.left);
+    all.extend(rects.right);
+    all
+  }
+
+  /// 视口首行是否是提示符行（UX-26）：提示符标记行折算成视口行号后恰好
+  /// 是首行。标记的 `line` 是「屏幕 + 滚动历史」绝对行号（0 = 历史最老
+  /// 一行）；alacritty 会话没有标记，恒为 false（启发式自然不生效）。
+  fn top_row_is_prompt(&self, snapshot: &TerminalSnapshot) -> bool {
+    top_row_is_prompt(&self.state.data().command_marks, snapshot)
   }
 
   /// 中央闪现本格后端名（首帧画面触发）：展示到截止时刻，定时器只负责
@@ -995,6 +1166,14 @@ impl TerminalView {
         // 图像纹理预热：绘制路径只读，纹理必须在事件侧建好（ADR-065）
         self.image_textures.borrow_mut().sync(&snapshot);
         self.snapshot = Some(Arc::new(snapshot));
+        // 新一帧且指针仍停在网格上：按当前位置重发一次悬停查询（UX-10）。
+        // worker 按结果变化去重，不会造成事件风暴；相对路径的存在性可能
+        // 随输出与目录变化，旧结论不能跨帧沿用
+        if let Some((column, row)) = self.hovered
+          && self.local
+        {
+          self.session.hover_cell(column, row);
+        }
         // 首个画面到达时闪现内核身份：一次性，重连不重闪
         if !self.backend_badge_done {
           self.backend_badge_done = true;
@@ -1029,6 +1208,10 @@ impl TerminalView {
         ControlEvent::ForegroundProbeReady(probe) => {
           // 只存句柄不渲染：关闭确认在用户点击那一刻才查询它
           self.foreground_probe = Some(probe);
+        }
+        ControlEvent::HoveredLink(link) => {
+          // worker 悬停识别的回报（UX-10–17）：只进视图悬停态，不进状态机
+          self.apply_hovered_link(link, cx);
         }
         ControlEvent::AgentSession(record) => {
           // 运行中的新报告会撤下重启时的旧提示；None = 程序 clear/用户丢弃。
@@ -1105,6 +1288,18 @@ impl TerminalView {
         SessionEffect::PersistCwd => {
           let changed = self.hooks.state_changed.clone();
           changed(cx.entity(), cx);
+        }
+        SessionEffect::Notify { title, body } => {
+          // 呈现目标由纯函数裁决（UX-32/33，D6）；文案只进内存里的这一条
+          // toast 或一个布尔标记，不落盘、不进日志（UX-34）
+          match notification_presentation(self.visible, &title, &body) {
+            NotificationPresentation::Toast(text) => zhimaterm_ui::toast::info(cx, text),
+            NotificationPresentation::SidebarMark => {
+              fold_signal(&mut self.state, SessionSignal::NotifyMarked, Instant::now());
+              (self.hooks.sidebar_changed)(cx);
+              cx.notify();
+            }
+          }
         }
       }
     }
@@ -1461,9 +1656,11 @@ impl TerminalView {
     }
   }
 
-  /// 悬停位置变化时更新链接态。重画经 [`hover_notify_needed`] 门控：悬停
-  /// 唯一的视觉效应是链接下划线与指针形状，无链接区内的移动不再触发
-  /// 整屏重画（此前每过一个格就重画一次）。
+  /// 悬停位置变化时更新链接态。识别顺序：快照 run 的显式链接（OSC 8）与
+  /// URL / 绝对路径优先；查不到且是本地会话时向 worker 上报悬停格
+  /// （UX-10–17 的相对路径半边），回报经 [`Self::apply_hovered_link`]
+  /// 回来。重画经 [`hover_notify_needed`] 门控：悬停唯一的视觉效应是链接
+  /// 下划线与指针形状，无链接区内的移动不再触发整屏重画。
   fn update_hover(&mut self, position: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) {
     // 留白区不是网格：不给边缘格制造悬停链接与下划线
     let bounds = self.surface_bounds.get();
@@ -1477,14 +1674,57 @@ impl TerminalView {
     }
 
     self.hovered = hovered;
-    let new_link = hovered
-      .and_then(|(column, row)| self.link_at(column, row))
-      .filter(|link| self.actionable_link(link));
+    let new_link = match hovered {
+      Some((column, row)) => {
+        let snapshot_link = self.link_at(column, row).filter(|link| self.actionable_link(link));
+        if snapshot_link.is_some() {
+          snapshot_link
+        } else {
+          // 同一格再次进入：worker 同格同结果不重发（按格去重），复用
+          // 记忆值；换格必换来新回报（含同一 token 内的换格），清空等回报
+          let remembered = (self.worker_link_cell == Some((column, row)))
+            .then(|| self.worker_link.clone())
+            .flatten();
+          if self.local && self.snapshot.is_some() {
+            self.session.hover_cell(column, row);
+          }
+          remembered
+        }
+      }
+      // 指针离开网格：悬停态清空；worker 侧的记忆保留给再次进入
+      None => None,
+    };
     let repaint = hover_notify_needed(&self.hovered_link, &new_link);
     self.hovered_link = new_link;
     if repaint {
       cx.notify();
     }
+  }
+
+  /// worker 的悬停链接回报（UX-10–17）：只在指针确实悬停在网格上、且
+  /// 快照识别没有更优先的链接时采用——迟到的回报不得盖掉新位置的状态。
+  /// 相对路径的存在性由 worker 在悬停时验证过，视图不再自查。
+  fn apply_hovered_link(&mut self, link: Option<TerminalLink>, cx: &mut Context<Self>) {
+    let Some((column, row)) = self.hovered else {
+      return;
+    };
+    if !self.local || self.link_at(column, row).is_some() {
+      return;
+    }
+    self.worker_link_cell = Some((column, row));
+    self.worker_link = link.clone();
+    let repaint = hover_notify_needed(&self.hovered_link, &link);
+    self.hovered_link = link;
+    if repaint {
+      cx.notify();
+    }
+  }
+
+  /// worker 链接在指定格上的副本：只在事件记忆对应的格子仍一致时有效。
+  fn worker_link_at(&self, column: usize, row: usize) -> Option<TerminalLink> {
+    (self.worker_link_cell == Some((column, row)))
+      .then(|| self.worker_link.clone())
+      .flatten()
   }
 
   fn handle_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -1503,26 +1743,48 @@ impl TerminalView {
 
     // ⌘/Ctrl + 左键落在链接上就处理它：这一下不给终端，既不选区也不上报。
     // URL 直接交给系统打开；文件路径先过本地格与存在性闸门，再进确认
-    // 浮层（ADR-055）——打开本地文件是显式动作，不允许单击直达
+    // 浮层（ADR-055）——打开本地文件是显式动作，不允许单击直达。
+    // worker 悬停识别的相对路径（UX-10）join 会话当前目录后走同一浮层；
+    // 目标在悬停与点击之间消失时当作不是链接，落回普通鼠标语义（UX-11）
     if event.button == MouseButton::Left
       && is_link_modifier(event.modifiers)
       && let Some((column, row, _)) = grid::cell_at(self.surface_bounds.get(), event.position, self.metrics)
-      && let Some(link) = self.link_at(column, row).filter(|link| self.actionable_link(link))
     {
-      match link {
-        TerminalLink::Url(url) => {
-          cx.open_url(&url);
-          zhimaterm_ui::toast::info(cx, format!("已打开链接：{url}"));
-        }
-        TerminalLink::FilePath { path, line, column } => {
-          let path = editor::expand_home(&path);
-          if path.exists() {
-            self.confirm_open = Some(ConfirmOpen { path, line, column });
+      let snapshot_link = self.link_at(column, row).filter(|link| self.actionable_link(link));
+      let from_worker = snapshot_link.is_none();
+      let link = snapshot_link.or_else(|| self.worker_link_at(column, row));
+      if let Some(link) = link {
+        match link {
+          TerminalLink::Url(url) => {
+            cx.open_url(&url);
+            zhimaterm_ui::toast::info(cx, format!("已打开链接：{url}"));
+            cx.notify();
+            return;
+          }
+          TerminalLink::FilePath { path, line, column } => {
+            let target = if from_worker {
+              let directory = self
+                .state
+                .data()
+                .cwd
+                .clone()
+                .or_else(|| self.local_shell.cwd().map(std::path::PathBuf::from));
+              resolve_relative_target(directory.as_deref(), &path)
+            } else {
+              editor::expand_home(&path)
+            };
+            if target.exists() {
+              self.confirm_open = Some(ConfirmOpen {
+                path: target,
+                line,
+                column,
+              });
+              cx.notify();
+              return;
+            }
           }
         }
       }
-      cx.notify();
-      return;
     }
 
     let Some(button) = mouse_button(event.button) else {
@@ -1541,14 +1803,71 @@ impl TerminalView {
   fn handle_mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
     self.update_hover(event.position, cx);
     let pressed = event.pressed_button.and_then(mouse_button);
+    // 拖选越出网格上/下缘（CORE-12 视图半边）：钳制后的格坐标与越界像素
+    // 交给 worker（单次 extend 至多一档），按住期间由节拍器重复发；回到
+    // 网格内恢复普通 Motion 手势。仅左键拖选驱动，松开即停
+    let bounds = self.surface_bounds.get();
+    let overshoot = vertical_overshoot(bounds, event.position);
+    if pressed == Some(zhimaterm_base::input::MouseButton::Left)
+      && let Some(overshoot) = overshoot
+      && !self.state.data().exited
+      && let Some((column, row, side)) = grid::cell_at(bounds, event.position, self.metrics)
+    {
+      let arriving = EdgeAutoscroll {
+        column,
+        row,
+        side,
+        overshoot,
+      };
+      if self.edge_autoscroll != Some(arriving) {
+        self.edge_autoscroll = Some(arriving);
+        // 越界位置变化立即发一次；节拍器兜住「按住不动」的持续滚动
+        self.session.drag_selection(column, row, side, Some(overshoot));
+        self.ensure_edge_autoscroll(cx);
+      }
+      return;
+    }
+    self.edge_autoscroll = None;
     self.send_mouse(event.position, MouseAction::Motion(pressed), event.modifiers);
   }
 
   fn handle_mouse_up(&mut self, event: &MouseUpEvent) {
+    // 拖选结束：边缘自动滚动的节拍循环失去状态后自行退出
+    self.edge_autoscroll = None;
     let Some(button) = mouse_button(event.button) else {
       return;
     };
     self.send_mouse(event.position, MouseAction::Release(button), event.modifiers);
+  }
+
+  /// 按需启动边缘自动滚动的节拍循环（CORE-12）：状态消失（回到网格内、
+  /// 松开、视图销毁）时循环自行退出。
+  fn ensure_edge_autoscroll(&mut self, cx: &mut Context<Self>) {
+    if self.autoscroll_running {
+      return;
+    }
+    self.autoscroll_running = true;
+    cx.spawn(async move |this, cx| {
+      loop {
+        cx.background_executor().timer(EDGE_AUTOSCROLL_INTERVAL).await;
+        let keep = this
+          .update(cx, |view, _cx| {
+            let Some(drag) = view.edge_autoscroll else {
+              view.autoscroll_running = false;
+              return false;
+            };
+            view
+              .session
+              .drag_selection(drag.column, drag.row, drag.side, Some(drag.overshoot));
+            true
+          })
+          .unwrap_or(false);
+        if !keep {
+          return;
+        }
+      }
+    })
+    .detach();
   }
 }
 
@@ -1658,6 +1977,136 @@ impl EntityInputHandler for TerminalView {
     _cx: &mut Context<Self>,
   ) -> Option<usize> {
     None
+  }
+}
+
+/// 通知的呈现文案（UX-32，纯函数）：带标题是「标题 — 正文」（OSC 777 的
+/// 双段），无标题（OSC 9）就只有正文。
+fn notification_text(title: &str, body: &str) -> String {
+  if title.is_empty() {
+    body.to_owned()
+  } else {
+    format!("{title} — {body}")
+  }
+}
+
+/// 通知的呈现目标（UX-32/33，纯函数，D6）：会话可见（活动标签）走窗口级
+/// toast（带渲染好的文案），不可见只点亮侧栏标记——不抢焦点。文案只随
+/// 结果走，不落状态、不落盘、不进日志（UX-34）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum NotificationPresentation {
+  /// 窗口级 Info toast，载荷是渲染好的文案。
+  Toast(String),
+  /// 侧栏会话行的「通知」标记，切到该标签清除。
+  SidebarMark,
+}
+
+fn notification_presentation(visible: bool, title: &str, body: &str) -> NotificationPresentation {
+  if visible {
+    NotificationPresentation::Toast(notification_text(title, body))
+  } else {
+    NotificationPresentation::SidebarMark
+  }
+}
+
+/// 指针越出网格上/下缘的纵向越界量（CORE-12，纯函数）：None = 在网格
+/// 纵向范围内；载荷是越过的像素量（越界越深滚得越快的依据）。空网格
+/// （尚未布局）不做判定。
+fn vertical_overshoot(
+  bounds: gpui::Bounds<gpui::Pixels>,
+  position: gpui::Point<gpui::Pixels>,
+) -> Option<zhimaterm_terminal::VerticalOvershoot> {
+  use zhimaterm_terminal::VerticalOvershoot;
+  if f32::from(bounds.size.width) <= 0. || f32::from(bounds.size.height) <= 0. {
+    return None;
+  }
+  let top = f32::from(bounds.origin.y);
+  let bottom = top + f32::from(bounds.size.height);
+  let y = f32::from(position.y);
+  if y < top {
+    Some(VerticalOvershoot::Up(f64::from(top - y)))
+  } else if y > bottom {
+    Some(VerticalOvershoot::Down(f64::from(y - bottom)))
+  } else {
+    None
+  }
+}
+
+/// 相对路径链接的打开目标（UX-10，纯函数）：token 原文 join 会话当前
+/// 目录；还没有 CwdChanged 时由调用方传会话启动目录。worker 只对本地
+/// 会话产出这类链接（UX-14），存在性已由 worker 在悬停时验证。
+fn resolve_relative_target(directory: Option<&std::path::Path>, path: &str) -> std::path::PathBuf {
+  match directory {
+    Some(directory) => directory.join(path),
+    None => std::path::PathBuf::from(path),
+  }
+}
+
+/// 临时字号缩放的步进方向（UX-01–03）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ZoomStep {
+  In,
+  Out,
+  Reset,
+}
+
+/// OSC 22 指针形状 → gpui 光标样式（CORE-26，ADR-078）：有对应样式的形状
+/// 按 CSS cursor 值一一对应；gpui 没有的形状（wait/progress/help/cell/
+/// move/no-drop/all-scroll/zoom）回落默认箭头。穷尽匹配——`PointerShape`
+/// 新增变体时这里编译不过，映射不会静默漏掉。纯函数，逐变体单测共用。
+fn cursor_style_of(shape: PointerShape) -> gpui::CursorStyle {
+  use gpui::CursorStyle;
+  match shape {
+    PointerShape::Arrow => CursorStyle::Arrow,
+    PointerShape::Text => CursorStyle::IBeam,
+    PointerShape::Pointer => CursorStyle::PointingHand,
+    // gpui 没有对应样式的形状：回落默认箭头（CORE-26）
+    PointerShape::Wait
+    | PointerShape::Progress
+    | PointerShape::Help
+    | PointerShape::Cell
+    | PointerShape::Move
+    | PointerShape::NoDrop
+    | PointerShape::AllScroll
+    | PointerShape::ZoomIn
+    | PointerShape::ZoomOut => CursorStyle::Arrow,
+    PointerShape::ContextMenu => CursorStyle::ContextualMenu,
+    PointerShape::Crosshair => CursorStyle::Crosshair,
+    PointerShape::VerticalText => CursorStyle::IBeamCursorForVerticalLayout,
+    PointerShape::Alias => CursorStyle::DragLink,
+    PointerShape::Copy => CursorStyle::DragCopy,
+    PointerShape::NotAllowed => CursorStyle::OperationNotAllowed,
+    PointerShape::Grab => CursorStyle::OpenHand,
+    PointerShape::Grabbing => CursorStyle::ClosedHand,
+    PointerShape::ColResize => CursorStyle::ResizeColumn,
+    PointerShape::RowResize => CursorStyle::ResizeRow,
+    PointerShape::NResize => CursorStyle::ResizeUp,
+    PointerShape::EResize => CursorStyle::ResizeRight,
+    PointerShape::SResize => CursorStyle::ResizeDown,
+    PointerShape::WResize => CursorStyle::ResizeLeft,
+    // 对角线成对出现：gpui 只有两个对角样式（nwse / nesw）
+    PointerShape::NEResize | PointerShape::SWResize | PointerShape::NESWResize => CursorStyle::ResizeUpRightDownLeft,
+    PointerShape::NWResize | PointerShape::SEResize | PointerShape::NWSEResize => CursorStyle::ResizeUpLeftDownRight,
+    PointerShape::EWResize => CursorStyle::ResizeLeftRight,
+    PointerShape::NSResize => CursorStyle::ResizeUpDown,
+  }
+}
+
+/// 临时字号的一次步进（纯函数，UX-01–03）：`current` 是本格当前缩放值
+/// （None = 跟随设置），`base` 是设置字号。复位回到 None（此后再跟随设置）；
+/// 步进落在字号上下限内，到边界就停。每格各持一份 `current`，缩放天然
+/// 只改焦点格（动作处理器挂在本格根元素上）。
+fn zoom_step(current: Option<f32>, base: f32, step: ZoomStep) -> Option<f32> {
+  match step {
+    ZoomStep::Reset => None,
+    ZoomStep::In | ZoomStep::Out => {
+      let current = current.unwrap_or(base);
+      let next = match step {
+        ZoomStep::In => current + 1.,
+        _ => current - 1.,
+      };
+      Some(next.clamp(zhimaterm_ui::font::MIN_FONT_SIZE, zhimaterm_ui::font::MAX_FONT_SIZE))
+    }
   }
 }
 
@@ -1967,6 +2416,19 @@ impl Render for TerminalView {
       .on_key_down(cx.listener(|this, event, window, cx| this.handle_key_down(event, window, cx)))
       .on_action(cx.listener(|this, _: &CopySelection, _, _| this.copy_selection()))
       .on_action(cx.listener(|this, _: &PasteClipboard, _, cx| this.paste_clipboard(cx)))
+      // 临时字号缩放（UX-01–05）：动作处理器挂在本格根元素上，缩放天然
+      // 只作用焦点格；不写设置、不写字节
+      .on_action(cx.listener(|this, _: &ZoomFontIn, _, cx| this.zoom_by(ZoomStep::In, cx)))
+      .on_action(cx.listener(|this, _: &ZoomFontOut, _, cx| this.zoom_by(ZoomStep::Out, cx)))
+      .on_action(cx.listener(|this, _: &ZoomFontReset, _, cx| this.zoom_by(ZoomStep::Reset, cx)))
+      // 命令标记导航（UX-39–43）：worker 裁决有无动作——无标记、备用屏
+      // 与 alacritty 会话里 jump_mark 是空操作且不置脏，视口不动、无字节
+      .on_action(cx.listener(|this, _: &JumpPreviousMark, _, cx| {
+        this.write_or_report(this.session.jump_mark(zhimaterm_terminal::MarkDirection::Previous), cx);
+      }))
+      .on_action(cx.listener(|this, _: &JumpNextMark, _, cx| {
+        this.write_or_report(this.session.jump_mark(zhimaterm_terminal::MarkDirection::Next), cx);
+      }))
       // 编辑菜单走文本输入的通用编辑动作：终端持焦时菜单的「拷贝/粘贴」
       // 与 ⌘C/⌘V 落到同一实现；表单输入框持焦时由输入组件自己处理
       .on_action(cx.listener(|this, _: &InputCopy, _, _| this.copy_selection()))
@@ -2170,7 +2632,7 @@ impl TerminalView {
   /// 画在定格画面之上。
   fn render_grid_surface(&self, tokens: &zhimaterm_ui::theme::UiTokens, cx: &mut Context<Self>) -> gpui::AnyElement {
     let metrics = self.metrics;
-    let font_size = self.font.size;
+    let font_size = self.effective_font_size();
     let hovered = self.hovered;
     // 网格绘制参数每帧快照一次；画面数据不进闭包，paint 时从实体现读，避免整帧拷贝
     let painter = grid::GridPainter {
@@ -2179,6 +2641,12 @@ impl TerminalView {
       font_size,
       hovered,
       hovered_link: self.hovered_link.clone(),
+      // worker 悬停识别的链接（相对路径）：当前悬停格没有快照链接时，
+      // 悬停态只可能来自它
+      worker_link_hover: self.hovered_link.is_some()
+        && self
+          .hovered
+          .is_some_and(|(column, row)| self.link_at(column, row).is_none()),
       preedit: self.ime_composition.text().map(str::to_owned),
       search_highlight: self
         .snapshot
@@ -2193,19 +2661,19 @@ impl TerminalView {
       cursor_hidden: !self.cursor_blink_on,
       cursor_hollow: !self.window_active,
       offsets: Rc::clone(&self.offsets_cache),
+      minimum_contrast: self.minimum_contrast,
+      contrast_cache: Rc::clone(&self.contrast_cache),
+      padding: self.padding_rects(),
     };
     let view_entity = cx.entity();
     let resize_session = self.session.clone();
     let resize_state = self.last_size.clone();
     let bounds_state = self.surface_bounds.clone();
-    // 悬停到链接上时指针变成手型，其余情况用 worker 给的形状
+    // 悬停到链接上时指针变成手型，其余情况用 worker 给的形状（CORE-26）
     let cursor = if self.hovered_link.is_some() {
       zhimaterm_ui::LINK_CURSOR
     } else {
-      match self.state.data().pointer {
-        PointerShape::Arrow => gpui::CursorStyle::Arrow,
-        PointerShape::Text => gpui::CursorStyle::IBeam,
-      }
+      cursor_style_of(self.state.data().pointer)
     };
     // 全局鼠标监听一直挂载：拖出终端区域仍要收到移动与松开，1003 协议还要悬停移动。
     // on_mouse_event 只能在 paint 阶段注册，因此借 canvas 完成。
@@ -2225,7 +2693,7 @@ impl TerminalView {
       // 终端字体只属于网格区域（含字体特性，ADR-059）：顶栏、底栏与
       // SFTP 面板这些界面文字从应用根继承界面字体（设置里可换）
       .font(font::terminal_grid_font(&self.font))
-      .text_size(px(self.font.size))
+      .text_size(px(self.effective_font_size()))
       .flex_1()
       .min_w(px(0.))
       .min_h(px(0.))
@@ -2349,6 +2817,20 @@ fn hover_notify_needed(old_link: &Option<TerminalLink>, new_link: &Option<Termin
   old_link != new_link || new_link.is_some()
 }
 
+/// 视口首行是否是提示符行（UX-26）。B/C/D 会把同一条标记原地升格，行号
+/// 仍是 A 的提示符行——只认 PromptStart 会让真实 shell（画完提示符立刻
+/// 发 B）永远匹配不上，所以打字期的两种 kind 都算提示符行；C/D 之后
+/// 该行已是命令/输出行，恢复延伸。
+fn top_row_is_prompt(marks: &[session::CommandMark], snapshot: &TerminalSnapshot) -> bool {
+  let viewport_row_of = |line: usize| line as i64 - snapshot.history_size as i64 + snapshot.display_offset as i64;
+  marks.iter().any(|mark| {
+    matches!(
+      mark.kind,
+      session::CommandMarkKind::PromptStart | session::CommandMarkKind::InputStart
+    ) && viewport_row_of(mark.line) == 0
+  })
+}
+
 /// 侧栏标题里的工作目录（ADR-053）：home 前缀按组件边界缩写为 `~`
 /// （home 本身就是 `~`，其余段用平台分隔符接上——Unix `~/x`、Windows
 /// `~\x`，避免混排）；非 home 路径原样（Windows 自然带 `C:\` 盘符）；
@@ -2397,10 +2879,258 @@ fn path_parts_equal(a: &std::ffi::OsStr, b: &std::ffi::OsStr) -> bool {
 #[cfg(test)]
 mod terminal_view_tests {
   use super::hover_notify_needed;
-  use super::{SCROLL_MARKER_FADE, scroll_marker_alpha};
+  use super::{
+    NotificationPresentation, SCROLL_MARKER_FADE, ZoomStep, cursor_style_of, notification_presentation,
+    notification_text, resolve_relative_target, scroll_marker_alpha, top_row_is_prompt, vertical_overshoot, zoom_step,
+  };
   use std::sync::Arc;
   use std::time::Duration;
-  use zhimaterm_terminal::TerminalLink;
+  use zhimaterm_session::{CommandMark, CommandMarkKind, PointerShape};
+  use zhimaterm_terminal::{TerminalLink, TerminalSnapshot, VerticalOvershoot};
+
+  /// 提示符行判定（UX-26）：打字期（A 与升格后的 B）都算提示符行——真实
+  /// shell 画完提示符立刻发 B，只认 PromptStart 会让启发式失效；C/D 之后
+  /// 是命令/输出行，不再拦截延伸；历史行上的旧标记不算首行。
+  #[test]
+  fn top_row_prompt_covers_the_typing_phase_kinds() {
+    let snapshot_of = |history: usize, offset: usize| TerminalSnapshot {
+      columns: 80,
+      rows: Vec::new(),
+      display_offset: offset,
+      history_size: history,
+      cursor_cell: None,
+      alt_screen: false,
+      images: Vec::new(),
+      search_highlight: None,
+      cursor_color: 0,
+      default_foreground: 0,
+      default_background: 0,
+      cursor_shape: Default::default(),
+      cursor_blinking: false,
+    };
+    let mark = |line: usize, kind: CommandMarkKind| CommandMark {
+      line,
+      kind,
+      command: None,
+      exit_code: None,
+    };
+    let snapshot = snapshot_of(4, 0);
+    // 5 行屏：绝对行 4 = 视口首行
+    assert!(top_row_is_prompt(&[mark(4, CommandMarkKind::PromptStart)], &snapshot));
+    // B 升格：kind 变 InputStart，行号不变——仍是提示符行
+    assert!(top_row_is_prompt(&[mark(4, CommandMarkKind::InputStart)], &snapshot));
+    // C/D 之后：命令/输出行，不拦截
+    assert!(!top_row_is_prompt(&[mark(4, CommandMarkKind::CommandStart)], &snapshot));
+    assert!(!top_row_is_prompt(&[mark(4, CommandMarkKind::CommandEnd)], &snapshot));
+    // 提示符在历史行（回看偏移把它推离首行）不算
+    assert!(!top_row_is_prompt(
+      &[mark(4, CommandMarkKind::PromptStart)],
+      &snapshot_of(4, 2)
+    ));
+    // alacritty 会话：无标记，恒否
+    assert!(!top_row_is_prompt(&[], &snapshot));
+  }
+
+  /// 临时字号缩放的步进（UX-01/02）：None 表示跟随设置，步进从生效值出发；
+  /// 复位回到跟随态，此后设置字号变了格就跟着变（生效值 = zoom.unwrap_or(base)）。
+  #[test]
+  fn zoom_step_follows_settings_and_resets_to_none() {
+    let base = 13.0;
+    // UX-01：放大两次再缩小一次 = 13 → 14 → 15 → 14；每一格各持一份状态，
+    // 缩放动作只挂在焦点格的根元素上，其余格的 zoom 仍是 None
+    let after_two_in = zoom_step(zoom_step(None, base, ZoomStep::In), base, ZoomStep::In);
+    assert_eq!(after_two_in, Some(15.0));
+    assert_eq!(zoom_step(after_two_in, base, ZoomStep::Out), Some(14.0));
+
+    // UX-02：复位回到「跟随设置」，设置字号改成 15 后生效值跟到 15
+    let zoomed = zoom_step(Some(16.0), base, ZoomStep::Reset);
+    assert_eq!(zoomed, None);
+    assert_eq!(
+      zoom_step(None, 15.0, ZoomStep::In),
+      Some(16.0),
+      "复位后从新设置字号起算"
+    );
+  }
+
+  /// 临时字号缩放到上下限就停（UX-03）：72 再放大仍是 72，6 再缩小仍是 6。
+  #[test]
+  fn zoom_stops_at_font_size_limits() {
+    let (min, max) = (zhimaterm_ui::font::MIN_FONT_SIZE, zhimaterm_ui::font::MAX_FONT_SIZE);
+    assert_eq!(zoom_step(Some(max), max, ZoomStep::In), Some(max));
+    assert_eq!(zoom_step(Some(min), min, ZoomStep::Out), Some(min));
+  }
+
+  /// 临时缩放不持久（UX-04）：缩放值只活在视图实例里（新格与重启后都是
+  /// None，构造函数初始化），落盘路径上没有它的位置——工作区投影经 serde
+  /// 写进 workspace.json 的字段就是这里的键集合，多出 font 之类的键即为回归。
+  #[test]
+  fn zoom_is_not_persisted() {
+    let node = crate::workspace::SavedNode::Local {
+      number: 7,
+      cwd: Some("/tmp".to_owned()),
+    };
+    let json = serde_json::to_value(&node).unwrap();
+    let serde_json::Value::Object(map) = json else {
+      panic!("本地格投影应序列化为对象");
+    };
+    let mut keys: Vec<_> = map.keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    assert_eq!(keys, ["cwd", "kind", "number"], "投影多了字段即缩放可能被顺手持久化");
+  }
+
+  /// 通知的呈现文案（UX-32）：带标题「标题 — 正文」（OSC 777 双段），
+  /// 无标题（OSC 9）只有正文。
+  #[test]
+  fn notification_text_joins_title_and_body() {
+    assert_eq!(notification_text("部署", "完成"), "部署 — 完成");
+    assert_eq!(notification_text("", "构建完成"), "构建完成");
+  }
+
+  /// 前台（活动标签）会话的通知走窗口级 toast（UX-32）：载荷是渲染好的
+  /// 文案，与同屏去重等 toast 既有规则衔接。
+  #[test]
+  fn notification_toasts_in_the_active_tab() {
+    assert_eq!(
+      notification_presentation(true, "部署", "完成"),
+      NotificationPresentation::Toast("部署 — 完成".to_owned())
+    );
+    assert_eq!(
+      notification_presentation(true, "", "构建完成"),
+      NotificationPresentation::Toast("构建完成".to_owned())
+    );
+  }
+
+  /// 后台会话的通知只点亮侧栏标记（UX-33）：不产 toast 文案、不抢焦点，
+  /// 标记在切到该标签时清除。
+  #[test]
+  fn background_notification_marks_the_sidebar_row() {
+    assert_eq!(
+      notification_presentation(false, "部署", "完成"),
+      NotificationPresentation::SidebarMark
+    );
+    assert_eq!(
+      notification_presentation(false, "", "构建完成"),
+      NotificationPresentation::SidebarMark
+    );
+  }
+
+  /// 指针越出网格上/下缘的越界量（CORE-12）：网格内为 None，越界带像素
+  /// 量与方向；越界量随深度增大（滚速依据）。
+  #[test]
+  fn vertical_overshoot_measures_the_distance_beyond_the_edge() {
+    let bounds = gpui::Bounds::new(
+      gpui::point(gpui::px(10.), gpui::px(20.)),
+      gpui::size(gpui::px(100.), gpui::px(60.)),
+    );
+    // 网格内（含贴边）：None
+    assert_eq!(
+      vertical_overshoot(bounds, gpui::point(gpui::px(50.), gpui::px(20.))),
+      None
+    );
+    assert_eq!(
+      vertical_overshoot(bounds, gpui::point(gpui::px(50.), gpui::px(80.))),
+      None
+    );
+    // 上缘之外 7px、下缘之外 3px
+    assert_eq!(
+      vertical_overshoot(bounds, gpui::point(gpui::px(50.), gpui::px(13.))),
+      Some(VerticalOvershoot::Up(7.))
+    );
+    assert_eq!(
+      vertical_overshoot(bounds, gpui::point(gpui::px(50.), gpui::px(83.))),
+      Some(VerticalOvershoot::Down(3.))
+    );
+    // 空网格（未布局）不判定
+    let empty = gpui::Bounds::new(
+      gpui::point(gpui::px(0.), gpui::px(0.)),
+      gpui::size(gpui::px(0.), gpui::px(0.)),
+    );
+    assert_eq!(vertical_overshoot(empty, gpui::point(gpui::px(5.), gpui::px(5.))), None);
+  }
+
+  /// 相对路径链接的打开目标（UX-10）：token 原文 join 会话当前目录；
+  /// 目录未知时按相对路径原样交给编辑器打开语义。
+  #[test]
+  fn relative_link_target_joins_the_session_cwd() {
+    let directory = std::path::Path::new("/home/tester/proj");
+    assert_eq!(
+      resolve_relative_target(Some(directory), "src/main.rs"),
+      std::path::PathBuf::from("/home/tester/proj/src/main.rs")
+    );
+    // worker 产出的 token 已剥掉行号后缀，行/列由调用方另行携带
+    assert_eq!(
+      resolve_relative_target(Some(directory), "my file.txt"),
+      std::path::PathBuf::from("/home/tester/proj/my file.txt")
+    );
+    assert_eq!(
+      resolve_relative_target(None, "src/main.rs"),
+      std::path::PathBuf::from("src/main.rs")
+    );
+  }
+
+  /// OSC 22 指针形状到 gpui CursorStyle 的映射（CORE-26）：每个形状要么
+  /// 在下面有显式映射断言、要么在回落清单里（加变体时 `cursor_style_of`
+  /// 的穷尽 match 会强制补一档，清单漏掉的新形状由它兜住编译）——有 CSS
+  /// 对应的形状落到同值样式，gpui 没有的回落默认箭头。
+  #[test]
+  fn every_pointer_shape_maps_to_a_cursor_style() {
+    use gpui::CursorStyle;
+    assert_eq!(cursor_style_of(PointerShape::Arrow), CursorStyle::Arrow);
+    assert_eq!(cursor_style_of(PointerShape::Text), CursorStyle::IBeam);
+    assert_eq!(cursor_style_of(PointerShape::Pointer), CursorStyle::PointingHand);
+    assert_eq!(cursor_style_of(PointerShape::ContextMenu), CursorStyle::ContextualMenu);
+    assert_eq!(cursor_style_of(PointerShape::Crosshair), CursorStyle::Crosshair);
+    assert_eq!(
+      cursor_style_of(PointerShape::VerticalText),
+      CursorStyle::IBeamCursorForVerticalLayout
+    );
+    assert_eq!(cursor_style_of(PointerShape::Alias), CursorStyle::DragLink);
+    assert_eq!(cursor_style_of(PointerShape::Copy), CursorStyle::DragCopy);
+    assert_eq!(
+      cursor_style_of(PointerShape::NotAllowed),
+      CursorStyle::OperationNotAllowed
+    );
+    assert_eq!(cursor_style_of(PointerShape::Grab), CursorStyle::OpenHand);
+    assert_eq!(cursor_style_of(PointerShape::Grabbing), CursorStyle::ClosedHand);
+    assert_eq!(cursor_style_of(PointerShape::ColResize), CursorStyle::ResizeColumn);
+    assert_eq!(cursor_style_of(PointerShape::RowResize), CursorStyle::ResizeRow);
+    assert_eq!(cursor_style_of(PointerShape::NResize), CursorStyle::ResizeUp);
+    assert_eq!(cursor_style_of(PointerShape::EResize), CursorStyle::ResizeRight);
+    assert_eq!(cursor_style_of(PointerShape::SResize), CursorStyle::ResizeDown);
+    assert_eq!(cursor_style_of(PointerShape::WResize), CursorStyle::ResizeLeft);
+    assert_eq!(
+      cursor_style_of(PointerShape::NEResize),
+      CursorStyle::ResizeUpRightDownLeft
+    );
+    assert_eq!(
+      cursor_style_of(PointerShape::NWResize),
+      CursorStyle::ResizeUpLeftDownRight
+    );
+    assert_eq!(cursor_style_of(PointerShape::EWResize), CursorStyle::ResizeLeftRight);
+    assert_eq!(cursor_style_of(PointerShape::NSResize), CursorStyle::ResizeUpDown);
+    assert_eq!(
+      cursor_style_of(PointerShape::NESWResize),
+      CursorStyle::ResizeUpRightDownLeft
+    );
+    assert_eq!(
+      cursor_style_of(PointerShape::NWSEResize),
+      CursorStyle::ResizeUpLeftDownRight
+    );
+    // gpui 没有对应样式的形状回落默认箭头
+    for shape in [
+      PointerShape::Wait,
+      PointerShape::Progress,
+      PointerShape::Help,
+      PointerShape::Cell,
+      PointerShape::Move,
+      PointerShape::NoDrop,
+      PointerShape::AllScroll,
+      PointerShape::ZoomIn,
+      PointerShape::ZoomOut,
+    ] {
+      assert_eq!(cursor_style_of(shape), CursorStyle::Arrow, "{shape:?} 回落默认箭头");
+    }
+  }
 
   /// 7577 报告不晚于已有 hook 状态时，旧 hook 状态应被删掉；反过来保留。
   #[test]

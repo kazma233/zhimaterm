@@ -133,3 +133,60 @@
 
 改 `#[cfg]` 分叉的代码，双平台 `cargo check --all-targets` 通过才算完
 （ADR-021 附记的教训）；键位表改动跑 `bindings_have_no_duplicate_keystroke`。
+
+### 2026-12-26（ADR-078，终端核心能力原生化）
+
+- **Windows 实机**：`cargo fmt --all -- --check`、`cargo clippy --workspace
+  --all-targets`（0 warning）、`cargo test --workspace` 全绿（663 通过 /
+  0 失败 / 29 忽略）；`cargo check --workspace --all-targets` 本平台全绿；
+  `cargo clippy -p ghostty-vt-sys --all-targets --features bindgen-tool` 全绿。
+- **待其他平台验证（unverified，macOS / Linux）**：
+  1. `RESIZE_PULL_SCROLLBACK` 非 Windows 取核心默认（开）——本仓在
+     Windows 显式设 false，非 Windows 分支是「不设置即默认」，需要
+     macOS / Linux 实机确认增高窗口回拉历史的手感（CORE-27/28 交叉）。
+  2. `option_as_alt` 走库选项（`GHOSTTY_KEY_ENCODER_OPT_MACOS_OPTION_AS_ALT`，
+     CORE-04）：编码结果与库单测对齐依赖 macOS 实键（⌥+b = meta+b）。
+  3. shared memory 图像介质（GX-06 非 Windows 档）：库声明支持，实机
+     `timg`/`chafa` 的 file / temp / shm 三介质显示验证。
+  4. ghostty 后端的动画播放（GX-04）与动图帧率——Windows 上 conhost 不转发
+     APC，只能 SSH 会话验静态图；动图需 macOS / Linux。
+  5. 终端字体簇宽度 / 表格对齐在 ghostty 后端的既有验证（ADR-060 步骤 2）
+     继续积累。
+
+
+### 2026-12-26（ADR-078 应用层批次）待平台验证
+
+Windows 本机已过 `cargo check --all-targets` 与三项门禁；以下留待对应平台：
+
+- macOS：`cmd-=` / `cmd--` / `cmd-0` / `cmd-alt-up` / `cmd-alt-down` 五条新
+  键位的实际到达与参考表显示；通知 toast、侧栏通知标记与会话行进度的
+  观感；留白延伸与最小对比度的渲染；`Ctrl` 无关，无 Shift+符号键的到达
+  形态问题。
+- Linux：非 macOS 键位的**到达形态**——gpui 的 Linux 后端同样「Shift 只对
+  大写字母保留」，`ctrl-shift-=` 预期以 `ctrl-+` 到达（与 Windows 同口径），
+  需一次实机确认（含 GNOME/Wayland 的 Ctrl+Shift 与输入法切换热键冲突）；
+  留白延伸、对比度、toast、进度、指针形状的实机冒烟。
+- 人工清单见 `manual-acceptance.md`「终端外观与核心事件呈现」小节。
+
+### 2026-12-26（Windows 本地会话不转发程序侧 OSC，ADR-078 呈现能力边界）
+
+- **平台事实（2026-12-26 主会话实机实验）**：Windows 本地会话走 ConPTY，
+  它不转发程序输出里的 OSC 序列——PowerShell 发 OSC 9;4 / 133 / 22 / 777，
+  文字上屏但 Progress / CommandMarks / Pointer / Notify 四类控制事件一条
+  都到不了应用（与 ADR-025 记录的 conhost 吞 DECSET/OSC 同源）。后果：
+  通知、进度、命令标记导航、OSC 22 指针形状在 **Windows 本地会话不可用**，
+  不是应用缺陷；SSH 会话与 macOS / Linux 本地会话不受影响。
+- 验证方式：ghostty 后端 + SSH 会话里 `printf` 发对应序列逐条核对呈现；
+  Windows 本地会话同一序列确认「文字上屏、无事件、界面无变化」。
+- 待复核：ConPTY 未来版本若开始转发（对照 microsoft/terminal 上游），本条
+  按新构建复验后删除。
+
+### 2026-12-27（评审修复：非 Windows 探针转义与 shell 语法）
+
+评审修复会话改了 `session_e2e.rs` 的 `#[cfg(not(windows))]` 分支：4 处彩色探针
+的单反斜杠 `\033`（Rust 里被词法成 NUL+`33`，不是 ESC）还原为双反斜杠
+`\\033`；2 条只写
+PowerShell 语法的裸测试（alacritty 跳标记、悬停相对路径）补了 bash 变体。
+Windows 上这些分支不编译，本机只能验证 `cargo check --all-targets`；
+macOS / Linux 需实跑这 6 条 e2e 确认探针可达（彩色输出、滚轮回看、悬停
+链接回报），跑法见 runbooks/ssh-e2e.md 的本地半边。

@@ -82,3 +82,11 @@ ADR-039 当时的理由是「保留 ANSI 颜色/属性或序列化屏幕，体�
 上面「每格仍受 1,000 行 / 1 MB 上限约束」已被 ADR-039 的 2026-11-25 修订取代：
 持久化行数取设置 `scrolling_history`（默认 10,000，0 = 不保留），不再有独立的
 1 MB 字节上限。文件格式（v2 JSONL）不变，旧文件按当前窗口截尾读取。
+
+## 修订（2026-12-26）：ghostty 会话与 alacritty 会话两种文件并存（ADR-078）
+
+ghostty 会话的回滚文件改为核心二进制快照（`<编号>.snapshot`，见
+[ADR-078](078-core-native-terminal-capabilities.md) 与 ADR-039 修订），
+本 ADR 的 v2 JSONL 只服务 alacritty 会话。JSONL 的安全意图（不把文件内容
+当转义序列回放）对 snapshot 由核心解码器的记录校验（长度 + CRC32C）继续
+成立：解码失败按「没有可恢复内容」处理，文件内容不进 VT 流。

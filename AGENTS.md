@@ -8,7 +8,7 @@ ZhimaTerm 是面向开发者的 Rust 桌面终端（macOS/Linux/Windows）：本
 `app → connections → session → terminal → base`、`app/connections → ui → base`
 与 `session → local`
 自上而下，反向引用由 Cargo 依赖图直接拒绝（[ADR-007](docs/decisions/007-module-boundaries.md)，
-2026-12-10 修订十四）：
+2026-12-24 修订十六）：
 
 ```
 crates/base         zhimaterm-base         叶子与基础层：config_paths / diagnostics / input / theme

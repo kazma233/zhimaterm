@@ -11,6 +11,10 @@
 //! ```
 //!
 //! 实测数字一律经 `eprintln!` 输出，供 `docs/runbooks/perf-acceptance.md` 摘录。
+//!
+//! 终端后端默认 alacritty（历史数字的可比口径）。`ZHIMATERM_PERF_BACKEND=ghostty`
+//! 让整套换到 ghostty 后端：两后端的解析、物化与资源回收各是一套实现，只测
+//! 一个等于没测另一个上的改动。
 
 use std::io::{ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -21,14 +25,15 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::support::{
-  send_key, spawn, spawn_local, ssh_session, ssh_setup, trust_and_start, type_line, wait_for_control, wait_for_exit,
-  wait_for_frame, wait_for_sftp, wait_for_task, wait_sftp_event,
+  send_key, spawn_local, ssh_session_on_backend, ssh_setup, trust_and_start, type_line, wait_for_control,
+  wait_for_exit, wait_for_frame, wait_for_sftp, wait_for_task, wait_sftp_event,
 };
 use crate::sftp::{SftpEvent, SftpEvents, TaskOutcome, TaskProgress};
 use crate::{
   CommandError, ControlEvent, LocalShell, Session, SessionConfig, SessionEvents, SessionTarget, StartupSize,
 };
-use zhimaterm_terminal::TerminalModel;
+use zhimaterm_terminal::backend::BackendKind;
+use zhimaterm_terminal::{DEFAULT_SCROLLING_HISTORY, TerminalModel};
 
 /// 1 GiB：§8 的大文件传输体积。
 const GIB: u64 = 1024 * 1024 * 1024;
@@ -54,6 +59,36 @@ const RESIZE_APPLY_LIMIT: Duration = Duration::from_millis(300);
 
 fn perf_enabled() -> bool {
   std::env::var("ZHIMATERM_PERF").is_ok_and(|value| value == "1")
+}
+
+/// 性能用例的终端后端：未设置即 alacritty；写错的值直接报错，不让「以为在测
+/// ghostty、其实跑的是 alacritty」的数字混进记录。
+fn perf_backend() -> BackendKind {
+  let Some(value) = std::env::var("ZHIMATERM_PERF_BACKEND").ok() else {
+    return BackendKind::Alacritty;
+  };
+  match value.to_ascii_lowercase().as_str() {
+    "alacritty" => BackendKind::Alacritty,
+    "ghostty" => BackendKind::Ghostty,
+    other => panic!("ZHIMATERM_PERF_BACKEND 只认 alacritty / ghostty，实际 {other:?}"),
+  }
+}
+
+/// 本地默认 shell 会话，后端随 [`perf_backend`]（`support::spawn` 固定 alacritty，
+/// 留给门控 e2e）。
+fn spawn_perf(columns: usize, lines: usize, history: usize) -> (Session, SessionEvents) {
+  spawn_local(SessionConfig {
+    size: StartupSize::Fixed(columns, lines),
+    target: SessionTarget::Local {
+      shell: LocalShell::Default { cwd: None },
+    },
+    backend: perf_backend(),
+    history,
+    scrollback: None,
+    number: 0,
+    agent_record: None,
+    cwd_integration: false,
+  })
 }
 
 fn press_char(session: &Session, character: char) {
@@ -274,8 +309,8 @@ fn perf_eight_sessions_run_concurrently() {
   for index in 0..8 {
     let remote = index >= 8 - ssh_count;
     let (session, events) = match (&setup, remote) {
-      (Some(setup), true) => ssh_session(setup, 80, 24),
-      _ => spawn(80, 24),
+      (Some(setup), true) => ssh_session_on_backend(setup, perf_backend(), 80, 24),
+      _ => spawn_perf(80, 24, 10_000),
     };
     handles.push((session, events, remote));
   }
@@ -329,7 +364,7 @@ fn perf_large_grid_and_history() {
     return;
   }
 
-  let mut model = TerminalModel::new(200, 80);
+  let mut model = TerminalModel::with_backend(perf_backend(), 200, 80, DEFAULT_SCROLLING_HISTORY);
   // 12,000 行：超过默认历史上限，验证滚动截断后仍保留 10,000 行
   let mut output = Vec::new();
   for index in 0..12_000 {
@@ -350,9 +385,17 @@ fn perf_large_grid_and_history() {
 
   assert_eq!(snapshot.columns, 200, "快照列数应为 200");
   assert_eq!(snapshot.rows.len(), 80, "快照行数应为 80");
+  // alacritty 按配置值精确截断；ghostty 的滚动历史上限是页粒度的估计值，
+  // 实留行数可略低于配置值（CORE-27，本负载实测 98.4%）。下限留 5% 余量，
+  // 只防「上限没生效」与「历史被砍掉一大截」
+  let retained = if perf_backend() == BackendKind::Ghostty {
+    9_500
+  } else {
+    10_000
+  };
   assert!(
-    snapshot.history_size >= 10_000,
-    "默认历史应保留至少 10,000 行，实际 {}",
+    snapshot.history_size >= retained,
+    "默认历史应保留至少 {retained} 行，实际 {}",
     snapshot.history_size
   );
   let text = snapshot.rendered_text();
@@ -380,7 +423,7 @@ fn perf_input_p95_under_flood() {
     return;
   }
 
-  let (session, events) = spawn(200, 50);
+  let (session, events) = spawn_perf(200, 50, 10_000);
   let flood_started = Instant::now();
   type_line(&session, &flood_command());
 
@@ -442,12 +485,12 @@ fn perf_gib_transfer_keeps_sessions_interactive() {
   };
 
   // 会话 A：SSH，承载 1 GiB 上传
-  let (session_a, events_a) = ssh_session(&setup, 80, 24);
+  let (session_a, events_a) = ssh_session_on_backend(&setup, perf_backend(), 80, 24);
   trust_and_start(&session_a, &events_a);
   let (sftp, task_events) = wait_for_sftp(&events_a, Duration::from_secs(20));
 
   // 会话 B：本地。清屏后停在 read 上，视口里只有逐键回显，延迟可判定
-  let (session_b, events_b) = spawn(80, 24);
+  let (session_b, events_b) = spawn_perf(80, 24, 10_000);
   type_line(&session_b, wait_input_command());
   let cleared = wait_for_frame(&events_b, Duration::from_secs(5), |snapshot| {
     snapshot.rendered_text().contains("###")
@@ -687,7 +730,7 @@ fn perf_stalled_connection_fails_transfer_within_timeout() {
 
   let mut proxied = setup;
   proxied.port = proxy.port;
-  let (session, events) = ssh_session(&proxied, 80, 24);
+  let (session, events) = ssh_session_on_backend(&proxied, perf_backend(), 80, 24);
   trust_and_start(&session, &events);
   let (sftp, task_events) = wait_for_sftp(&events, Duration::from_secs(20));
 
@@ -776,8 +819,8 @@ fn perf_hundred_sessions_leave_nothing_behind() {
   let started = Instant::now();
   for index in 0..SESSION_CHURN {
     let (session, events) = match &setup {
-      Some(setup) => ssh_session(setup, 80, 24),
-      None => spawn(80, 24),
+      Some(setup) => ssh_session_on_backend(setup, perf_backend(), 80, 24),
+      None => spawn_perf(80, 24, 10_000),
     };
     if setup.is_some() {
       trust_and_start(&session, &events);
@@ -860,18 +903,7 @@ fn perf_resize_burst_applies_at_trailing_edge() {
     return;
   }
 
-  let (session, events) = spawn_local(SessionConfig {
-    size: StartupSize::Fixed(200, 50),
-    target: SessionTarget::Local {
-      shell: LocalShell::Default { cwd: None },
-    },
-    backend: zhimaterm_terminal::backend::BackendKind::Alacritty,
-    history: RESIZE_HISTORY,
-    scrollback: None,
-    number: 0,
-    agent_record: None,
-    cwd_integration: false,
-  });
+  let (session, events) = spawn_perf(200, 50, RESIZE_HISTORY);
 
   let fill_started = Instant::now();
   type_line(&session, &resize_flood_history_command());

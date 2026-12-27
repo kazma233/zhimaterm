@@ -55,6 +55,17 @@ ZHIMATERM_SSH_USER="$(whoami)" ZHIMATERM_SSH_KEY=$D/client_ed25519 \
 环境变量门控：本地类用例需要 `ZHIMATERM_PERF=1`；SSH 类用例需要 `ZHIMATERM_SSH_*`（没有时打印跳过原因）。
 所有实测数字经 `eprintln!` 输出，`--nocapture` 可见。
 
+终端后端：不设置即 alacritty（应用默认后端，历史数字的可比口径）；
+`ZHIMATERM_PERF_BACKEND=ghostty` 让整套换到 ghostty 后端（ADR-078 后两后端的解析、
+物化与资源回收各是一套实现，两个都要跑；值写错直接报错）：
+
+```bash
+ZHIMATERM_PERF=1 ZHIMATERM_PERF_BACKEND=ghostty \
+ZHIMATERM_SSH_HOST=127.0.0.1 ZHIMATERM_SSH_PORT=2222 \
+ZHIMATERM_SSH_USER="$(whoami)" ZHIMATERM_SSH_KEY=$D/client_ed25519 \
+  cargo test -p zhimaterm-session --lib perf_ --release -- --ignored --nocapture --test-threads=1
+```
+
 Windows 原生跑法（cmd，本地项直接可跑，SSH 项的 sshd 准备同上）：
 
 ```cmd
@@ -346,3 +357,38 @@ debug 构建也跑过同一套：7 项同样全绿，数字见下面的口径说
   数字见 §3.7。门控 e2e 同日同样两轮 13 项全绿（见 `ssh-e2e.md` 第 2 节）。
 - debug 构建同套亦全绿，但吞吐数字以 release 为准。
 - §5 人工交互清单的第 6/7/9 项仍需按新口径人工复验（GUI 操作无法自动化）。
+
+## 9. ADR-078 后的复跑（2026-12-27，两后端各一遍）
+
+环境：Windows 11 / 16 逻辑核（Ryzen 7 3800X）/ WSL 内两台 sshd（`scripts/ssh-e2e-setup-wsl.sh`，
+2222 公钥、2223 密码，均为 root 登录）。整套 `--release --test-threads=1`，两后端各跑一遍，
+**均 7/7 全绿**（alacritty 59.9s、ghostty 62.5s）。门控 e2e 同日 15 项全绿（见 `ssh-e2e.md` 第 2 节）。
+
+本轮起整套可以换后端跑（§2 的 `ZHIMATERM_PERF_BACKEND`）。此前 7 项固定在 alacritty 上，
+ADR-078 改动所在的 ghostty 路径（增量物化、快照、原生编码）不在覆盖内——这是本轮验收
+补上的口径缺口。
+
+| §8 验收项 | 阈值 | alacritty | ghostty |
+|---|---|---|---|
+| 8 个会话同时运行 | 全部存活可用 | 并发 spawn 2.10ms；确认存活 1.65s | 2.32ms；1.57s |
+| 200x80 网格 + 10,000 行默认历史 | history ≥ 10,000（ghostty 见注 1） | 灌入 22.8ms，snapshot 1.09ms，history = 10000 | 灌入 5.1ms，snapshot 1.55ms，history = 9842 |
+| 10 MiB/s 刷屏时输入 P95 | P95 ≤ 50ms | P50 15.9ms / **P95 47.7ms** / P99 48.4ms | P50 18.9ms / **P95 48.2ms** / P99 52.2ms |
+| 1 GiB 传输期间其他会话可交互 | 按键回显 < 50ms | 20 次回显最大 16.3ms、平均 14.7ms | 最大 16.6ms、平均 9.4ms |
+| 可读写时取消 2 秒内到终态 | ≤ 2s | **29.3ms** 到 `Cancelled` | **33.6ms** |
+| 连接无响应单任务 10 秒超时失败、会话不关闭 | ≈10s（断言 ≤ 15s） | 任务失败终态 **10.0025s** | **10.0041s** |
+| 100 会话创建销毁无残留 | 子进程 / fd 残留 ≤ ±5 | 6.70s；子进程 0 → 0，fd 137 → 137 | 6.88s；子进程 0 → 0，fd 137 → 137 |
+| 附：SFTP 稳态吞吐 | — | 295.4 MiB/s（整体均值 273.2） | 274.8 MiB/s（整体均值 262.8） |
+| 附：resize 突发收敛 | ≤ 300ms | 160.8ms，终帧历史 49,953 行 | 75.9ms，终帧历史 49,953 行 |
+
+注：
+
+1. ghostty 的「滚动历史行数」是页粒度的估计值，实留行数可略低于配置值（CORE-27），本负载
+   9842 / 10000。该项在 ghostty 后端按 ≥ 9,500 判定（防「上限没生效」或「历史被砍掉一大截」），
+   alacritty 仍按精确的 ≥ 10,000。
+2. **resize 突发收敛的绝对值依赖机器负载，本轮与基线对照过**：alacritty 后端本轮 156–179ms，
+   慢于 §3.7 的 46–60ms。同时在基线提交 `4b94bfc` 上（独立 worktree、同时段同机）跑同一用例
+   得 155 / 163 / 236ms——与改动后一致，是环境变慢（本轮后台跑着 WSL sshd 等），不是回归。
+   ghostty 后端同负载 76–84ms。
+3. 两后端的刷屏输入 P95 都贴着 50ms 上限（本机是 §3.7 已记录的临界项）；ghostty 的 P99 为
+   52ms，验收口径是 P95。
+4. 100 会话循环在 ghostty 后端同样零残留：100 个 libghostty-vt 终端创建销毁后进程句柄数不变。

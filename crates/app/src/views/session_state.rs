@@ -6,9 +6,12 @@
 //! 状态已随 ADR-076 退役；状态字段只在本模块可写。
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Instant;
 
-use zhimaterm_session::{CommandError, ControlEvent, PointerShape, SessionExit, SshTarget, TrustRequest};
+use zhimaterm_session::{
+  CommandError, CommandMark, ControlEvent, PointerShape, ProgressState, SessionExit, SshTarget, TrustRequest,
+};
 use zhimaterm_terminal::SearchOutcome;
 
 /// 事件可写、渲染只读的纯数据子集。实体句柄、画面帧与时钟留在视图。
@@ -45,6 +48,15 @@ pub(crate) struct SessionViewStateData {
   pub reconnect_target: Option<SshTarget>,
   /// 最近一次搜索的结果（ADR-015）。
   pub search_outcome: Option<SearchOutcome>,
+  /// 侧栏会话行的进度显示（UX-36–38）：None = 无进度。`Remove` 在归约时
+  /// 折成 None，会话结束同样清掉。
+  pub progress: Option<ProgressState>,
+  /// 后台会话的通知标记（UX-33）：前台会话的通知走 toast 不置位；
+  /// 用户切到该标签后清除。
+  pub notification_pending: bool,
+  /// 最近一次 OSC 133 命令标记全量列表（CORE-24）：提示符行启发式
+  /// （UX-26）的输入；alacritty 会话恒为空。
+  pub command_marks: Arc<[CommandMark]>,
 }
 
 impl SessionViewState {
@@ -64,6 +76,9 @@ impl SessionViewState {
         closes_on_shell_exit,
         reconnect_target,
         search_outcome: None,
+        progress: None,
+        notification_pending: false,
+        command_marks: Arc::from([]),
       },
     }
   }
@@ -113,6 +128,10 @@ pub(crate) enum SessionSignal {
   ConnectingCancelled,
   /// 响铃已看过（切到该标签或点进该格）。
   BellSeen,
+  /// 后台会话来了通知（UX-33）：侧栏行点亮标记；前台走 toast 不置位。
+  NotifyMarked,
+  /// 通知标记已看过（切到该标签）：UX-33 的清除半边。
+  NotificationSeen,
   /// 信任弹窗已答复（接受或拒绝都算）：等待答复的请求撤下。
   TrustAnswered,
   /// 搜索上下文变化（打开/关闭/清空）：旧反馈文案作废。
@@ -136,6 +155,10 @@ pub(super) enum SessionEffect {
   CloseSftpPanel,
   /// 工作目录变化：通知外壳随工作区落盘。
   PersistCwd,
+  /// 桌面通知（UX-32–35）：标题与正文只进内存里的这一份载荷，由视图
+  /// 按会话可见性决定呈现——前台走窗口级 toast，后台点亮侧栏标记。
+  /// 文案不落盘、不进日志（UX-34）。
+  Notify { title: String, body: String },
 }
 
 /// 把一条控制事件折进状态，返回视图要执行的副作用。
@@ -200,6 +223,25 @@ pub(super) fn reduce(state: &mut SessionViewState, event: ControlEvent, _now: In
     | ControlEvent::ForegroundProbeReady(..)
     | ControlEvent::ForwardReady(..)
     | ControlEvent::AgentSession(..) => Vec::new(),
+    // 通知 / 进度 / 命令标记（ADR-078 CORE-22–24）：呈现归视图（D6），
+    // 状态子集在此归约。通知文案只随效果传给视图（toast 或侧栏标记），
+    // 不落状态、不落盘、不进日志（UX-34）
+    ControlEvent::Notify { title, body } => vec![SessionEffect::Notify { title, body }],
+    ControlEvent::Progress(ProgressState::Remove) => {
+      state.data.progress = None;
+      Vec::new()
+    }
+    ControlEvent::Progress(state_change) => {
+      state.data.progress = Some(state_change);
+      Vec::new()
+    }
+    ControlEvent::CommandMarks(marks) => {
+      state.data.command_marks = marks;
+      Vec::new()
+    }
+    // 悬停链接的相对路径半边（UX-10–17）：链接查询结果只进视图的悬停态，
+    // 不进会话状态机（无持久语义，画面随帧走）
+    ControlEvent::HoveredLink(_) => Vec::new(),
   }
 }
 
@@ -209,6 +251,14 @@ pub(super) fn fold_signal(state: &mut SessionViewState, signal: SessionSignal, _
     SessionSignal::ConnectingCancelled => connect_aborted(state, "已取消连接".to_owned()),
     SessionSignal::BellSeen => {
       state.data.bell_pending = false;
+      Vec::new()
+    }
+    SessionSignal::NotifyMarked => {
+      state.data.notification_pending = true;
+      Vec::new()
+    }
+    SessionSignal::NotificationSeen => {
+      state.data.notification_pending = false;
       Vec::new()
     }
     SessionSignal::TrustAnswered => {
@@ -237,12 +287,15 @@ pub(super) fn fold_signal(state: &mut SessionViewState, signal: SessionSignal, _
   }
 }
 
-/// 结束态的共同落点：结束、焦点必离输入网格、一次性聚焦标志作废。
+/// 结束态的共同落点：结束、焦点必离输入网格、一次性聚焦标志作废；
+/// 侧栏的进度与通知标记一并清掉（UX-38，会话结束清除进度）。
 fn enter_ended(state: &mut SessionViewState, status: String) {
   state.data.exited = true;
   state.data.terminal_focus_pending = false;
   state.data.blur_pending = true;
   state.data.status = status;
+  state.data.progress = None;
+  state.data.notification_pending = false;
 }
 
 /// 连接期夭折（用户取消 / 连接失败）。
@@ -260,7 +313,8 @@ fn session_ended(state: &mut SessionViewState, exit: SessionExit) -> Vec<Session
   vec![SessionEffect::CloseSftpPanel]
 }
 
-/// 手动重连开始：清掉上一轮的事件态，焦点交回终端。
+/// 手动重连开始：清掉上一轮的事件态，焦点交回终端。侧栏的进度 / 通知
+/// 标记与命令标记同属上一轮，一并清掉（新会话自然没有它们）。
 fn begin_reconnect(state: &mut SessionViewState) {
   let data = &mut state.data;
   data.exited = false;
@@ -270,6 +324,9 @@ fn begin_reconnect(state: &mut SessionViewState) {
   data.terminal_focus_pending = true;
   data.blur_pending = false;
   data.status.clear();
+  data.progress = None;
+  data.notification_pending = false;
+  data.command_marks = Arc::from([]);
 }
 
 #[cfg(test)]
@@ -334,5 +391,156 @@ mod tests {
     assert!(!state.data.exited);
     assert!(state.data.status.is_empty());
     assert_eq!(state.take_focus_action(), Some(FocusAction::Terminal));
+  }
+
+  /// 侧栏会话行显示进度状态序列（UX-36）：OSC 9;4 的 1;37 → 37%、
+  /// 3 → 不确定、4 → 暂停、2;80 → 错误 80%、0 → 清除。状态归约只存
+  /// 状态本身，不产生任何效果（UX-37：不弹 toast、不动焦点）。
+  #[test]
+  fn sidebar_row_shows_progress_states() {
+    let mut state = SessionViewState::new(None, false);
+    let effects = reduce(
+      &mut state,
+      ControlEvent::Progress(ProgressState::Set { percent: Some(37) }),
+      Instant::now(),
+    );
+    assert_eq!(state.data.progress, Some(ProgressState::Set { percent: Some(37) }));
+    assert!(effects.is_empty(), "进度不产生任何副作用（UX-37 不抢焦点）");
+
+    reduce(
+      &mut state,
+      ControlEvent::Progress(ProgressState::Indefinite),
+      Instant::now(),
+    );
+    assert_eq!(state.data.progress, Some(ProgressState::Indefinite));
+    reduce(
+      &mut state,
+      ControlEvent::Progress(ProgressState::Pause { percent: None }),
+      Instant::now(),
+    );
+    assert_eq!(state.data.progress, Some(ProgressState::Pause { percent: None }));
+    reduce(
+      &mut state,
+      ControlEvent::Progress(ProgressState::Error { percent: Some(80) }),
+      Instant::now(),
+    );
+    assert_eq!(state.data.progress, Some(ProgressState::Error { percent: Some(80) }));
+
+    // 0（Remove）归约成「无进度」
+    reduce(
+      &mut state,
+      ControlEvent::Progress(ProgressState::Remove),
+      Instant::now(),
+    );
+    assert_eq!(state.data.progress, None);
+  }
+
+  /// 通知归约只产瞬态效果；会话结束清除进度与通知标记（UX-38）。
+  /// 状态与落盘通道不碰文案（UX-34）。
+  #[test]
+  fn session_exit_clears_progress_and_notification() {
+    // 通知文案只随效果走（视图决定 toast 还是侧栏标记），不写会话状态
+    let mut state = SessionViewState::new(None, false);
+    let effects = reduce(
+      &mut state,
+      ControlEvent::Notify {
+        title: "部署".into(),
+        body: "完成".into(),
+      },
+      Instant::now(),
+    );
+    assert_eq!(
+      effects,
+      vec![SessionEffect::Notify {
+        title: "部署".into(),
+        body: "完成".into()
+      }]
+    );
+    assert!(state.data.status.is_empty(), "通知不落会话状态文案");
+
+    // 结束态清除进度与通知标记（UX-38）
+    let mut state = SessionViewState::new(None, false);
+    reduce(
+      &mut state,
+      ControlEvent::Progress(ProgressState::Set { percent: Some(37) }),
+      Instant::now(),
+    );
+    fold_signal(&mut state, SessionSignal::NotifyMarked, Instant::now());
+    assert!(state.data.notification_pending);
+    reduce(
+      &mut state,
+      ControlEvent::Exited(SessionExit {
+        description: "远端 Shell 已退出".into(),
+        reason: zhimaterm_session::ExitReason::ShellExit,
+      }),
+      Instant::now(),
+    );
+    assert!(state.data.exited);
+    assert_eq!(state.data.progress, None, "会话结束清除进度（UX-38）");
+    assert!(!state.data.notification_pending, "会话结束清除通知标记");
+
+    // 手动重连同样清侧栏标记与命令标记（新一轮会话自然没有它们）
+    let mut state = SessionViewState::new(None, false);
+    reduce(
+      &mut state,
+      ControlEvent::Progress(ProgressState::Set { percent: Some(9) }),
+      Instant::now(),
+    );
+    fold_signal(&mut state, SessionSignal::NotifyMarked, Instant::now());
+    reduce(
+      &mut state,
+      ControlEvent::CommandMarks(std::sync::Arc::from([CommandMark {
+        line: 5,
+        kind: zhimaterm_session::CommandMarkKind::PromptStart,
+        command: None,
+        exit_code: None,
+      }])),
+      Instant::now(),
+    );
+    fold_signal(&mut state, SessionSignal::ReconnectStarting, Instant::now());
+    assert_eq!(state.data.progress, None);
+    assert!(!state.data.notification_pending);
+    assert!(state.data.command_marks.is_empty());
+  }
+
+  /// 通知内容不落盘不进日志（UX-34）：`reduce(Notify)` 之后会话状态里
+  /// 没有任何字段保存标题或正文（状态文案、标题与侧栏标记都不动），
+  /// 文案只随唯一一条 `Notify` 效果走向视图；侧栏标记要由视图按可见性
+  /// 显式折入（`fold_signal`），归约不替它决定。
+  #[test]
+  fn notification_text_never_reaches_logs_or_disk() {
+    let mut state = SessionViewState::new(None, false);
+    let effects = reduce(
+      &mut state,
+      ControlEvent::Notify {
+        title: "部署机密标题".into(),
+        body: "机密正文".into(),
+      },
+      Instant::now(),
+    );
+    assert_eq!(
+      effects,
+      vec![SessionEffect::Notify {
+        title: "部署机密标题".into(),
+        body: "机密正文".into()
+      }],
+      "文案只随唯一一条效果走"
+    );
+    let data = state.data();
+    assert!(data.status.is_empty(), "状态文案不保存通知正文");
+    assert_eq!(data.title, None, "标题槽不保存通知标题");
+    assert!(!data.notification_pending, "侧栏标记由视图按可见性折入，归约不置位");
+    assert_eq!(data.progress, None);
+    assert!(data.command_marks.is_empty());
+  }
+
+  /// 通知标记的两态（UX-33）：后台通知点亮、切到该标签清除。
+  #[test]
+  fn notification_mark_follows_arrival_and_viewing() {
+    let mut state = SessionViewState::new(None, false);
+    fold_signal(&mut state, SessionSignal::NotifyMarked, Instant::now());
+    assert!(state.data.notification_pending);
+    fold_signal(&mut state, SessionSignal::NotificationSeen, Instant::now());
+    assert!(!state.data.notification_pending);
   }
 }

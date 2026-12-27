@@ -8,7 +8,7 @@
 //!
 //! 改编自 libghostty-vt-sys 0.2.2（MIT OR Apache-2.0）：上游对全部
 //! `ghostty_*` 符号生成绑定，这里改为精确 allowlist——只生成后端用到的
-//! 函数与类型，C API 未用到的族（选择/搜索/键编码/快照…）不进本仓。
+//! 函数与类型，用不到的不进本仓。
 
 use std::env;
 use std::fs;
@@ -43,6 +43,8 @@ const FUNCTIONS: &[&str] = &[
   "ghostty_render_state_free",
   "ghostty_render_state_update",
   "ghostty_render_state_get",
+  // 视口渲染快照：脏行（ADR-078 / RN-01 增量物化）
+  "ghostty_render_state_clean",
   "ghostty_render_state_row_iterator_new",
   "ghostty_render_state_row_iterator_free",
   "ghostty_render_state_row_iterator_next",
@@ -70,6 +72,73 @@ const FUNCTIONS: &[&str] = &[
   // cell/row/style 低层 tagged get
   "ghostty_cell_get",
   "ghostty_row_get",
+  // ADR-078：核心原生输入编码（ghostty 后端）
+  "ghostty_key_encoder_new",
+  "ghostty_key_encoder_free",
+  "ghostty_key_encoder_set",
+  "ghostty_key_encoder_set_from_terminal",
+  "ghostty_key_encoder_encode",
+  "ghostty_key_event_new",
+  "ghostty_key_event_free",
+  "ghostty_key_event_set_action",
+  "ghostty_key_event_set_key",
+  "ghostty_key_event_set_mods",
+  "ghostty_key_event_set_consumed_mods",
+  "ghostty_key_event_set_composing",
+  "ghostty_key_event_set_utf8",
+  "ghostty_key_event_set_unshifted_codepoint",
+  "ghostty_mouse_encoder_new",
+  "ghostty_mouse_encoder_free",
+  "ghostty_mouse_encoder_set",
+  "ghostty_mouse_encoder_set_from_terminal",
+  "ghostty_mouse_encoder_encode",
+  "ghostty_mouse_event_new",
+  "ghostty_mouse_event_free",
+  "ghostty_mouse_event_set_action",
+  "ghostty_mouse_event_set_button",
+  "ghostty_mouse_event_clear_button",
+  "ghostty_mouse_event_set_mods",
+  "ghostty_mouse_event_set_position",
+  "ghostty_paste_encode",
+  "ghostty_focus_encode",
+  // ADR-078：核心原生选区（Selection gesture + 选择派生 + 坐标换算）
+  "ghostty_selection_gesture_new",
+  "ghostty_selection_gesture_free",
+  "ghostty_selection_gesture_reset",
+  "ghostty_selection_gesture_get",
+  "ghostty_selection_gesture_event_new",
+  "ghostty_selection_gesture_event_free",
+  "ghostty_selection_gesture_event_set",
+  "ghostty_selection_gesture_event",
+  "ghostty_terminal_selection_ordered",
+  "ghostty_terminal_point_from_grid_ref",
+  // ADR-078：核心原生复制文本（Ghostty 口径：拼软换行、裁行尾空白）
+  "ghostty_formatter_terminal_new",
+  "ghostty_formatter_free",
+  "ghostty_formatter_set",
+  "ghostty_formatter_format_alloc",
+  // ADR-078：核心原生搜索（字面量，分帧推进）
+  "ghostty_search_new",
+  "ghostty_search_free",
+  "ghostty_search_set",
+  "ghostty_search_get",
+  "ghostty_search_feed",
+  "ghostty_search_tick",
+  "ghostty_search_select_next",
+  "ghostty_search_select_prev",
+  // ADR-078：核心二进制快照（回滚文件与恢复；只用一次性 decode，
+  // 增量的 ready/next 与解码进度本仓不消费）
+  "ghostty_snapshot_encode_buf",
+  "ghostty_snapshot_decoder_new_buf",
+  "ghostty_snapshot_decoder_free",
+  "ghostty_snapshot_decoder_set",
+  "ghostty_snapshot_decoder_decode",
+  // ADR-078：滚动历史压缩与 kitty 动画推进
+  "ghostty_terminal_compress",
+  "ghostty_terminal_compression_activity",
+  "ghostty_kitty_graphics_animation_tick",
+  // ADR-078：明暗方案上报（模式 2031 开启时的主动上报）
+  "ghostty_color_scheme_report_encode",
 ];
 
 /// 直接按名引用的类型：不透明句柄、回调函数指针、tagged get/set 的载荷
@@ -84,8 +153,17 @@ const TYPES: &[&str] = &[
   "GhosttyRenderStateImageIteratorImpl",
   "GhosttyKittyGraphicsImpl",
   "GhosttyKittyGraphicsImageImpl",
-  // 回调（构造时经 terminal_set 安装；pwd/通知/进度的回调不装——
-  // 适配层不消费这些事件，vt.h 语义是未装即关闭该效果）
+  "GhosttyKeyEncoderImpl",
+  "GhosttyKeyEventImpl",
+  "GhosttyMouseEncoderImpl",
+  "GhosttyMouseEventImpl",
+  "GhosttySelectionGestureImpl",
+  "GhosttySelectionGestureEventImpl",
+  "GhosttySearchImpl",
+  "GhosttySnapshotDecoderImpl",
+  "GhosttyFormatterImpl",
+  "GhosttyTrackedGridRefImpl",
+  // 回调（构造时经 terminal_set 安装）
   "GhosttyTerminalWritePtyFn",
   "GhosttyTerminalBellFn",
   "GhosttyTerminalTitleChangedFn",
@@ -96,7 +174,18 @@ const TYPES: &[&str] = &[
   "GhosttyTerminalDeviceAttributesFn",
   "GhosttyTerminalClipboardWriteFn",
   "GhosttyTerminalRenderHoldFn",
-  // 回调载荷（桌面通知/进度上报的回调未安装：适配层不消费，载荷不需要）
+  "GhosttyTerminalPwdChangedFn",
+  "GhosttyTerminalDesktopNotificationFn",
+  "GhosttyTerminalProgressReportFn",
+  "GhosttyTerminalSemanticPromptFn",
+  "GhosttyTerminalResetFn",
+  // 回调载荷
+  "GhosttyTerminalDesktopNotification",
+  "GhosttyTerminalProgressReport",
+  "GhosttyTerminalProgressState",
+  "GhosttyTerminalSemanticPrompt",
+  "GhosttySemanticPromptKind",
+  "GhosttySemanticPromptPromptKind",
   "GhosttySizeReportSize",
   "GhosttyColorScheme",
   "GhosttyDeviceAttributes",
@@ -131,9 +220,11 @@ const TYPES: &[&str] = &[
   "GhosttyRenderStateCursor",
   "GhosttyCell",
   "GhosttyCellData",
+  "GhosttyCellSemanticContent",
   "GhosttyCellWide",
   "GhosttyRow",
   "GhosttyRowData",
+  "GhosttyRowSemanticPrompt",
   // kitty graphics 路径（ADR-065）：只保留读路径实际用到的载荷类型；
   // 存储级代数（GhosttyKittyGraphicsData）与放置种类（KittyPlacementKind）
   // 本仓不消费，不进 allowlist。
@@ -150,14 +241,63 @@ const TYPES: &[&str] = &[
   "GhosttySysLogFn",
   "GhosttySysLogLevel",
   "GhosttySysImage",
+  // ADR-078：键鼠事件与编码器选项（键值/修饰/动作与 option-as-alt）
+  "GhosttyKey",
+  "GhosttyKeyAction",
+  "GhosttyMods",
+  "GhosttyOptionAsAlt",
+  "GhosttyKeyEncoderOption",
+  "GhosttyMouseAction",
+  "GhosttyMouseButton",
+  "GhosttyMousePosition",
+  "GhosttyMouseShape",
+  "GhosttyMouseTrackingMode",
+  "GhosttyMouseFormat",
+  "GhosttyMouseEncoderOption",
+  "GhosttyMouseEncoderSize",
+  "GhosttyFocusEvent",
+  // ADR-078：选区与手势
+  "GhosttySelection",
+  "GhosttySelectionBuffer",
+  "GhosttySelectionGestureBehaviors",
+  "GhosttySelectionGestureBehavior",
+  "GhosttySelectionGestureGeometry",
+  "GhosttySelectionGestureAutoscroll",
+  "GhosttySelectionGestureData",
+  "GhosttySelectionGestureEventType",
+  "GhosttySelectionGestureEventOption",
+  "GhosttySelectionOrder",
+  "GhosttySurfacePosition",
+  "GhosttyPointCoordinate",
+  "GhosttyPointTag",
+  "GhosttyTrackedGridRef",
+  // ADR-078：复制文本 formatter
+  "GhosttyFormatterOption",
+  // ADR-078：搜索
+  "GhosttySearchData",
+  "GhosttySearchOption",
+  "GhosttySearchStatus",
+  "GhosttySearchScroll",
+  // ADR-078：快照
+  "GhosttySnapshotDecoderOption",
+  "GhosttyTerminalScreen",
+  // ADR-078：压缩
+  "GhosttyTerminalCompressionMode",
+  "GhosttyTerminalCompressionResult",
 ];
 
 /// 直接引用的头文件宏常量（bindgen var）：DA 应答的 VT 级别/机型、
-/// kitty keyboard 协议位、STYLE_UNDERLINE_SHIFT。GhosttyStyle 的 flags
-/// 位（1.0 起样式属性打包进位掩码）里只有 SHIFT 是纯字面量宏，能生成；
+/// kitty keyboard 协议位、STYLE_UNDERLINE_SHIFT、键修饰位。GhosttyStyle 的
+/// flags 位（1.0 起样式属性打包进位掩码）里只有 SHIFT 是纯字面量宏，能生成；
 /// FLAG_* / MASK / UNDERLINE 都是 cast 或函数式宏，bindgen 一律不生成，
-/// 位值在适配层 `vt.rs` 的 `style_flag` 按头文件位序手写。
-const VARS: &[&str] = &["GHOSTTY_DA_.*", "GHOSTTY_KITTY_KEY_.*", "GHOSTTY_STYLE_UNDERLINE_SHIFT"];
+/// 位值在适配层 `vt.rs` 的 `style_flag` 按头文件位序手写。其余选项、
+/// 模式与状态在头文件里是枚举而非宏，经 TYPES 放行后自然带出常量，不在这里。
+const VARS: &[&str] = &[
+  "GHOSTTY_DA_.*",
+  "GHOSTTY_KITTY_KEY_.*",
+  "GHOSTTY_STYLE_UNDERLINE_SHIFT",
+  "GHOSTTY_MODS_.*",
+];
 
 fn main() {
   let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR must be set"));
@@ -237,6 +377,9 @@ const PREFIXES: &[(&str, &str)] = &[
   ("GhosttyStyleColorTag", "GHOSTTY_STYLE_COLOR"),
   ("GhosttyResult", "GHOSTTY_"),
   ("GhosttySysOption", "GHOSTTY_SYS_OPT"),
+  // 变体 GHOSTTY_ROW_SEMANTIC_PROMPT 与按枚举名推出的前缀同形，整名被
+  // 削成空；按更短的公共前缀切，变体才留得下名字
+  ("GhosttyRowSemanticPrompt", "GHOSTTY_ROW_SEMANTIC_"),
 ];
 
 #[derive(Debug)]

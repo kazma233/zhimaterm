@@ -48,9 +48,15 @@ struct DragGhost {
 impl Render for DragGhost {
   fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
     let tokens = zhimaterm_ui::theme::tokens(cx);
-    shell::render_sidebar_row(&tokens, &self.session.label, true, false, false)
-      .w(px(self.session.width))
-      .opacity(0.85)
+    shell::render_sidebar_row(
+      &tokens,
+      &self.session.label,
+      true,
+      false,
+      shell::SessionRowNotice::default(),
+    )
+    .w(px(self.session.width))
+    .opacity(0.85)
   }
 }
 
@@ -258,16 +264,29 @@ impl Render for ZhimaTermApp {
       .filter_map(|(index, tab)| {
         // 标题：用户起的名字优先，否则聚焦格的自动标题（ADR-047/053）
         let label = tab.label(cx);
-        let (exited, bell) = tab
+        let (exited, notice) = tab
           .focused_view()
           .map(|view| {
+            // 行徽标（M3）：按会话行表述（UX-33/UX-36）——响铃、通知任一
+            // 格即可见，进度取第一格的进行中徽标；只读聚焦格会漏掉分屏
+            // 后台格的 OSC 9 / 9;4，切回即被清掉，用户完全看不到
             let view = view.read(cx);
+            let bell = tab.views.values().any(|pane| pane.read(cx).bell_pending());
+            let notification = tab.views.values().any(|pane| pane.read(cx).notification_pending());
+            let progress = tab
+              .views
+              .values()
+              .find_map(|pane| pane.read(cx).progress().and_then(shell::progress_badge));
             (
               view.is_exited(),
-              tab.views.values().any(|pane| pane.read(cx).bell_pending()),
+              shell::SessionRowNotice {
+                bell,
+                notification,
+                progress,
+              },
             )
           })
-          .unwrap_or_else(|| (true, false));
+          .unwrap_or_else(|| (true, shell::SessionRowNotice::default()));
         // 过滤只影响渲染：行仍携带原始下标，✕/激活/拖拽排序都不受影响
         if !session_matches_filter(&label, &filter) {
           return None;
@@ -275,7 +294,7 @@ impl Render for ZhimaTermApp {
         let bg_drag = tokens.bg_drag;
         let width = self.sidebar_width;
         Some(
-          shell::render_sidebar_row(&tokens, &label, index == self.active, exited, bell)
+          shell::render_sidebar_row(&tokens, &label, index == self.active, exited, notice)
             .id(("session-row", tab.id))
             .role(Role::ListItem)
             .aria_label(label.clone())

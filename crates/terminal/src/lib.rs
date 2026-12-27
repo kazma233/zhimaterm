@@ -1,21 +1,20 @@
 //! 终端模型：VT 解析后的屏幕状态与只读快照。
 //!
-//! 这里只处理终端语义（网格、滚动、选区、粘贴编码），不涉及 GPUI 视图，
-//! 也不持有 PTY；调用方是会话 worker（见 `session::worker`）。
+//! 这里只处理终端语义与两后端共有的裁决规则，不涉及 GPUI 视图，也不持有
+//! PTY；调用方是会话 worker（见 `session::worker`）。
 //!
-//! 终端核心（VT 解析 + 网格 + 滚动历史）在 `core` 里，是可替换的后端；
-//! 语义（画面快照、选区、搜索、转录、输入编码、颜色解析）留在本层，
-//! 两个后端共用同一份实现——换后端不改变终端对外的行为。
+//! 终端核心（VT 解析 + 网格 + 滚动历史）在 `core` 里，是可替换的后端。
+//! ADR-078 后，按键 / 鼠标 / 粘贴 / 焦点编码、选区与搜索由各后端按自己
+//! 核心的原生方式实现（ghostty 走 libghostty-vt，alacritty 留最小编码与
+//! 上游语义）；本层只保留中性数据面（画面快照、请求、链接识别、颜色
+//! 解析）与鼠标归属裁决——两个后端不再被要求表现一致。
 
 pub mod backend;
 mod colors;
 #[cfg(test)]
 mod contract;
-mod input;
 #[cfg(test)]
 mod replay;
-mod search;
-mod selection;
 mod transcript;
 
 use serde::{Deserialize, Serialize};
@@ -23,9 +22,10 @@ use serde::{Deserialize, Serialize};
 use regex::Regex;
 use std::collections::HashSet;
 use std::ops::Range;
+use std::path::PathBuf;
 use std::sync::{Arc, LazyLock};
 use std::time::Instant;
-use zhimaterm_base::input::CellSide;
+use zhimaterm_base::input::{CellSide, KeyInput, MouseAction, MouseGesture, WheelDirection};
 use zhimaterm_base::theme::ColorScheme;
 
 /// 滚动历史默认行数：与 alacritty_terminal 上游默认一致。终端模型的默认参数
@@ -34,8 +34,6 @@ pub const DEFAULT_SCROLLING_HISTORY: usize = 10_000;
 
 use self::backend::{GridCell, GridPoint, RowBuffer, TerminalCore};
 use colors::{cursor_color, default_background, default_foreground, dim, resolve};
-use search::SearchMatch;
-use selection::{Selection, SelectionType};
 
 /// 窗口尺寸：查询应答（CSI 14t）要用的字符与像素尺寸。
 pub use self::backend::WindowSize;
@@ -62,6 +60,149 @@ pub enum TermRequest {
   TextAreaSizeRequest,
   /// 鼠标指针形状可能变化（程序开关鼠标上报时会触发）。
   MouseCursorDirty,
+  /// 程序要求的指针形状（OSC 22，ghostty 核心回调；ADR-078）。形状集合
+  /// 能表达 OSC 22 的全部名字，映射到宿主光标样式由视图层做（未知形状
+  /// 回落默认箭头）。
+  PointerShape(PointerShape),
+  /// 桌面通知（OSC 9 / OSC 777，ghostty 核心回调；CORE-22）。
+  Notify {
+    title: String,
+    body: String,
+  },
+  /// 进度上报（OSC 9;4，ghostty 核心回调；CORE-23）。
+  Progress(ProgressState),
+  /// OSC 133 命令标记的当前全量列表（ghostty 核心回调；CORE-24）。
+  /// 行号是「屏幕 + 滚动历史」坐标：0 = 历史最老一行，越大越新。
+  CommandMarks(Arc<[CommandMark]>),
+  /// 前台程序自报的工作目录（OSC 7 经 ghostty 核心 PWD 回调；CORE-21）。
+  /// SSH 会话的远端路径只用于标题，worker 不转发为 CwdChanged。
+  Cwd(PathBuf),
+}
+
+/// OSC 22 的指针形状（CORE-26）。名字是 W3C CSS cursor 与 Ghostty 的 X11
+/// 别名的并集（同 nsgo 的映射表），宿主按 gpui CursorStyle 一一映射，
+/// 没有对应样式的形状回落默认箭头。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PointerShape {
+  Default,
+  Text,
+  Pointer,
+  Wait,
+  Progress,
+  Help,
+  ContextMenu,
+  Cell,
+  Crosshair,
+  VerticalText,
+  Alias,
+  Copy,
+  Move,
+  NoDrop,
+  NotAllowed,
+  Grab,
+  Grabbing,
+  AllScroll,
+  ColResize,
+  RowResize,
+  NResize,
+  EResize,
+  SResize,
+  WResize,
+  NEResize,
+  NWResize,
+  SEResize,
+  SWResize,
+  EWResize,
+  NSResize,
+  NESWResize,
+  NWSEResize,
+  ZoomIn,
+  ZoomOut,
+}
+
+/// OSC 9;4 的进度状态（CORE-23）。百分比 0–100，缺省为 None。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProgressState {
+  Remove,
+  Set { percent: Option<u8> },
+  Error { percent: Option<u8> },
+  Indefinite,
+  Pause { percent: Option<u8> },
+}
+
+/// OSC 133 命令标记的种类（CORE-24）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CommandMarkKind {
+  /// 提示符开始（OSC 133;A）。
+  PromptStart,
+  /// 命令输入开始（OSC 133;B）。
+  InputStart,
+  /// 命令开始执行 / 输出开始（OSC 133;C）。
+  CommandStart,
+  /// 命令结束（OSC 133;D）。
+  CommandEnd,
+}
+
+/// 一条 OSC 133 命令标记。`line` 是「屏幕 + 滚动历史」行号（0 = 历史最老
+/// 一行，与快照 `display_offset` 无关）；备用屏激活期间不产出标记。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommandMark {
+  pub line: usize,
+  pub kind: CommandMarkKind,
+  /// 命令文本（OSC 133;C 的 cmdline，或 B–C 之间标记输入格的捕获）。
+  pub command: Option<Arc<str>>,
+  /// 退出码（OSC 133;D 带出时才有）。
+  pub exit_code: Option<i32>,
+}
+
+/// 快照导出 / 导入的失败原因（RS）。损坏或版本不符按 Invalid 处理——
+/// 恢复路径据此走「没有可恢复内容」。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SnapshotError {
+  /// 本后端核心不提供快照能力。
+  Unsupported,
+  /// 文件内容损坏、被截断、被篡改或 lib 版本不符。
+  Invalid,
+  /// 核心报告的其他失败（内存、IO）。
+  Failed,
+}
+
+/// 指针越过视口边缘的纵向越界量（CORE-12 的生产入口）：载荷是越过
+/// 边缘的像素量（视图层从指针事件直接得出）。上 = 越过视口上缘（向
+/// 更早的历史滚），下 = 越过视口下缘。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum VerticalOvershoot {
+  Up(f64),
+  Down(f64),
+}
+
+/// 一次空闲压缩步进的结果（RS-19 的调度输入）。`Unsupported` 与
+/// `Complete` 必须分开：前者调度器该永久停排，后者只是等到下次输出。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CompressionStep {
+  /// 平台 / 核心不支持历史压缩。
+  Unsupported,
+  /// 这一批做完了，还有后续批。
+  Pending,
+  /// 没有可继续的活了。
+  Complete,
+}
+
+/// 命令标记导航的方向（UX-39/40）：上一个 = 更早的提示符，下一个 = 更晚的。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MarkDirection {
+  Previous,
+  Next,
+}
+
+/// 从核心二进制快照构造 ghostty 后端（RS 恢复入口）的几何与设置组。
+#[derive(Clone, Copy, Debug)]
+pub struct RestoreGeometry {
+  pub columns: usize,
+  pub lines: usize,
+  pub cell_width: u16,
+  pub cell_height: u16,
+  pub history: usize,
 }
 
 /// 核心在解析同一线程内同步回调，请求每轮都会被 worker 排空，
@@ -169,8 +310,101 @@ fn trim_trailing_blanks(runs: &mut Vec<TerminalRun>, scheme: &ColorScheme) {
 /// 纯文本 URL 识别的 scheme 白名单（ADR-002 的补充决定）：只认显式
 /// http/https/ftp；file:// 与裸域名不识别——远端输出不可信，避免把
 /// 任意词误当链接、避免诱导打开本地目标。引号与尖括号排除在外，
-/// 使 "…"、<…>、markdown 链接的边界不进 URL。
-static PLAIN_URL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?i)(?:https?|ftp)://[^\s<>"'`]+"#).unwrap());
+/// 使 "…"、<…>、markdown 链接的边界不进 URL。中文标点与制表线字符
+/// （UX-06/07）也结束 URL：表格边框与 CJK 句读贴着 URL 出现时不应被
+/// 吞进链接；URL 内部的中文与 ASCII 标点不受影响（UX-08）。
+static PLAIN_URL: LazyLock<Regex> = LazyLock::new(|| {
+  Regex::new(r#"(?i)(?:https?|ftp)://[^\s<>"'`\t\x{2500}-\x{259f}，。；：！？、（）《》「」『』“”‘’【】…]+"#).unwrap()
+});
+
+/// 相对路径悬停解析的 token 化（UX-10–17，同 nsgo link.go）：引号包裹是
+/// 一个整体，未引号 token 到空白、尖括号、引号、反引号、竖线与制表线
+/// 字符为止；引号剥离与首尾标点裁剪在 [`resolve_relative_path`] 里做。
+static RELATIVE_TOKEN: LazyLock<Regex> =
+  LazyLock::new(|| Regex::new(r#"'[^'\r\n]+'|"[^"\r\n]+"|[^\s<>"'`|\x{2500}-\x{259f}，。；：！？、]+"#).unwrap());
+
+/// 相对路径解析的结果：折算出的路径原文与 `:行[:列]` 定位后缀。
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ResolvedRelative {
+  path: String,
+  line: Option<u32>,
+  column: Option<u32>,
+}
+
+/// token 是否带 URL scheme（UX-17）：`scheme:` 形态且 scheme 是合法
+/// URL scheme 字符序列（字母开头，字母数字 + - .）。Windows 单字母盘符
+/// （`C:\…`）不是 scheme，由调用方的解析层豁免。
+fn is_scheme_token(token: &str) -> bool {
+  let Some((scheme, rest)) = token.split_once(':') else {
+    return false;
+  };
+  if scheme.is_empty() || !scheme.chars().next().unwrap().is_ascii_alphabetic() {
+    return false;
+  }
+  let scheme_ok = scheme
+    .chars()
+    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
+  // 冒号后跟数字是 `:行` 定位后缀（`src/main.rs:12`），不是 scheme
+  scheme_ok && !rest.starts_with(|c: char| c.is_ascii_digit())
+}
+
+/// 剥掉 `:行[:列]` 定位后缀（UX-10）：行号是 1 起的正整数，列同理。
+fn split_position_suffix(token: &str) -> (&str, Option<u32>, Option<u32>) {
+  let Some((head, suffix)) = token.rsplit_once(':') else {
+    return (token, None, None);
+  };
+  let parse = |value: &str| value.parse::<u32>().ok().filter(|n| *n > 0);
+  match suffix.split_once(':') {
+    Some((line, column)) => match (parse(line), parse(column)) {
+      (Some(line), Some(column)) => (head, Some(line), Some(column)),
+      _ => (token, None, None),
+    },
+    None if !suffix.is_empty() && suffix.chars().all(|c| c.is_ascii_digit()) => {
+      match parse(suffix) {
+        Some(line) => (head, Some(line), None),
+        // `C:` 这类盘符尾巴不是行号
+        None => (token, None, None),
+      }
+    }
+    None => (token, None, None),
+  }
+}
+
+/// 相对路径 token 的悬停解析（存在性检查只在悬停路径上发生，UX-16）：
+/// 剥首括号与尾部标点/定位后缀（同 nsgo 的裁剪阶梯），拼接目录后查
+/// 文件系统。解析结果整组缓存，同一（目录, 原文）不再重复访问磁盘。
+fn resolve_relative_path(directory: &std::path::Path, token: &str) -> Option<ResolvedRelative> {
+  // 带 scheme 的 token 不是相对路径（UX-17）；Windows 单字母盘符豁免
+  if is_scheme_token(token)
+    && !(token.len() >= 2 && token.as_bytes()[1] == b':' && token.as_bytes()[0].is_ascii_alphabetic())
+  {
+    return None;
+  }
+  // 首部括号是包裹符
+  let mut body = token.trim_start_matches(['(', '[', '{']);
+  let (head, line, column) = split_position_suffix(body);
+  body = head;
+  // 尾部句子标点与闭括号是包裹/句读（nsgo 同款集合）
+  body = body.trim_end_matches([')', ']', '}', ',', '.', ';', ':', '!', '?']);
+  if body.is_empty() {
+    return None;
+  }
+  // `~` 展开归视图层既有规则（ADR-055）；相对解析只服务裸相对路径
+  if body.starts_with('~') || body.starts_with('/') || body.starts_with('\\') || body.contains(':') {
+    return None;
+  }
+  let joined = directory.join(body);
+  let metadata = std::fs::metadata(&joined).ok()?;
+  // 编辑器语义是打开文本（ADR-055）：目录打不开；白名单与绝对路径的
+  // 快照识别同口径，把二进制与无意义匹配挡在悬停之前
+  let basename = body.rsplit(['/', '\\']).next().unwrap_or(body);
+  let usable = metadata.is_file() && is_text_basename(basename);
+  usable.then_some(ResolvedRelative {
+    path: body.to_owned(),
+    line,
+    column,
+  })
+}
 
 /// 纯文本路径识别（ADR-055）：绝对 POSIX 路径、`~/` 家目录前缀与
 /// Windows 盘符三种形态，段字符集含 unicode 字母（中文文件名），
@@ -403,22 +637,6 @@ impl SelectionKind {
       _ => Self::Simple,
     }
   }
-
-  fn to_selection_type(self) -> SelectionType {
-    match self {
-      SelectionKind::Simple => SelectionType::Simple,
-      SelectionKind::Word => SelectionType::Semantic,
-      SelectionKind::Line => SelectionType::Lines,
-      SelectionKind::Block => SelectionType::Block,
-    }
-  }
-}
-
-fn side_to_direction(side: CellSide) -> selection::Side {
-  match side {
-    CellSide::Left => selection::Side::Left,
-    CellSide::Right => selection::Side::Right,
-  }
 }
 
 /// 光标形状（DECSCUSR `CSI Ps SP q`），面向视图的三态。隐藏不在这里表达——隐藏时
@@ -597,7 +815,7 @@ struct Size {
 pub struct TerminalModel {
   /// 终端核心后端：VT 解析、网格与滚动历史的唯一所有者。
   core: Box<dyn TerminalCore>,
-  /// 行缓冲：选区按行读网格时复用，避免每帧重新分配。
+  /// 行缓冲：链接识别按行读网格时复用，避免每帧重新分配。
   buffer: RowBuffer,
   /// 视口帧：快照的一次性物化结果，跨帧复用容量（ADR-051 §2.2）。
   viewport: backend::ViewportFrame,
@@ -608,13 +826,12 @@ pub struct TerminalModel {
   cell_px: (u16, u16),
   /// 当前主题的配色方案：网格存的是语义色，每帧快照时才按它解析成 RGB。
   scheme: Arc<ColorScheme>,
-  /// 当前搜索匹配（ADR-015）：网格坐标，快照据此生成视口内的高亮区间。
-  search_match: Option<SearchMatch>,
-  /// 当前选区：网格坐标的锚点，复制文本与画面高亮都按它算。
-  selection: Option<Selection>,
-  /// macOS 上 ⌥ 键的语义（ADR-033）：true = ⌥ 当 Alt，按键报基础键码 +
-  /// alt 修饰；false = 系统原生特殊字符。
-  option_as_alt: bool,
+  /// 相对路径识别的目录（UX-10–17）：最近一次 `Cwd(PathBuf)` 请求的值；
+  /// None = 尚未上报（SSH 会话恒 None）。存在性判定只在悬停时做。
+  link_directory: Option<std::path::PathBuf>,
+  /// （目录, 原文）→ 悬停解析缓存（UX-15/16）：存在时是折算出的路径与
+  /// `:行[:列]` 定位；不存在为 None。目录变化时清空。
+  link_existence: std::collections::HashMap<(Option<std::path::PathBuf>, String), Option<ResolvedRelative>>,
 }
 
 impl TerminalModel {
@@ -681,9 +898,8 @@ impl TerminalModel {
       size: Size { columns, lines },
       cell_px: (0, 0),
       scheme,
-      search_match: None,
-      selection: None,
-      option_as_alt: false,
+      link_directory: None,
+      link_existence: std::collections::HashMap::new(),
     };
     model.push_theme_defaults();
     model
@@ -712,9 +928,10 @@ impl TerminalModel {
     );
   }
 
-  /// 切换 ⌥ 键语义（ADR-033）。下一次按键即按新语义编码。
+  /// 切换 ⌥ 键语义（ADR-033）：转交后端编码器（ghostty 映射为库的
+  /// option_as_alt 选项，alacritty 按合成字符与基础键码取舍）。
   pub fn set_option_as_alt(&mut self, enabled: bool) {
-    self.option_as_alt = enabled;
+    self.core.set_option_as_alt(enabled);
   }
 
   /// 运行时调整滚动历史上限（ADR-035）：后端按新值截断/扩容历史
@@ -792,149 +1009,149 @@ impl TerminalModel {
     self.core.display_offset()
   }
 
-  /// 执行一次搜索（ADR-015）：正则开关关时模式串按字面匹配（转义元字符），
-  /// 开时原样编译；大小写智能：模式全小写不区分大小写。
-  ///
-  /// 命中即更新当前匹配（快照据此生成高亮）并把匹配行滚进视口，同时回报
-  /// 整份网格的匹配总数（搜索条展示用）；无匹配/无效/空模式清掉旧高亮。
+  /// 执行一次搜索（ADR-015 口径随 ADR-078 分后端）：字面与正则的实现、
+  /// 大小写规则与匹配边界都由后端按自己核心的原生方式给出（ghostty 字面量
+  /// 走 libghostty-vt Search，正则是应用层扩展；alacritty 走上游
+  /// `RegexSearch`）。命中即更新当前匹配（快照据此生成高亮）并把匹配行
+  /// 滚进视口，同时回报整份网格的匹配总数。
   pub fn search(&mut self, pattern: &str, regex_enabled: bool, direction: SearchDirection) -> SearchOutcome {
     if pattern.is_empty() {
-      self.search_match = None;
+      self.core.clear_search();
       return SearchOutcome::NoMatch;
     }
-    let Ok(regex) = search::compile(pattern, regex_enabled) else {
-      self.search_match = None;
-      return SearchOutcome::InvalidPattern;
-    };
-    let origin = self.search_origin(direction);
-    let forward = direction == SearchDirection::Forward;
-    let Some(found) = search::next_match(self.core.as_ref(), &regex, origin, forward) else {
-      self.search_match = None;
-      return SearchOutcome::NoMatch;
-    };
-    self.scroll_match_into_view(&found);
-    self.search_match = Some(found);
-    let total = search::count_matches(self.core.as_ref(), &regex);
-    SearchOutcome::Matched {
-      line: found.line,
-      total,
-    }
+    self.core.search(pattern, regex_enabled, direction)
   }
 
   /// 清掉当前匹配与高亮（关闭搜索条时）。
   pub fn clear_search(&mut self) {
-    self.search_match = None;
+    self.core.clear_search();
   }
 
-  /// 本次搜索的起点：有当前匹配就从它的边界继续，没有则从视口边缘起。
-  /// 匹配贴到行尾/行首时要越到相邻行：原点停在原格的相邻格上会被判成
-  /// 「同一处匹配」而原地打转（回车看起来没反应）。
-  fn search_origin(&self, direction: SearchDirection) -> GridPoint {
-    let display_offset = self.core.display_offset() as i32;
-    let last_column = self.size.columns.saturating_sub(1);
-    match (&self.search_match, direction) {
-      // 向前：从当前匹配末尾的下一格起，命中的才是「下一个」
-      (Some(current), SearchDirection::Forward) => {
-        if current.end_column >= last_column {
-          GridPoint::new(current.line + 1, 0)
-        } else {
-          GridPoint::new(current.line, current.end_column + 1)
-        }
-      }
-      // 向后：从当前匹配起点的上一格起
-      (Some(current), SearchDirection::Backward) => {
-        if current.start_column == 0 {
-          GridPoint::new(current.line - 1, last_column)
-        } else {
-          GridPoint::new(current.line, current.start_column - 1)
-        }
-      }
-      // 无当前匹配：视口上/下缘
-      (None, SearchDirection::Forward) => GridPoint::new(-display_offset, 0),
-      (None, SearchDirection::Backward) => GridPoint::new(self.size.lines as i32 - 1 - display_offset, last_column),
-    }
-  }
-
-  /// 把匹配行滚进视口：在屏内则不动（避免逐字输入时每次都跳），
-  /// 在历史深处则对齐到视口中部。
-  fn scroll_match_into_view(&mut self, found: &SearchMatch) {
-    let line = found.line;
-    let display_offset = self.core.display_offset() as i32;
-    if (0..self.size.lines as i32).contains(&(line + display_offset)) {
-      return;
-    }
-    let target = (self.size.lines as i32 / 2) - line;
-    let clamped = target.clamp(0, self.core.history_size() as i32);
-    let delta = clamped - display_offset;
-    if delta != 0 {
-      self.core.scroll(delta);
-    }
-  }
-
-  /// 鼠标按下：以当前格建立新选区。选区语义由点击次数与修饰键决定。
+  /// 鼠标按下：以当前格建立新选区。选区语义由点击次数与修饰键决定，
+  /// 实现归各后端（ghostty 走 libghostty-vt Selection gesture，alacritty
+  /// 走上游 `Selection`）。
   pub fn begin_selection(&mut self, column: usize, row: usize, side: CellSide, kind: SelectionKind) {
-    let point = self.viewport_point(column, row);
-    self.selection = Some(Selection::new(kind.to_selection_type(), point, side_to_direction(side)));
+    self.core.begin_selection(column, row, side, kind);
   }
 
   /// 拖拽中：把选区终点移到新的格。
   pub fn extend_selection(&mut self, column: usize, row: usize, side: CellSide) {
-    let point = self.viewport_point(column, row);
-    if let Some(selection) = self.selection.as_mut() {
-      selection.update(point, side_to_direction(side));
-    }
+    self.core.extend_selection(column, row, side);
   }
 
-  /// 松开鼠标：单击未产生范围时清掉一格的残留高亮。
-  /// 松开鼠标：拖出范围时保留选区；只有单击留下的空选区会被清掉。
+  /// 拖拽延伸 + 视口边缘越界量（CORE-12）：指针越过视口上/下缘时由
+  /// 视图层传入越界像素量，支持边缘自动滚动的后端滚视口并续上选区。
+  pub fn extend_selection_over(
+    &mut self,
+    column: usize,
+    row: usize,
+    side: CellSide,
+    overshoot: Option<VerticalOvershoot>,
+  ) {
+    self.core.extend_selection_over(column, row, side, overshoot);
+  }
+
+  /// 松开鼠标：拖出范围时保留选区；单击留下的残留高亮被清掉。
   /// 返回是否真的清除了选区，调用方据此决定要不要重画。
   pub fn finish_selection(&mut self) -> bool {
-    if !self.selection_is_empty() || self.selection.is_none() {
-      return false;
-    }
-    self.clear_selection();
-    true
+    self.core.finish_selection()
   }
 
   pub fn clear_selection(&mut self) {
-    self.selection = None;
+    self.core.clear_selection();
   }
 
   pub fn selection_is_empty(&self) -> bool {
-    self.selection.as_ref().is_none_or(Selection::is_empty)
+    self.core.selection_is_empty()
   }
 
+  /// 选区文本：ghostty 按 Ghostty 口径（软换行拼接、行尾空白裁剪，
+  /// libghostty-vt Formatter）；alacritty 按上游语义。
   pub fn selection_text(&self) -> Option<String> {
-    let selection = self.selection.as_ref()?;
-    selection::to_string(self.core.as_ref(), selection).filter(|text| !text.is_empty())
-  }
-
-  /// 视口格坐标 -> 网格绝对坐标。宽字符的尾格归到它的前导格，
-  /// 否则复制/选中会从字符中间切开。
-  fn viewport_point(&mut self, column: usize, row: usize) -> GridPoint {
-    let display_offset = self.core.display_offset();
-    let line = row.min(self.size.lines.saturating_sub(1)) as i32 - display_offset as i32;
-    let column = column.min(self.size.columns.saturating_sub(1));
-    let column = if self.is_wide_char_spacer(line, column) {
-      column.saturating_sub(1)
-    } else {
-      column
-    };
-    GridPoint::new(line, column)
-  }
-
-  /// 该格是不是宽字符的尾格。
-  fn is_wide_char_spacer(&mut self, line: i32, column: usize) -> bool {
-    if !self.core.line_in_range(line) {
-      return false;
-    }
-    self.core.read_row(line, &mut self.buffer);
-    self.buffer.cells.get(column).is_some_and(|cell| cell.spacer)
+    self.core.selection_text().filter(|text| !text.is_empty())
   }
 
   /// 当前终端尺寸（列、行），尺寸应答需要。
   pub fn size(&self) -> (usize, usize) {
     (self.size.columns, self.size.lines)
+  }
+
+  /// 命令标记导航（CORE-24 / UX-39–43）：滚到上一个 / 下一个提示符，
+  /// 返回视口是否移动。没有标记或备用屏期间无动作。
+  pub fn jump_mark(&mut self, direction: MarkDirection) -> bool {
+    self.core.jump_mark(direction)
+  }
+
+  /// 是否存在命令标记（导航键有没有动作的判据）。
+  pub fn has_marks(&self) -> bool {
+    self.core.has_marks()
+  }
+
+  /// 导出核心的二进制状态快照（RS，ghostty 后端提供）。
+  pub fn export_snapshot(&mut self) -> Result<Vec<u8>, SnapshotError> {
+    self.core.export_snapshot()
+  }
+
+  /// 空闲压缩步进（RS-19，ghostty 后端提供）：做一批有上限的压缩工作。
+  /// `Unsupported` 与 `Complete` 要分开：前者调度器该永久停排。
+  pub fn compress_step(&mut self) -> CompressionStep {
+    self.core.compress_step()
+  }
+
+  /// 压缩活动代数（RS-19 的调度输入）：变化时才重新安排后续批次。
+  pub fn compression_activity(&self) -> u64 {
+    self.core.compression_activity()
+  }
+
+  /// kitty 动画推进到 now_ms（GX-04），返回下一帧时刻；没有播放中的动画
+  /// 为 None。时刻用调用方自己的单调毫秒时钟，跨调用保持同一时钟。
+  pub fn animation_tick(&mut self, now_ms: u64) -> Option<u64> {
+    self.core.animation_tick(now_ms)
+  }
+
+  /// 设置当前配色明暗（CORE-25）：COLOR_SCHEME 查询应答的输入；程序开启
+  /// 模式 2031 时变化会主动上报（ghostty 后端）。
+  pub fn set_color_scheme_dark(&mut self, dark: bool) {
+    self.core.set_color_scheme_dark(dark);
+  }
+
+  /// kitty 图像介质放开（GX-06）：本地会话 file/temp/shared 全开，SSH
+  /// 会话保持只开直传。worker 按会话类型在启动时调用一次。
+  pub fn set_kitty_image_media(&mut self, file: bool, temp_file: bool, shared_memory: bool) {
+    self.core.set_kitty_image_media(file, temp_file, shared_memory);
+  }
+
+  /// 从核心二进制快照构造 ghostty 后端（RS 恢复入口）。`divider` 是
+  /// 「上次会话结束于…」分界行；几何与历史上限按当前会话设置。恢复
+  /// 整形由核心解释普通 VT 字节完成，期间不产生请求、不外泄。
+  pub fn restore_ghostty_from_snapshot(
+    snapshot: &[u8],
+    geometry: RestoreGeometry,
+    divider: &str,
+    scheme: Arc<ColorScheme>,
+  ) -> Result<Self, SnapshotError> {
+    let RestoreGeometry {
+      columns,
+      lines,
+      cell_width,
+      cell_height,
+      history,
+    } = geometry;
+    let mut model = Self {
+      core: backend::create_restored_ghostty(snapshot, columns, lines, cell_width, cell_height, history, divider)?,
+      buffer: RowBuffer::default(),
+      viewport: backend::ViewportFrame::new(),
+      size: Size {
+        columns: columns.max(2),
+        lines: lines.max(1),
+      },
+      cell_px: (cell_width, cell_height),
+      scheme,
+      link_directory: None,
+      link_existence: std::collections::HashMap::new(),
+    };
+    model.push_theme_defaults();
+    Ok(model)
   }
 
   pub fn snapshot(&mut self) -> TerminalSnapshot {
@@ -945,7 +1162,7 @@ impl TerminalModel {
     let history_size = self.viewport.history;
     let cursor_state = self.viewport.cursor;
     let palette = self.core.palette();
-    let selection = self.selection.as_ref().and_then(|s| s.to_range(self.core.as_ref()));
+    let selection = self.core.selection_range();
     let cursor_visible = cursor_state.visible;
     let cursor_shape = cursor_state.shape;
     let cursor_blinking = cursor_state.blinking;
@@ -999,7 +1216,9 @@ impl TerminalModel {
           hidden: cell.hidden,
           underline,
           underline_color,
-          selected: selection.is_some_and(|range| range.contains(GridPoint::new(grid_line, column))),
+          selected: selection
+            .as_ref()
+            .is_some_and(|range| range.contains(GridPoint::new(grid_line, column))),
           cursor: cursor_visible && at_cursor,
           block: is_block_element(cell.c),
         };
@@ -1247,18 +1466,171 @@ impl TerminalModel {
     }
   }
 
-  /// 当前搜索匹配映射到视口坐标：匹配不在视口内时为 None。
-  /// 单行内的一段（匹配不跨行），行号与列区间一起给出。
+  /// 当前搜索匹配映射到视口坐标的高亮由后端给出（匹配状态归核心 /
+  /// 各后端搜索实现，ADR-078）；匹配不在视口内时为 None。
   fn search_highlight(&self, display_offset: usize) -> Option<SearchHighlight> {
-    let found = self.search_match.as_ref()?;
-    let row = found.line + display_offset as i32;
-    if !(0..self.size.lines as i32).contains(&row) {
+    self.core.search_highlight(display_offset)
+  }
+
+  /// 按键 → 终端字节：转发后端编码器。None = 该按键不产生终端输入。
+  pub fn encode_key(&self, key: &KeyInput) -> Option<Vec<u8>> {
+    self.core.encode_key(key)
+  }
+
+  /// 剪贴板文本编码为终端输入：括号粘贴包裹与净化由后端按自己的核心
+  /// 方式完成。
+  pub fn encode_paste(&self, text: &str) -> Vec<u8> {
+    self.core.encode_paste(text)
+  }
+
+  /// 焦点进入/离开。只有前台程序打开 1004 时才有字节。
+  pub fn encode_focus(&self, focused: bool) -> Option<Vec<u8>> {
+    self.core.encode_focus(focused)
+  }
+
+  /// 程序是否接管了鼠标。接管后按下/拖动/滚轮都应上报，而不是变成选区。
+  pub fn wants_mouse(&self) -> bool {
+    let mode = self.core.modes();
+    mode.mouse_motion || mode.mouse_drag || mode.mouse_report_click
+  }
+
+  /// 鼠标手势的归属裁决（唯一的裁决点，两后端共用；CORE-08）：
+  /// `Shift` 按下 → 本地手势；否则程序接管 → 上报；否则备用屏纵向滚轮
+  /// 转方向键（1007）；其余归本地选区与滚动历史。顺序是终端语义。
+  pub fn dispatch_mouse(&self, gesture: &MouseGesture) -> MouseDispatch {
+    if gesture.modifiers.shift {
+      return MouseDispatch::Local;
+    }
+    if self.wants_mouse() {
+      return MouseDispatch::Program(self.core.encode_mouse(gesture).unwrap_or_default());
+    }
+    if let Some(bytes) = self.encode_alternate_scroll(gesture) {
+      return MouseDispatch::Program(bytes);
+    }
+    MouseDispatch::Local
+  }
+
+  /// 备用屏滚轮（私有模式 1007）：程序没开鼠标上报、又在备用屏上时，
+  /// 纵向滚轮每格转成一次方向键，形式随 DECCKM——备用屏没有滚动历史
+  /// 可翻，less/man/vim 靠这个翻页。字节经后端编码器产生（DECCKM 口径
+  /// 归核心），主屏、横向滚轮、程序关掉 1007 都返回 None。
+  fn encode_alternate_scroll(&self, gesture: &MouseGesture) -> Option<Vec<u8>> {
+    let MouseAction::Wheel(direction, count) = gesture.action else {
+      return None;
+    };
+    let mode = self.core.modes();
+    if !mode.alt_screen || !mode.alternate_scroll {
       return None;
     }
-    Some(SearchHighlight {
-      row: row as usize,
-      columns: found.start_column..found.end_column + 1,
+    let name = match direction {
+      WheelDirection::Up => "up",
+      WheelDirection::Down => "down",
+      WheelDirection::Left | WheelDirection::Right => return None,
+    };
+    let mut bytes = self.core.encode_key(&KeyInput {
+      key: name.into(),
+      key_char: None,
+      control: false,
+      alt: false,
+      shift: false,
+    })?;
+    let repeats = count.max(1) as usize;
+    if repeats > 1 {
+      bytes = bytes.repeat(repeats);
+    }
+    Some(bytes)
+  }
+
+  /// 设置相对路径识别的目录（UX-10）：最近一次 `Cwd` 请求的值；目录变化
+  /// 清空存在性缓存（UX-15）。
+  pub fn set_link_directory(&mut self, directory: Option<std::path::PathBuf>) {
+    if self.link_directory != directory {
+      self.link_existence.clear();
+    }
+    self.link_directory = directory;
+  }
+
+  /// 悬停处的链接查询（UX-10–17，terminal crate 部分）：绝对路径与 URL
+  /// 已在快照里；这里只做相对路径的悬停解析——存在性检查只在悬停时做
+  /// （UX-16），解析结果按（目录, 原文）缓存（UX-15 随目录清空）。快照里
+  /// 的显式链接（OSC 8）与 URL 优先，调用方先查快照 run 再落到这里。
+  pub fn link_at(&mut self, column: usize, row: usize) -> Option<TerminalLink> {
+    let directory = self.link_directory.clone()?;
+    // token 化在逻辑行（跨软换行）文本上进行，与快照的 URL 识别同源
+    let original = self.hover_token(column, row)?;
+    // 带 scheme 的 token 不当路径（UX-17）；Windows 单字母盘符在解析层豁免
+    if is_scheme_token(&original) {
+      return None;
+    }
+    let resolved = self
+      .link_existence
+      .entry((Some(directory.clone()), original.clone()))
+      .or_insert_with(|| resolve_relative_path(&directory, &original))
+      .clone()?;
+    Some(TerminalLink::FilePath {
+      path: Arc::from(resolved.path.as_str()),
+      line: resolved.line,
+      column: resolved.column,
     })
+  }
+
+  /// 悬停格所在逻辑行的路径 token 原文（UX-12 引号整体、UX-13 绝对路径
+  /// 不在此列——它们走快照识别）。悬停列落在 token 外时为 None。
+  fn hover_token(&mut self, column: usize, row: usize) -> Option<String> {
+    // 逻辑行 = 从悬停行往上下跨软换行；文本与格位对齐同 viewport_plain_links
+    let display_offset = self.core.display_offset() as i32;
+    if !(0..self.size.lines).contains(&row) {
+      return None;
+    }
+    let hover_line = row as i32 - display_offset;
+    let mut first = hover_line;
+    while first > self.core.topmost_line() && self.joins_next_line(first - 1) {
+      first -= 1;
+    }
+    let mut last = hover_line;
+    while last < self.core.bottommost_line() && self.joins_next_line(last) {
+      last += 1;
+    }
+
+    let mut text = String::new();
+    let mut hover_byte = None;
+    for line in first..=last {
+      self.core.read_row(line, &mut self.buffer);
+      for (cell_column, cell) in backend::content_cells(&self.buffer.cells) {
+        if line == hover_line && cell_column == column.min(self.size.columns.saturating_sub(1)) {
+          hover_byte = Some(text.len());
+        }
+        text.push(cell.c);
+        if let Some(zerowidth) = &cell.zerowidth {
+          text.push_str(zerowidth);
+        }
+      }
+    }
+    let hover_byte = hover_byte?;
+
+    // token 化同 nsgo link.go：引号包裹是一个整体；未引号 token 到空白、
+    // 尖括号、引号、反引号、竖线与制表线字符为止
+    let mut start = None;
+    let mut end = 0usize;
+    for found in RELATIVE_TOKEN.find_iter(&text) {
+      if found.start() > hover_byte {
+        break;
+      }
+      if found.end() <= hover_byte {
+        continue;
+      }
+      start = Some(found.start());
+      end = found.end();
+    }
+    let (start, end) = (start?, end);
+    let mut original = text[start..end].to_owned();
+    // 引号本身不属于链接（UX-12）
+    if (original.starts_with('"') && original.ends_with('"') && original.len() > 1)
+      || (original.starts_with('\'') && original.ends_with('\'') && original.len() > 1)
+    {
+      original = original[1..original.len() - 1].to_owned();
+    }
+    Some(original)
   }
 }
 
@@ -1266,8 +1638,9 @@ impl TerminalModel {
 mod tests {
   use super::{
     CellSide, CursorKind, MouseDispatch, SearchDirection, SearchHighlight, SearchOutcome, SelectionKind, TermRequest,
-    TerminalLink, TerminalModel, TerminalSnapshot, UnderlineKind,
+    TerminalLink, TerminalModel, TerminalSnapshot, UnderlineKind, VerticalOvershoot,
   };
+  use crate::backend::BackendKind;
   use zhimaterm_base::input::{KeyInput, MouseAction, MouseButton, MouseGesture, WheelDirection};
 
   /// 行内可见文本。去掉尾部空白是为了排除光标格（它是一段带空格的 run），
@@ -1596,6 +1969,26 @@ mod tests {
     assert_eq!(model.encode_key(&modified("f13", true, false, false)), None);
   }
 
+  /// CORE-01b（alacritty 半边，未协商键盘协议）：上档符号按平台键名约定
+  /// 到达——shift 只对大写字母保留，key 与 key_char 都是上档后字符——
+  /// 照常打出该字符。ghostty 半边见
+  /// `ghostty_shifted_symbols_reach_the_core`。
+  #[test]
+  fn alacritty_shifted_symbols_reach_the_pty() {
+    // TerminalModel::new 即 alacritty 默认后端
+    let model = TerminalModel::new(20, 4);
+    for (name, byte) in [("!", b'!'), ("@", b'@'), ("{", b'{'), ("_", b'_'), ("~", b'~')] {
+      let input = KeyInput {
+        key: name.into(),
+        key_char: Some(name.into()),
+        control: false,
+        alt: false,
+        shift: false,
+      };
+      assert_eq!(model.encode_key(&input), Some(vec![byte]), "Shift+{name}");
+    }
+  }
+
   /// macOS 的 ⌥ 会把字母键合成特殊字符（⌥+b = ∫）：`key` 是基础键、
   /// `key_char` 是合成字符。默认（⌥ 不当 Alt，ADR-033）发特殊字符本身，
   /// 不叠 ESC 前缀——「meta + 符号」的混合序列程序无从解码，
@@ -1672,36 +2065,12 @@ mod tests {
       model.encode_key(&modified("space", false, true, false)),
       Some(b"\x1b ".to_vec())
     );
-    // ⌥+←/→ 发 meta 等价物（按词移动，ADR-031 修订），同样不受开关影响
-    assert_eq!(
-      model.encode_key(&modified("left", false, true, false)),
-      Some(b"\x1bb".to_vec())
-    );
-  }
-
-  /// kitty disambiguate 下键码是按键身份：⌥+b 即使带着合成字符（key_char = ∫）
-  /// 也报基础键码 98，与开关无关。
-  #[test]
-  fn kitty_mode_reports_the_base_key_code_even_with_composed_key_char() {
-    let mut model = TerminalModel::new(20, 4);
-    model.advance(b"\x1b[>1u");
-
-    assert_eq!(
-      model.encode_key(&KeyInput {
-        key: "b".into(),
-        key_char: Some("∫".into()),
-        control: false,
-        alt: true,
-        shift: false,
-      }),
-      Some(b"\x1b[98;3u".to_vec())
-    );
   }
 
   /// 功能键的修饰组合带 xterm 修饰参数（1+shift+2alt+4ctrl）：TUI（pi 的
-  /// 按词移动）靠 `\x1b[1;5D` 这类序列区分 ctrl/alt+方向键；**纯 alt 的
-  /// ←/→ 例外**——发 meta 等价物 ESC b/f（主流 shell 默认键表只绑这个
-  /// 形态，修饰 CSI 会被行编辑器当字面插入，ADR-031 修订）。
+  /// 按词移动）靠 `\x1b[1;5D` 这类序列区分 ctrl/alt+方向键；纯 alt 的
+  /// 方向键同样发标准修饰序列（ADR-078：meta 等价物翻译退役，裸 shell
+  /// 按词移动回到用户自己的键位绑定）。
   #[test]
   fn modified_navigation_keys_carry_the_xterm_modifier_parameter() {
     let model = TerminalModel::new(20, 4);
@@ -1712,16 +2081,16 @@ mod tests {
       model.encode_key(&modified("left", true, false, false)),
       Some(b"\x1b[1;5D".to_vec())
     );
-    // 纯 alt 的左右方向键：meta 等价物（zsh/bash/fish 默认绑定的按词移动）
+    // 纯 alt 的方向键发标准修饰序列（ADR-078：meta 翻译退役，CORE-06）
     assert_eq!(
       model.encode_key(&modified("left", false, true, false)),
-      Some(b"\x1bb".to_vec())
+      Some(b"\x1b[1;3D".to_vec())
     );
     assert_eq!(
       model.encode_key(&modified("right", false, true, false)),
-      Some(b"\x1bf".to_vec())
+      Some(b"\x1b[1;3C".to_vec())
     );
-    // meta 表里只有 ←/→：alt+up/down 维持修饰参数
+    // alt+up/down 维持修饰参数
     assert_eq!(
       model.encode_key(&modified("up", false, true, false)),
       Some(b"\x1b[1;3A".to_vec())
@@ -1810,9 +2179,9 @@ mod tests {
       Some(b"\x1b[2;2~".to_vec())
     );
 
-    // DECCKM 不影响 PF 键的 SS3；kitty disambiguate 下这些键仍是 legacy 形式
+    // DECCKM 不影响 PF 键的 SS3
     let mut model = TerminalModel::new(20, 4);
-    model.advance(b"\x1b[?1h\x1b[>1u");
+    model.advance(b"\x1b[?1h");
     assert_eq!(model.encode_key(&plain("f1")), Some(b"\x1bOP".to_vec()));
     assert_eq!(
       model.encode_key(&modified("f6", true, false, false)),
@@ -1862,21 +2231,12 @@ mod tests {
       Some(vec![0x00])
     );
 
-    // DECCKM 不影响 backtab；kitty disambiguate 下带修饰的 tab/space 走 CSI u
+    // DECCKM 不影响 backtab
     let mut model = TerminalModel::new(20, 4);
     model.advance(b"\x1b[?1h");
     assert_eq!(
       model.encode_key(&modified("tab", false, false, true)),
       Some(b"\x1b[Z".to_vec())
-    );
-    model.advance(b"\x1b[>1u");
-    assert_eq!(
-      model.encode_key(&modified("tab", false, false, true)),
-      Some(b"\x1b[9;2u".to_vec())
-    );
-    assert_eq!(
-      model.encode_key(&modified("space", true, false, false)),
-      Some(b"\x1b[32;5u".to_vec())
     );
   }
 
@@ -1900,142 +2260,6 @@ mod tests {
       model.encode_key(&modified("enter", false, false, true)),
       Some(b"\r".to_vec())
     );
-  }
-
-  /// kitty disambiguate 模式：enter/tab/backspace 的修饰组合 legacy 编码无法
-  /// 表达，程序协商过协议（CSI > 1u）后改用 CSI u 的 functional 形式；pi 等 TUI
-  /// 靠 `\x1b[13;5u` 区分 ctrl+enter 的换行语义。无修饰的三键是协议唯一豁免。
-  #[test]
-  fn kitty_disambiguate_mode_encodes_modified_editing_keys_as_csi_u() {
-    let mut model = TerminalModel::new(20, 4);
-
-    // legacy：ctrl+enter 无法区分（与 xterm 一致）；alt+enter 走 ESC 前缀
-    assert_eq!(
-      model.encode_key(&modified("enter", true, false, false)),
-      Some(b"\r".to_vec())
-    );
-    assert_eq!(
-      model.encode_key(&modified("enter", false, true, false)),
-      Some(b"\x1b\r".to_vec())
-    );
-
-    model.advance(b"\x1b[>1u");
-    assert_eq!(
-      model.encode_key(&modified("enter", true, false, false)),
-      Some(b"\x1b[13;5u".to_vec())
-    );
-    assert_eq!(
-      model.encode_key(&modified("enter", false, false, true)),
-      Some(b"\x1b[13;2u".to_vec())
-    );
-    assert_eq!(
-      model.encode_key(&modified("enter", false, true, false)),
-      Some(b"\x1b[13;3u".to_vec())
-    );
-    assert_eq!(
-      model.encode_key(&modified("tab", true, false, false)),
-      Some(b"\x1b[9;5u".to_vec())
-    );
-    assert_eq!(
-      model.encode_key(&modified("backspace", false, true, false)),
-      Some(b"\x1b[127;3u".to_vec())
-    );
-
-    // 无修饰的 enter/tab/backspace 仍走 legacy（崩溃后 shell 里还能敲 reset）；
-    // 带修饰的功能键仍是 xterm 修饰参数形式，不是 CSI u
-    assert_eq!(model.encode_key(&key("enter")), Some(b"\r".to_vec()));
-    assert_eq!(model.encode_key(&key("tab")), Some(b"\t".to_vec()));
-    assert_eq!(model.encode_key(&key("backspace")), Some(vec![0x7f]));
-    assert_eq!(
-      model.encode_key(&modified("left", false, true, false)),
-      Some(b"\x1b[1;3D".to_vec())
-    );
-
-    // 程序退出前 pop 回 legacy
-    model.advance(b"\x1b[<1u");
-    assert_eq!(
-      model.encode_key(&modified("enter", true, false, false)),
-      Some(b"\r".to_vec())
-    );
-  }
-
-  /// kitty disambiguate 模式的另一半：孤立 Esc 与 ctrl/alt+文本键。legacy 下
-  /// `\x1b` 既是 Esc 也是转义序列开头、ctrl+i 与 tab 同为 `\t`、alt+b 的 ESC 前缀
-  /// 与「先 Esc 再 b」无法区分，协议规定这些一律报 CSI u；shift-only 的文本键
-  /// 本身就是文本，照常发文本。
-  #[test]
-  fn kitty_disambiguate_mode_reports_escape_and_modified_text_keys_as_csi_u() {
-    let mut model = TerminalModel::new(20, 4);
-    let shifted_c = KeyInput {
-      key: "c".into(),
-      key_char: Some("C".into()),
-      control: false,
-      alt: false,
-      shift: true,
-    };
-
-    // legacy 基线
-    assert_eq!(model.encode_key(&key("escape")), Some(vec![0x1b]));
-    assert_eq!(model.encode_key(&modified("c", true, false, false)), Some(vec![3]));
-    assert_eq!(
-      model.encode_key(&modified("b", false, true, false)),
-      Some(b"\x1bb".to_vec())
-    );
-
-    model.advance(b"\x1b[>1u");
-    // Esc 带不带修饰都报；无修饰省略修饰参数（kitty 实机口径）
-    assert_eq!(model.encode_key(&key("escape")), Some(b"\x1b[27u".to_vec()));
-    assert_eq!(
-      model.encode_key(&modified("escape", true, false, false)),
-      Some(b"\x1b[27;5u".to_vec())
-    );
-    // ctrl/alt+文本键：键码是未按 shift 的字符，shift 进修饰参数
-    assert_eq!(
-      model.encode_key(&modified("c", true, false, false)),
-      Some(b"\x1b[99;5u".to_vec())
-    );
-    assert_eq!(
-      model.encode_key(&modified("b", false, true, false)),
-      Some(b"\x1b[98;3u".to_vec())
-    );
-    assert_eq!(
-      model.encode_key(&modified("c", true, false, true)),
-      Some(b"\x1b[99;6u".to_vec())
-    );
-    assert_eq!(
-      model.encode_key(&modified("a", true, true, false)),
-      Some(b"\x1b[97;7u".to_vec())
-    );
-    assert_eq!(
-      model.encode_key(&modified("space", true, false, false)),
-      Some(b"\x1b[32;5u".to_vec())
-    );
-    // ctrl+i 与 tab 从此可区分
-    assert_eq!(
-      model.encode_key(&modified("i", true, false, false)),
-      Some(b"\x1b[105;5u".to_vec())
-    );
-    assert_eq!(model.encode_key(&key("tab")), Some(b"\t".to_vec()));
-    // 文本键无修饰 / 仅 shift：仍是文本
-    assert_eq!(model.encode_key(&key("a")), Some(b"a".to_vec()));
-    assert_eq!(model.encode_key(&shifted_c), Some(b"C".to_vec()));
-
-    // pop 回 legacy
-    model.advance(b"\x1b[<1u");
-    assert_eq!(model.encode_key(&key("escape")), Some(vec![0x1b]));
-    assert_eq!(model.encode_key(&modified("c", true, false, false)), Some(vec![3]));
-  }
-
-  /// kitty 能力协商：程序发 CSI ? u 探测，应答非零 flags 它才会启用增强编码。
-  /// pi 实际请求 flags 7（disambiguate + event types + alternate keys）。
-  #[test]
-  fn kitty_keyboard_mode_query_is_answered() {
-    let mut model = TerminalModel::new(20, 4);
-    model.advance(b"\x1b[>7u\x1b[?u");
-    assert!(matches!(
-        model.take_requests().as_slice(),
-        [TermRequest::PtyWrite(text)] if text == "\x1b[?7u"
-    ));
   }
 
   #[test]
@@ -2138,62 +2362,6 @@ mod tests {
     );
   }
 
-  #[test]
-  fn sgr_mouse_encoding_uses_decimal_coordinates() {
-    let mut model = TerminalModel::new(40, 10);
-    model.advance(b"\x1b[?1000h\x1b[?1006h");
-
-    assert_eq!(
-      model.encode_mouse(&press(MouseButton::Left, 10, 5)),
-      Some(b"\x1b[<0;11;6M".to_vec())
-    );
-    // 松开用 m 结尾，按键编号不变
-    assert_eq!(
-      model.encode_mouse(&mouse("release", 10, 5)),
-      Some(b"\x1b[<0;11;6m".to_vec())
-    );
-    // 修饰键：Ctrl 16、Alt 8、Shift 4
-    let mut ctrl_click = press(MouseButton::Right, 0, 0);
-    ctrl_click.modifiers.control = true;
-    assert_eq!(model.encode_mouse(&ctrl_click), Some(b"\x1b[<18;1;1M".to_vec()));
-    // 滚轮：一格一份上报
-    assert_eq!(
-      model.encode_mouse(&mouse("wheel", 0, 0)),
-      Some(b"\x1b[<64;1;1M".to_vec())
-    );
-  }
-
-  #[test]
-  fn drag_and_hover_reporting_follow_the_protocol_mode() {
-    let mut model = TerminalModel::new(40, 10);
-    // 1002：按住时的移动要上报，编号叠加 32
-    model.advance(b"\x1b[?1002h\x1b[?1006h");
-    assert_eq!(
-      model.encode_mouse(&mouse("drag", 3, 2)),
-      Some(b"\x1b[<32;4;3M".to_vec())
-    );
-    assert_eq!(model.encode_mouse(&mouse("hover", 3, 2)), None);
-
-    // 1003：悬停移动也要上报，没有按键时用 3 + 32
-    model.advance(b"\x1b[?1003h");
-    assert_eq!(
-      model.encode_mouse(&mouse("hover", 3, 2)),
-      Some(b"\x1b[<35;4;3M".to_vec())
-    );
-  }
-
-  #[test]
-  fn utf8_mouse_encoding_sends_coordinates_as_codepoints() {
-    let mut model = TerminalModel::new(400, 10);
-    model.advance(b"\x1b[?1000h\x1b[?1005h");
-
-    // 列 300 → 332，超出单字节范围，按 UTF-8 发两个字节
-    let bytes = model.encode_mouse(&press(MouseButton::Left, 300, 0)).unwrap();
-    // 列 300 → 码点 333（含 +1 与 +32 偏移），按 UTF-8 发两个字节
-    assert_eq!(bytes[..4], [0x1b, b'[', b'M', 32]);
-    assert_eq!(&bytes[4..], &[0xc5, 0x8d, 33]);
-  }
-
   /// 备用屏滚轮（1007）：没开鼠标上报的全屏程序（less/man/vim）靠滚轮转方向键翻页；
   /// 主屏滚轮仍是本地回看，横向不转，程序关掉 1007 后也交回本地。
   #[test]
@@ -2246,6 +2414,67 @@ mod tests {
       model.dispatch_mouse(&wheel(WheelDirection::Up, 1)),
       MouseDispatch::Local
     );
+  }
+
+  /// SGR 编码（1006）：坐标十进制 1-based，松开用小写 m、按键编号不变，
+  /// 修饰键按 4/8/16 叠加，滚轮一格一份。
+  #[test]
+  fn sgr_mouse_encoding_uses_decimal_coordinates() {
+    let mut model = TerminalModel::new(40, 10);
+    model.advance(b"\x1b[?1000h\x1b[?1006h");
+
+    assert_eq!(
+      model.core.encode_mouse(&press(MouseButton::Left, 10, 5)),
+      Some(b"\x1b[<0;11;6M".to_vec())
+    );
+    // 松开用 m 结尾，按键编号不变
+    assert_eq!(
+      model.core.encode_mouse(&mouse("release", 10, 5)),
+      Some(b"\x1b[<0;11;6m".to_vec())
+    );
+    // 修饰键：Ctrl 16、Alt 8、Shift 4
+    let mut ctrl_click = press(MouseButton::Right, 0, 0);
+    ctrl_click.modifiers.control = true;
+    assert_eq!(model.core.encode_mouse(&ctrl_click), Some(b"\x1b[<18;1;1M".to_vec()));
+    // 滚轮：一格一份上报
+    assert_eq!(
+      model.core.encode_mouse(&mouse("wheel", 0, 0)),
+      Some(b"\x1b[<64;1;1M".to_vec())
+    );
+  }
+
+  /// 上报分区跟模式走（1002/1003）：1002 上报按住拖动（编号 +32）不上报
+  /// 悬停；1003 悬停也要上报，无按键时编号 3 + 32。
+  #[test]
+  fn drag_and_hover_reporting_follow_the_protocol_mode() {
+    let mut model = TerminalModel::new(40, 10);
+    // 1002：按住时的移动要上报，编号叠加 32
+    model.advance(b"\x1b[?1002h\x1b[?1006h");
+    assert_eq!(
+      model.core.encode_mouse(&mouse("drag", 3, 2)),
+      Some(b"\x1b[<32;4;3M".to_vec())
+    );
+    assert_eq!(model.core.encode_mouse(&mouse("hover", 3, 2)), None);
+
+    // 1003：悬停移动也要上报，没有按键时用 3 + 32
+    model.advance(b"\x1b[?1003h");
+    assert_eq!(
+      model.core.encode_mouse(&mouse("hover", 3, 2)),
+      Some(b"\x1b[<35;4;3M".to_vec())
+    );
+  }
+
+  /// UTF-8 编码（1005）：坐标按码点发（+1 与 +32 偏移后），超单字节的
+  /// 坐标以 UTF-8 多字节落地。
+  #[test]
+  fn utf8_mouse_encoding_sends_coordinates_as_codepoints() {
+    let mut model = TerminalModel::new(400, 10);
+    model.advance(b"\x1b[?1000h\x1b[?1005h");
+
+    // 列 300 → 码点 333（含 +1 与 +32 偏移），按 UTF-8 发两个字节
+    let bytes = model.core.encode_mouse(&press(MouseButton::Left, 300, 0)).unwrap();
+    assert_eq!(bytes[..4], [0x1b, b'[', b'M', 32]);
+    assert_eq!(&bytes[4..], &[0xc5, 0x8d, 33]);
   }
 
   #[test]
@@ -2856,21 +3085,6 @@ mod tests {
   }
 
   #[test]
-  fn paste_is_wrapped_only_when_the_program_enabled_bracketed_paste() {
-    let mut model = TerminalModel::new(20, 2);
-    assert_eq!(model.encode_paste("ls\r\n"), b"ls\n".to_vec());
-    // 关闭时只剔除 CR：ESC 是字面内容，原样透传
-    assert_eq!(model.encode_paste("\x1b[2J"), b"\x1b[2J".to_vec());
-
-    model.advance(b"\x1b[?2004h");
-    let bytes = model.encode_paste("ls\n\x1b[2J");
-    assert_eq!(bytes, b"\x1b[200~ls\n[2J\x1b[201~".to_vec());
-    // 开启时剔除内容里的 ESC 防伪造控制序列，CR 保留由前台程序处理
-    let bytes = model.encode_paste("a\r\x1b[2J\n");
-    assert_eq!(bytes, b"\x1b[200~a\r[2J\n\x1b[201~".to_vec());
-  }
-
-  #[test]
   fn click_count_maps_to_selection_semantics() {
     assert_eq!(SelectionKind::from_click_count(1), SelectionKind::Simple);
     assert_eq!(SelectionKind::from_click_count(2), SelectionKind::Word);
@@ -2957,17 +3171,6 @@ mod tests {
     assert_eq!(model.selection_text().as_deref(), Some("one"));
   }
 
-  /// 双击括号取配对的一段（上游语义）：从 `(` 起找到对应的 `)`，
-  /// 中间的内容整段选中。
-  #[test]
-  fn bracket_selection_takes_the_matching_pair() {
-    let mut model = TerminalModel::new(30, 3);
-    model.advance(b"fn call(a, b) end");
-
-    model.begin_selection(7, 0, CellSide::Left, SelectionKind::Word);
-    assert_eq!(model.selection_text().as_deref(), Some("(a, b)"));
-  }
-
   /// 行选跨软折行：逻辑行是一条，复制出来不应在折行处断开。
   #[test]
   fn line_selection_follows_a_soft_wrap() {
@@ -2999,21 +3202,47 @@ mod tests {
     assert_eq!(model.selection_text().as_deref(), Some("a\tb\n"));
   }
 
-  /// 匹配逐物理行进行：跨软折行的模式不会命中。高亮的表示只有
-  /// 「一行 + 列区间」（ADR-015），跨行的匹配无法被正确高亮。
+  /// 软折行两段是同一逻辑行，两条引擎都按逻辑内容匹配，跨折行命中——
+  /// ADR-015「单次匹配不跨行」的旧行为随 ADR-078 分后端后被两条引擎的
+  /// 原生搜索共同取代（上游 `search_next` 与核心 Search 都按逻辑行喂）。
   #[test]
-  fn search_does_not_match_across_a_soft_wrap() {
-    let mut model = TerminalModel::new(6, 3);
-    // 6 列写 7 个字符：第 7 个字符折到下一行，两行是同一条逻辑行
-    model.advance(b"abcdefg");
+  fn search_matches_across_a_soft_wrap_on_both_engines() {
+    let wheel_case = |backend: BackendKind| {
+      let mut model = TerminalModel::with_backend(backend, 6, 3, 30);
+      // 6 列写 7 个字符：第 7 个字符折到下一行，两行是同一条逻辑行
+      model.advance(b"abcdefg");
+      (
+        model.search("fg", false, SearchDirection::Forward).kind(),
+        model.search("abc", false, SearchDirection::Forward).kind(),
+      )
+    };
+    assert_eq!(wheel_case(BackendKind::Alacritty), ("hit", "hit"), "上游按逻辑行匹配");
+    assert_eq!(wheel_case(BackendKind::Ghostty), ("hit", "hit"), "核心按逻辑行匹配");
+  }
 
+  /// 正则的 \s+ 吃不到硬换行，单次匹配不跨物理行——两条引擎一致的边界。
+  #[test]
+  fn matches_stay_within_a_single_line() {
+    let mut model = TerminalModel::new(40, 3);
+    model.advance(b"tail needle\r\nnext head\r\n");
+
+    // 跨行模式不命中
     assert_eq!(
-      model.search("fg", false, SearchDirection::Forward).kind(),
-      "miss",
-      "跨折行的匹配不命中"
+      model.search(r"needle\s+next", true, SearchDirection::Forward).kind(),
+      "miss"
     );
-    assert_eq!(model.search("abc", false, SearchDirection::Forward).kind(), "hit");
-    assert_eq!(model.search("g", false, SearchDirection::Forward).kind(), "hit");
+
+    // 同内容压在一行上：单行内的正则跨格匹配命中，高亮是这一段
+    let mut model = TerminalModel::new(40, 3);
+    model.advance(b"one needle  two\r\n");
+    assert_eq!(
+      model.search(r"needle\s+two", true, SearchDirection::Forward).kind(),
+      "hit"
+    );
+    assert_eq!(
+      model.snapshot().search_highlight,
+      Some(SearchHighlight { row: 0, columns: 4..15 })
+    );
   }
 
   /// 搜索范围是一整圈：视口里扫完会绕回历史，不会因为停在底部就漏掉更早的输出。
@@ -3202,32 +3431,6 @@ mod tests {
     assert_eq!(back.line(), Some(first_line));
   }
 
-  /// 上游搜索按行喂字符、行边界按输入结束处理：单次匹配不跨行。
-  /// 这是被固化的边界（ADR-015 的取舍说明），不是待修的缺陷。
-  #[test]
-  fn matches_stay_within_a_single_line() {
-    let mut model = TerminalModel::new(40, 3);
-    model.advance(b"tail needle\r\nnext head\r\n");
-
-    // 跨行模式不命中
-    assert_eq!(
-      model.search(r"needle\s+next", true, SearchDirection::Forward).kind(),
-      "miss"
-    );
-
-    // 同内容压在一行上：单行内的正则跨格匹配命中，高亮是这一段
-    let mut model = TerminalModel::new(40, 3);
-    model.advance(b"one needle  two\r\n");
-    assert_eq!(
-      model.search(r"needle\s+two", true, SearchDirection::Forward).kind(),
-      "hit"
-    );
-    assert_eq!(
-      model.snapshot().search_highlight,
-      Some(SearchHighlight { row: 0, columns: 4..15 })
-    );
-  }
-
   /// 测试辅助：把搜索结果折叠成一个可读标签。
   trait SearchOutcomeKind {
     fn kind(&self) -> &'static str;
@@ -3259,6 +3462,262 @@ mod tests {
       snapshot.rows[0].iter().find(|run| run.link.is_some()).unwrap().link,
       Some(TerminalLink::Url("https://example.com/long".into()))
     );
+  }
+
+  // ---------- UX-06 – 17：链接边界与相对路径（M7，ADR-078） ----------
+
+  /// CORE-12 生产入口（L）：`extend_selection_over` 的越界量触发边缘
+  /// 滚动；无越界时与普通 extend 一致。
+  #[test]
+  fn extend_selection_over_drives_edge_autoscroll() {
+    let mut model = TerminalModel::with_backend(super::backend::BackendKind::Ghostty, 40, 3, 100);
+    model.apply_geometry(40, 3, 8, 16);
+    for index in 0..10 {
+      model.advance(format!("line {index}\r\n").as_bytes());
+    }
+    let offset_before = model.display_offset();
+    // 指针在视口首行且越出上缘 5px：滚一行 + 选区续上
+    model.begin_selection(5, 0, CellSide::Left, SelectionKind::Simple);
+    model.extend_selection_over(5, 0, CellSide::Left, Some(VerticalOvershoot::Up(5.0)));
+    assert!(model.display_offset() > offset_before, "越界触发滚动");
+    assert!(model.selection_text().is_some(), "选区续上");
+
+    // alacritty：忽略越界（无边缘滚动能力），普通延伸照常
+    let mut model = TerminalModel::with_backend(super::backend::BackendKind::Alacritty, 40, 3, 100);
+    for index in 0..10 {
+      model.advance(format!("line {index}\r\n").as_bytes());
+    }
+    let offset_before = model.display_offset();
+    model.begin_selection(0, 0, CellSide::Left, SelectionKind::Simple);
+    model.extend_selection_over(4, 0, CellSide::Right, Some(VerticalOvershoot::Up(5.0)));
+    assert_eq!(model.display_offset(), offset_before, "alacritty 忽略越界");
+    // 视口 row 0 是 "line 7"（10 行进 3 行屏），列 0..4 = "line "
+    assert_eq!(model.selection_text().as_deref(), Some("line "), "普通延伸照常");
+  }
+
+  /// CORE-08：Shift 旁路鼠标上报做本地选区（两后端共有裁决，ADR-078 §6）。
+  #[test]
+  fn shift_bypasses_mouse_reporting_for_local_selection() {
+    use super::MouseDispatch;
+    let gesture = |shift: bool| zhimaterm_base::input::MouseGesture {
+      action: zhimaterm_base::input::MouseAction::Press {
+        button: zhimaterm_base::input::MouseButton::Left,
+        click_count: 1,
+      },
+      column: 0,
+      row: 0,
+      side: CellSide::Left,
+      modifiers: zhimaterm_base::input::GestureModifiers {
+        shift,
+        ..Default::default()
+      },
+    };
+    let mut model = TerminalModel::new(40, 3);
+    model.advance(b"hello world");
+    model.advance(b"\x1b[?1002h\x1b[?1006h");
+    // 不按 Shift：上报给程序
+    assert!(matches!(
+      model.dispatch_mouse(&gesture(false)),
+      MouseDispatch::Program(_)
+    ));
+    // 按住 Shift：本地手势，零字节进 PTY
+    assert_eq!(model.dispatch_mouse(&gesture(true)), MouseDispatch::Local);
+    // 本地选区照常工作
+    model.begin_selection(0, 0, CellSide::Left, SelectionKind::Simple);
+    model.extend_selection(4, 0, CellSide::Right);
+    assert_eq!(model.selection_text().as_deref(), Some("hello"));
+  }
+
+  /// UX-06：中文标点结束 URL。
+  #[test]
+  fn url_ends_at_cjk_punctuation() {
+    let mut model = TerminalModel::new(60, 3);
+    model.advance(b"\xe8\xa7\x81https://example.com/x\xef\xbc\x8c\xe5\x8f\xa6https://example.org/y\xe3\x80\x82");
+    model.advance(b"\x1b[2;1H");
+    let runs = &model.snapshot().rows[0];
+    let link = runs.iter().find_map(|run| run.link.clone());
+    assert_eq!(link, Some(TerminalLink::Url("https://example.com/x".into())));
+    let link2 = runs.iter().filter_map(|run| run.link.clone()).next_back();
+    assert_eq!(link2, Some(TerminalLink::Url("https://example.org/y".into())));
+  }
+
+  /// UX-07：制表线字符（U+2500–U+259F）结束 URL。
+  #[test]
+  fn url_ends_at_box_drawing() {
+    let mut model = TerminalModel::new(60, 3);
+    model.advance("\u{2502}https://a.b/c\u{2502}".as_bytes());
+    model.advance(b"\x1b[2;1H");
+    let runs = &model.snapshot().rows[0];
+    let link = runs.iter().find_map(|run| run.link.clone());
+    assert_eq!(link, Some(TerminalLink::Url("https://a.b/c".into())));
+  }
+
+  /// UX-08：URL 内部的中文与 ASCII 标点不被截断。
+  #[test]
+  fn url_keeps_cjk_letters_and_ascii_punctuation() {
+    let mut model = TerminalModel::new(60, 3);
+    model.advance("https://example.com/\u{8def}\u{5f84},a=b".as_bytes());
+    model.advance(b"\x1b[2;1H");
+    let runs = &model.snapshot().rows[0];
+    let link = runs.iter().find_map(|run| run.link.clone());
+    assert_eq!(
+      link,
+      Some(TerminalLink::Url("https://example.com/\u{8def}\u{5f84},a=b".into()))
+    );
+  }
+
+  /// UX-10/11/15/16/17：相对路径的悬停解析——存在性按当前目录判定、
+  /// 结果缓存、带 scheme 的 token 不当路径。
+  #[test]
+  fn relative_path_links_against_the_session_cwd() {
+    let dir = std::env::temp_dir().join("zhimaterm-ux-relative");
+    std::fs::create_dir_all(dir.join("src")).expect("建临时目录");
+    std::fs::write(dir.join("src").join("main.rs"), b"").expect("建文件");
+    let mut model = TerminalModel::new(60, 3);
+    model.advance(b"error at src/main.rs:12 end");
+    model.advance(b"\x1b[2;1H");
+
+    // 没设目录：不是链接
+    assert_eq!(model.link_at(9, 0), None);
+    // 设目录后 token 成链
+    model.set_link_directory(Some(dir.clone()));
+    let link = model.link_at(12, 0);
+    assert!(
+      matches!(&link, Some(TerminalLink::FilePath { path, line: Some(12), .. }) if path.as_ref() == "src/main.rs"),
+      "相对路径成链带行号：{link:?}"
+    );
+    // 缓存：删掉文件后同一 (目录, 原文) 仍命中（UX-16 缓存语义）
+    std::fs::remove_file(dir.join("src").join("main.rs")).expect("删文件");
+    assert!(model.link_at(12, 0).is_some(), "缓存命中不再访问磁盘");
+    // 换目录清缓存（UX-15）
+    let empty = std::env::temp_dir().join("zhimaterm-ux-empty");
+    std::fs::create_dir_all(&empty).expect("建空目录");
+    model.set_link_directory(Some(empty.clone()));
+    assert_eq!(model.link_at(12, 0), None, "目录变化后重查：不存在不成链");
+
+    // 白名单与目录边界（ADR-055 编辑器语义）：目录与名单外二进制不成链，
+    // 名单内的文本文件照常
+    let mut model = TerminalModel::new(80, 3);
+    std::fs::create_dir_all(dir.join("sub")).expect("建目录");
+    std::fs::write(dir.join("app.exe"), b"").expect("建二进制");
+    std::fs::write(dir.join("notes.md"), b"").expect("建文本");
+    model.set_link_directory(Some(dir.clone()));
+    model.advance(b"sub app.exe notes.md");
+    assert_eq!(model.link_at(0, 0), None, "目录不当链接");
+    assert_eq!(model.link_at(4, 0), None, "名单外二进制不当链接");
+    assert!(model.link_at(12, 0).is_some(), "名单内文本照常成链");
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&empty);
+  }
+
+  /// UX-17：带 scheme 的 token 不当路径（C: 盘符豁免归绝对路径规则）。
+  /// `link_at` 是相对路径解析器，scheme token 一律不落回路径；同行放一
+  /// 个真实存在的相对路径作对照，防止「整行都取不到 token」的空洞通过。
+  #[test]
+  fn scheme_tokens_are_not_paths() {
+    let dir = std::env::temp_dir().join("zhimaterm-ux-scheme");
+    std::fs::create_dir_all(&dir).expect("建临时目录");
+    std::fs::write(dir.join("readme.md"), b"").expect("建文件");
+    let mut model = TerminalModel::new(80, 3);
+    model.set_link_directory(Some(dir));
+    // 列 0–12 "https://a.b/x"、空格 13、列 14–27 "gopher://a.b/x"、
+    // 空格 28、列 29–37 "readme.md"
+    model.advance(b"https://a.b/x gopher://a.b/x readme.md");
+
+    assert_eq!(model.link_at(0, 0), None, "URL token 不当路径");
+    assert_eq!(model.link_at(14, 0), None, "名单外 scheme 同样不当路径");
+    let link = model.link_at(29, 0);
+    assert!(
+      matches!(&link, Some(TerminalLink::FilePath { path, .. }) if path.as_ref() == "readme.md"),
+      "同行的真实相对路径照常成链：{link:?}"
+    );
+  }
+
+  /// RN-02：小更新物化成本（200×80 视口、1 行变化 vs 全量）。这是墙钟
+  /// 基准，数值依赖构建档位与机器负载，不进默认套件——按 perf runbook
+  /// 的口径用 `--ignored` 跑，结果以 release 构建汇报（D10 的去留依据）。
+  /// 两种帧各计同样多的帧数，比较的是**单帧均值**。
+  #[test]
+  #[ignore = "墙钟基准：cargo test -p zhimaterm-terminal --release one_dirty_row -- --ignored --nocapture"]
+  fn one_dirty_row_costs_less_than_full_rows() {
+    let mut core = super::backend::create_backend(super::backend::BackendKind::Ghostty, 200, 80, 200);
+    super::backend::TerminalCore::resize(core.as_mut(), 200, 80, 8, 16);
+    for index in 0..90 {
+      super::backend::TerminalCore::advance(
+        core.as_mut(),
+        format!("line {index} padding to make rows wide {:<120}\r\n", "").as_bytes(),
+      );
+    }
+    let mut frame = super::backend::ViewportFrame::new();
+    super::backend::TerminalCore::read_viewport(core.as_mut(), &mut frame);
+
+    // 预热后计时：增量帧（屏上原地重写一行，核心只标该行 dirty）vs
+    // 全量帧（回看偏移变化强制全量物化），各 rounds 帧
+    let rounds = 50;
+    let mean = |total: std::time::Duration| total / rounds;
+    let mut incremental_total = std::time::Duration::ZERO;
+    let mut full_total = std::time::Duration::ZERO;
+    for index in 0..rounds {
+      super::backend::TerminalCore::advance(core.as_mut(), format!("\x1b[5;1Hrow {index} {:<120}", "").as_bytes());
+      let start = std::time::Instant::now();
+      super::backend::TerminalCore::read_viewport(core.as_mut(), &mut frame);
+      incremental_total += start.elapsed();
+
+      // 回到底部那一帧也是全量，不计时（等下一轮的增量帧前先把状态归位）
+      core.scroll(1);
+      let start = std::time::Instant::now();
+      super::backend::TerminalCore::read_viewport(core.as_mut(), &mut frame);
+      full_total += start.elapsed();
+      core.scroll_to_bottom();
+      super::backend::TerminalCore::read_viewport(core.as_mut(), &mut frame);
+    }
+    let (per_frame_incremental, per_frame_full) = (mean(incremental_total), mean(full_total));
+    println!(
+      "RN-02: per_frame_incremental={per_frame_incremental:?} per_frame_full={per_frame_full:?} rounds={rounds}"
+    );
+    assert!(
+      per_frame_incremental < per_frame_full,
+      "增量物化的单帧成本应低于全量：inc={per_frame_incremental:?} full={per_frame_full:?}"
+    );
+  }
+
+  /// RN-01：增量物化与全量逐格相等（驱动输出、滚动、选区、搜索、光标
+  /// 与回看，逐帧对比增量帧与慢路径逐行重读）。
+  #[test]
+  fn incremental_viewport_matches_full_materialization() {
+    use super::backend::RowBuffer;
+    let mut core = super::backend::create_backend(super::backend::BackendKind::Ghostty, 30, 4, 100);
+    core.resize(30, 4, 8, 16);
+    let mut frame = super::backend::ViewportFrame::new();
+    let mut slow = RowBuffer::default();
+
+    let check = |core: &mut Box<dyn super::backend::TerminalCore>,
+                 frame: &mut super::backend::ViewportFrame,
+                 slow: &mut RowBuffer,
+                 stage: &str| {
+      super::backend::TerminalCore::read_viewport(core.as_mut(), frame);
+      for row in 0..core.screen_lines() {
+        let line = row as i32 - frame.offset as i32;
+        super::backend::GridView::read_row(core.as_ref(), line, slow);
+        assert_eq!(
+          frame.rows[row].cells, slow.cells,
+          "{stage}: 视口第 {row} 行与慢路径不一致"
+        );
+      }
+    };
+
+    core.advance(b"alpha\r\nbeta\r\ngamma");
+    check(&mut core, &mut frame, &mut slow, "首次输出");
+    core.advance(b"\x1b[31mred\x1b[0m\r\n");
+    check(&mut core, &mut frame, &mut slow, "增量输出");
+    core.advance(b"\x1b[?1049h\x1b[2Jalt\x1b[?1049l");
+    check(&mut core, &mut frame, &mut slow, "备用屏往返");
+    core.scroll(1);
+    check(&mut core, &mut frame, &mut slow, "回看滚动");
+    core.advance("中文\u{2500}\r\n".as_bytes());
+    check(&mut core, &mut frame, &mut slow, "宽字符与制表线");
+    core.resize(20, 4, 8, 16);
+    check(&mut core, &mut frame, &mut slow, "resize");
   }
 
   /// 折断逻辑行的结尾滚出视口下方（回看历史停在中间）：同上，越过

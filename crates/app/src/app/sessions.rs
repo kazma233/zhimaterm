@@ -220,6 +220,20 @@ impl ZhimaTermApp {
       );
       // 编辑器档位随会话建立带上（ADR-055）；后续变更由 apply_settings 推送
       view.set_editor(editor);
+      // 渲染外观（UX-18–31）同口径：建格带上当前设置值，应用后扇出
+      view.set_render_options(
+        self
+          .settings
+          .settings()
+          .map(|store| store.minimum_contrast_or_default())
+          .unwrap_or(1.0),
+        self
+          .settings
+          .settings()
+          .map(|store| store.padding_color_or_default())
+          .unwrap_or_default(),
+        cx,
+      );
       view
     })
   }
@@ -248,6 +262,7 @@ impl ZhimaTermApp {
     let focus = view.read(cx).focus_handle();
     window.focus(&focus, cx);
     self.sync_pane_focus_ring(self.active, cx);
+    self.sync_views_visibility(cx);
     self.sync_run_activation(cx);
     self.layout_changed(cx);
   }
@@ -448,12 +463,26 @@ impl ZhimaTermApp {
     } else {
       window.focus(&self.sidebar_focus, cx);
     }
-    // 切到这个标签就算看过：清掉它全部格的响铃标记
+    // 切到这个标签就算看过：清掉它全部格的响铃与通知标记（UX-33）
     for view in self.tabs[index].views.values() {
       view.update(cx, |view, cx| view.clear_bell(cx));
+      view.update(cx, |view, cx| view.clear_notification(cx));
     }
+    // 全部格的可见性随活动标签刷新（通知呈现 UX-32/33 的分支依据）
+    self.sync_views_visibility(cx);
     // 活动标签属于工作区状态（ADR-037）：切标签即落盘
     self.layout_changed(cx);
+  }
+
+  /// 同步全部格的可见性（通知呈现 UX-32/33 的分支依据）：活动标签的格
+  /// 置真，其余置假。切换 / 建格 / 恢复布局后调用；视图自己变化才重画。
+  pub(super) fn sync_views_visibility(&mut self, cx: &mut Context<Self>) {
+    for (tab_index, tab) in self.tabs.iter().enumerate() {
+      let visible = tab_index == self.active;
+      for view in tab.views.values() {
+        view.update(cx, |view, cx| view.set_visible(visible, cx));
+      }
+    }
   }
 
   /// 键盘切换会话：按标签顺序循环，跳过浮层在场的情况（由调用方门控）。

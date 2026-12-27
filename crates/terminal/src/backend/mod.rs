@@ -1,8 +1,8 @@
 //! 终端核心的中性契约。
 //!
-//! 后端只负责「字节 → 网格状态」：解析 VT 序列、维护网格与滚动历史、
-//! 回答终端查询。终端语义（画面快照、选区、搜索、转录、输入编码、颜色解析）
-//! 留在共享层，两个后端共用同一份实现——换后端不改变终端对外的行为。
+//! 后端负责「字节 → 网格状态」与各核心的原生能力（编码、选区、搜索，
+//! ADR-078）；共享层保留中性数据面（画面快照、请求、链接识别、颜色
+//! 解析）与两后端共有的鼠标归属裁决——两个后端不再被要求表现一致。
 //!
 //! 行号沿用「以最新输出为锚」的坐标系：0 = 视口首行，负数是滚动历史
 //! （-1 是紧邻视口上方的历史行），正数到视口末行。视口回看偏移
@@ -12,12 +12,37 @@
 use std::sync::Arc;
 use std::time::Instant;
 
+use zhimaterm_base::input::{CellSide, KeyInput, MouseGesture};
+
 use super::CursorKind;
 use super::TermRequest;
 use super::UnderlineKind;
+use crate::{
+  CompressionStep, MarkDirection, SearchDirection, SearchHighlight, SearchOutcome, SelectionKind, SnapshotError,
+};
 
 pub(super) mod alacritty;
 pub(super) mod ghostty;
+
+/// 选区覆盖的网格范围（ADR-078 后端中性的选区面）：起止都是「以最新输出
+/// 为锚」的网格坐标；块选时 start/end 是对角格，行内按列区间取。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct SelectionRange {
+  pub(super) start: GridPoint,
+  pub(super) end: GridPoint,
+  pub(super) is_block: bool,
+}
+
+impl SelectionRange {
+  /// 某格是否落在选区内（快照 `selected` 标记的判定口径：首尾行收紧到
+  /// 各自端点的列，其余行整行）。
+  pub(super) fn contains(&self, point: GridPoint) -> bool {
+    self.start.line <= point.line
+      && self.end.line >= point.line
+      && (self.start.column <= point.column || (self.start.line != point.line && !self.is_block))
+      && (self.end.column >= point.column || (self.end.line != point.line && !self.is_block))
+  }
+}
 
 /// 终端核心后端。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -66,6 +91,28 @@ pub(super) fn create_backend(kind: BackendKind, columns: usize, lines: usize, hi
     BackendKind::Alacritty => Box::new(alacritty::AlacrittyCore::new(columns, lines, history)),
     BackendKind::Ghostty => Box::new(ghostty::GhosttyCore::new(columns, lines, history)),
   }
+}
+
+/// 从核心二进制快照构造 ghostty 终端核心（RS 恢复入口）。失败原因按
+/// 「没有可恢复内容」处理的上层语义折算，本函数只透传错误。
+pub(super) fn create_restored_ghostty(
+  snapshot: &[u8],
+  columns: usize,
+  lines: usize,
+  cell_width: u16,
+  cell_height: u16,
+  history: usize,
+  divider: &str,
+) -> Result<Box<dyn TerminalCore>, crate::SnapshotError> {
+  Ok(Box::new(ghostty::GhosttyCore::restore_from_snapshot(
+    snapshot,
+    columns,
+    lines,
+    cell_width,
+    cell_height,
+    history,
+    divider,
+  )?))
 }
 
 /// 真彩色。
@@ -195,18 +242,16 @@ impl Default for ColorPalette {
   }
 }
 
-/// 终端模式位：输入编码要读的那些。
+/// 终端模式位：共享裁决（鼠标归属、备用屏滚轮）要读的那些。
 ///
-/// 只有「共享层要按模式分支」的项才在这里：模式是终端状态，留在后端，
-/// 共享层按需读取，不做同步。
+/// 模式是终端状态，留在后端，共享层按需读取，不做同步。键盘协议相关
+/// 模式（kitty flags、DECCKM）由各后端自己的编码器直读核心，不经这里。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct TermModes {
-  /// DECCKM：应用光标模式，方向键与 Home/End 走 SS3。
+  /// DECCKM：应用光标模式（备用屏滚轮转出的方向键形式随它）。
   pub app_cursor: bool,
   /// 备用屏激活（vim/htop 等全屏程序）。
   pub alt_screen: bool,
-  /// bracketed paste（私有模式 2004）。
-  pub bracketed_paste: bool,
   /// 焦点上报（私有模式 1004）。
   pub focus_in_out: bool,
   /// 鼠标上报：只报点击（1000）。
@@ -215,14 +260,8 @@ pub(super) struct TermModes {
   pub mouse_drag: bool,
   /// 鼠标上报：任意移动（1003）。
   pub mouse_motion: bool,
-  /// SGR 鼠标编码（1006）。
-  pub sgr_mouse: bool,
-  /// UTF-8 鼠标编码（1005）。
-  pub utf8_mouse: bool,
   /// 备用屏滚轮转方向键（1007）。
   pub alternate_scroll: bool,
-  /// kitty 键盘协议的 disambiguate 模式（CSI > 1u）。
-  pub disambiguate_esc_codes: bool,
 }
 
 /// 光标状态。
@@ -312,7 +351,8 @@ impl RowBuffer {
   }
 }
 
-/// 视口帧：一次物化的整屏数据，快照的唯一数据来源（GLOSSARY「视口帧」）。
+/// 视口帧：整屏一帧的物化数据（未脏行沿用上一帧），快照的唯一数据来源
+/// （GLOSSARY「视口帧」）。
 ///
 /// 批量读是给「批量快照 + `&mut`」形状的核心留的入口：它们不必再为
 /// `&self` 逐行读自建缓存、脏标记与失效协议（ADR-051 §2.2）。
@@ -398,11 +438,6 @@ impl<'a> GridReader<'a> {
     }
   }
 
-  /// 缓存行里的第 column 列。
-  pub(super) fn cell(&self, column: usize) -> Option<&GridCell> {
-    self.buffer.cells.get(column)
-  }
-
   /// 缓存行里的全部列。
   pub(super) fn cells(&self) -> &[GridCell] {
     &self.buffer.cells
@@ -425,35 +460,6 @@ pub(super) fn display_cells(cells: &[GridCell]) -> impl Iterator<Item = (usize, 
 /// 转录）。与 [`display_cells`] 的唯一差别是行末让位格。
 pub(super) fn content_cells(cells: &[GridCell]) -> impl Iterator<Item = (usize, &GridCell)> {
   cells.iter().enumerate().filter(|(_, cell)| !cell.is_placeholder())
-}
-
-/// 落点归属：宽字符尾格归到它的本格（前一列），否则按原列。
-/// 配对由后端保证；行首的无主尾格按原列返回，不越界。
-pub(super) fn owner_column(cells: &[GridCell], column: usize) -> usize {
-  if cells.get(column).is_some_and(|cell| cell.spacer) {
-    column.saturating_sub(1)
-  } else {
-    column
-  }
-}
-
-/// 行末让位格归属的宽字符：宽字符放不下本行末列时，让位格留在行末，
-/// 宽字符本身折到**下一行首列**。返回它的内容（含组合字符），供复制把
-/// 选区末尾的半个宽字符补回文本。`line` 行末不是让位格时返回 None。
-pub(super) fn wrapped_wide_char(grid: &dyn GridView, line: i32) -> Option<GridCell> {
-  let next = line.checked_add(1)?;
-  if next > grid.bottommost_line() {
-    return None;
-  }
-  let mut row = RowBuffer::default();
-  grid.read_row(line, &mut row);
-  row.cells.last().filter(|cell| cell.leading_spacer)?;
-  grid.read_row(next, &mut row);
-  row
-    .cells
-    .first()
-    .filter(|cell| cell.width == 2 && !cell.is_placeholder())
-    .cloned()
 }
 
 /// 网格坐标：行号（以最新输出为锚）+ 列号。
@@ -484,16 +490,6 @@ pub(super) trait GridView {
   fn read_row(&self, line: i32, out: &mut RowBuffer);
   /// 该行是否因宽度折行（行末格带 WRAPLINE 标记）。
   fn row_wrapped(&self, line: i32) -> bool;
-  /// 该行有内容的列数（含）。空行是 0。
-  fn row_length(&self, line: i32) -> usize;
-
-  /// 该列是否是制表位。默认按 8 列间隔近似：上游不外露制表位表的后端
-  /// （alacritty / ghostty，ADR-050 §4 欠账）直接用它；跟踪真实 HTS/TSD
-  /// 的后端覆盖。上游跟进后只改这一处默认实现。
-  fn tab_stop(&self, column: usize) -> bool {
-    column.is_multiple_of(8)
-  }
-
   /// 最靠上的行号（负数，是历史首行）。
   fn topmost_line(&self) -> i32 {
     -(self.history_size() as i32)
@@ -532,8 +528,10 @@ pub(super) fn line_search_right(grid: &dyn GridView, mut point: GridPoint) -> Gr
 
 /// 终端核心的后端契约。
 ///
-/// 后端只做 VT 语义，不做界面语义：画面怎么画、选区怎么复制、搜索怎么
-/// 匹配、按键怎么编码，都在共享层（见 [`crate`]）。
+/// ADR-078 后，各核心能力（编码、选区、搜索）由后端按自己核心的原生方式
+/// 实现；共享层只保留两后端共有的裁决规则（鼠标归属）与中性数据面
+/// （快照、请求、颜色解析）。核心不提供的能力返回 None / false，共享层
+/// 不替它补齐。
 pub(super) trait TerminalCore: GridView {
   /// 喂入 PTY/SSH 输出的原始字节。
   fn advance(&mut self, bytes: &[u8]);
@@ -567,10 +565,11 @@ pub(super) trait TerminalCore: GridView {
   /// 取走解析产生的请求：查询应答、标题、铃声、剪贴板写入等。
   fn take_requests(&mut self) -> Vec<TermRequest>;
 
-  /// 一次物化整个视口：整屏行 + 回看偏移 + 历史行数 + 光标。
+  /// 物化视口帧：整屏行 + 回看偏移 + 历史行数 + 光标。
   ///
   /// 默认实现逐行 `read_row` 拼装，行式后端无需覆盖；批量快照形状的
-  /// 核心一次遍历写满，省掉逐行读背后的缓存与失效协议（ADR-051 §2.2）。
+  /// 核心（ghostty）按渲染态脏行增量物化——未脏行沿用调用方上一帧的
+  /// 数据，整屏脏 / 尺寸或回看偏移变化 / 同步冻结才整屏重写（RN-01）。
   fn read_viewport(&mut self, out: &mut ViewportFrame) {
     out.reset(self.columns(), self.screen_lines());
     out.offset = self.display_offset();
@@ -599,51 +598,107 @@ pub(super) trait TerminalCore: GridView {
   /// 还是调色板「程序改写槽」差分（effective vs default）的基线——不推则
   /// 改写全部被判未改写。
   fn set_theme_defaults(&mut self, _foreground: Rgb, _background: Rgb, _cursor: Rgb, _ansi: &[Rgb; 16]) {}
-}
 
-#[cfg(test)]
-mod shared_derivations {
-  use super::*;
+  // ---------- ADR-078：各后端原生的能力面 ----------
 
-  /// 打包规则：0xRRGGBB，通道序错了颜色整体串色且难发现。
-  #[test]
-  fn pack_rgb_is_rrggbb() {
-    assert_eq!(pack_rgb(0x12, 0x34, 0x56), 0x12_34_56);
-    assert_eq!(pack_rgb(0xff, 0x00, 0x00), 0xff_00_00);
+  /// 按键 → 终端字节。None = 该按键不产生输入。
+  fn encode_key(&self, key: &KeyInput) -> Option<Vec<u8>>;
+
+  /// 剪贴板文本 → 终端输入（括号粘贴由各后端按自己的模式包裹）。
+  fn encode_paste(&self, text: &str) -> Vec<u8>;
+
+  /// 焦点进入/离开。None = 程序没开 1004，无需上报。
+  fn encode_focus(&self, focused: bool) -> Option<Vec<u8>>;
+
+  /// 鼠标手势 → 上报字节。None = 该手势按当前协议无需上报（调用方视为
+  /// 空上报，不落回本地选区）。
+  fn encode_mouse(&self, gesture: &MouseGesture) -> Option<Vec<u8>>;
+
+  /// 建立选区（视口坐标）。
+  fn begin_selection(&mut self, column: usize, row: usize, side: CellSide, kind: SelectionKind);
+
+  /// 拖拽延伸选区（视口坐标）。
+  fn extend_selection(&mut self, column: usize, row: usize, side: CellSide);
+
+  /// 拖拽延伸选区 + 视口边缘越界量（CORE-12 的生产入口）：`overshoot`
+  /// 表达指针越过视口上/下缘的像素量，支持边缘自动滚动的后端据此触发
+  /// 滚动并续上选区；不支持的默认忽略（普通延伸）。
+  fn extend_selection_over(
+    &mut self,
+    column: usize,
+    row: usize,
+    side: CellSide,
+    _overshoot: Option<crate::VerticalOvershoot>,
+  ) {
+    self.extend_selection(column, row, side);
   }
 
-  /// 最小 GridView 桩：只为测默认推导，其余方法给空实现。
-  struct StubGrid;
+  /// 松开鼠标：单击留下的空选区被清掉。返回是否真的清除。
+  fn finish_selection(&mut self) -> bool;
 
-  impl GridView for StubGrid {
-    fn columns(&self) -> usize {
-      80
-    }
-    fn screen_lines(&self) -> usize {
-      24
-    }
-    fn history_size(&self) -> usize {
-      0
-    }
-    fn read_row(&self, _line: i32, _out: &mut RowBuffer) {}
-    fn row_wrapped(&self, _line: i32) -> bool {
-      false
-    }
-    fn row_length(&self, _line: i32) -> usize {
-      0
-    }
+  fn clear_selection(&mut self);
+
+  fn selection_is_empty(&self) -> bool;
+
+  /// 选区文本（各核心自己的复制口径）。
+  fn selection_text(&self) -> Option<String>;
+
+  /// 选区覆盖的网格范围（以最新输出为锚的行号），快照据此标 `selected`。
+  fn selection_range(&self) -> Option<SelectionRange>;
+
+  /// 执行一次搜索，返回反馈；命中同时更新后端内的当前匹配。
+  fn search(&mut self, pattern: &str, regex_enabled: bool, direction: SearchDirection) -> SearchOutcome;
+
+  /// 清掉当前匹配（关闭搜索条）。
+  fn clear_search(&mut self);
+
+  /// 当前搜索匹配映射到视口的高亮（快照消费）。
+  fn search_highlight(&self, display_offset: usize) -> Option<SearchHighlight>;
+
+  /// 命令标记导航：滚到上一个 / 下一个提示符。返回视口是否移动。
+  fn jump_mark(&mut self, direction: MarkDirection) -> bool {
+    let _ = direction;
+    false
   }
 
-  /// 默认制表位是 8 列近似（ADR-050 §4 欠账的单点）：上游跟进后改默认
-  /// 实现，测试跟着改这一处。
-  #[test]
-  fn default_tab_stop_is_every_eighth_column() {
-    assert!(StubGrid.tab_stop(0));
-    assert!(StubGrid.tab_stop(8));
-    assert!(StubGrid.tab_stop(80));
-    assert!(!StubGrid.tab_stop(1));
-    assert!(!StubGrid.tab_stop(9));
+  /// 是否有命令标记（导航键有没有动作，UI 需要区分「无标记」与「到头」）。
+  fn has_marks(&self) -> bool {
+    false
   }
+
+  /// 导出核心的二进制状态快照。核心不提供时返回 Unsupported。
+  fn export_snapshot(&mut self) -> Result<Vec<u8>, SnapshotError> {
+    Err(SnapshotError::Unsupported)
+  }
+
+  /// 空闲压缩步进：做一批有上限的压缩工作。核心不支持压缩时恒为
+  /// `Unsupported`——与「没活了」是两回事，调度器据此永久停排。
+  fn compress_step(&mut self) -> CompressionStep {
+    CompressionStep::Unsupported
+  }
+
+  /// 压缩活动代数（RS-19 的调度输入）：变化时才重新安排后续批次。
+  /// 核心不支持时恒为 0。
+  fn compression_activity(&self) -> u64 {
+    0
+  }
+
+  /// kitty 动画推进到 now_ms，返回下一帧时刻；没有播放中的动画为 None。
+  fn animation_tick(&mut self, now_ms: u64) -> Option<u64> {
+    let _ = now_ms;
+    None
+  }
+
+  /// 设置当前配色明暗（COLOR_SCHEME 查询应答与 2031 上报的输入）。
+  fn set_color_scheme_dark(&mut self, _dark: bool) {}
+
+  /// 切换 ⌥ 键语义（ADR-033）：ghostty 映射为库编码器选项，alacritty
+  /// 在自己的最小编码里取舍合成字符。
+  fn set_option_as_alt(&mut self, enabled: bool);
+
+  /// kitty 图像介质放开（GX-06）：本地会话 file/temp/shared，SSH 只开
+  /// 直传。核心不支持介质控制时为空操作。
+  fn set_kitty_image_media(&mut self, _file: bool, _temp_file: bool, _shared_memory: bool) {}
 }
 
 #[cfg(test)]
@@ -681,16 +736,5 @@ mod row_semantics {
     let content: Vec<usize> = content_cells(&cells).map(|(column, _)| column).collect();
     assert_eq!(display, vec![0, 1, 3]);
     assert_eq!(content, vec![0, 1]);
-  }
-
-  /// 尾格归属前一列；行首无主尾格按原列返回，不越界。
-  #[test]
-  fn owner_column_snaps_tail_spacers_to_the_wide_cell() {
-    let mut cells = vec![GridCell::blank(); 3];
-    cells[0].width = 2;
-    cells[1].spacer = true;
-    assert_eq!(owner_column(&cells, 0), 0);
-    assert_eq!(owner_column(&cells, 1), 0);
-    assert_eq!(owner_column(&cells, 2), 2);
   }
 }
