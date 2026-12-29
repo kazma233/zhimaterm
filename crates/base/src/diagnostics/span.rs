@@ -350,7 +350,7 @@ mod tests {
   #[test]
   fn fields_format_as_key_value_pairs() {
     assert_eq!(format_fields(&[]), "");
-    assert_eq!(format_fields(&[("a", &1), ("kind", &"ssh")]), "a=1 kind=\"ssh\"");
+    assert_eq!(format_fields(&[("a", &1), ("kind", &"probe")]), "a=1 kind=\"probe\"");
   }
 
   #[test]

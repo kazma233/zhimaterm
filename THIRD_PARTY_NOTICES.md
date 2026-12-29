@@ -79,15 +79,10 @@ USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 | 组件 | 版本 | 许可证 | 归属 | 来源 |
 |---|---|---|---|---|
-| aws-lc（C 库） | 5.16.0 | ISC 与 Apache-2.0 等（以 crate 内 `aws-lc/LICENSE` 为准） | Amazon.com, Inc. 与 AWS-LC 贡献者 | 随 `aws-lc-sys` 0.48.0 vendored，构建期编译并静态链接；由 russh 默认 feature 引入，提供 SSH 密码学（ADR-077） |
 | libghostty-vt | 1.0.0 | MIT | Mitchell Hashimoto 与 Ghostty 贡献者 | 经仓内 `ffi/ghostty-vt-sys` 按 GHOSTTY.lock 固定源码包 vendored 构建（ADR-051） |
 
 仓内 `ffi/ghostty-vt-sys` 的 build.rs 改编自 libghostty-vt-sys 0.2.2（MIT OR Apache-2.0）；
 `crates/terminal/src/backend/ghostty/vt.rs` 的封装口径移植自 ghostty-vt 0.8.0（Apache-2.0）所用子集。
-
-aws-lc 的许可与版权声明随 `aws-lc-sys` crate 分发（`aws-lc/LICENSE`）；Rust 封装
-`aws-lc-rs` 1.20.0 自身按 `ISC AND (Apache-2.0 OR ISC)` 发布。本项目以源码构建方式把
-C 库链入发布二进制。
 
 ### 2.2 UI 框架
 
@@ -108,32 +103,25 @@ C 库链入发布二进制。
 |---|---|---|---|
 | alacritty_terminal | 0.26.0 | Apache-2.0 | VT 状态机与 ANSI/VT 序列解析 |
 | anyhow | 1 | MIT OR Apache-2.0 | 错误上下文 |
-| base64 | 0.22 | MIT OR Apache-2.0 | Agent 恢复记录与主机密钥指纹编码（ADR-069） |
+| base64 | 0.22 | MIT OR Apache-2.0 | Agent 恢复记录编码（ADR-069） |
 | chrono | 0.4 | MIT OR Apache-2.0 | 时间戳 |
 | fs2 | 0.4 | MIT OR Apache-2.0 | Agent hook 状态文件锁（ADR-069） |
 | getrandom | 0.3 | MIT OR Apache-2.0 | Agent 恢复 token 的 CSPRNG |
 | gpui | =0.3.0 | Apache-2.0 | 桌面 UI 框架 |
 | gpui_platform | =0.3.0 | Apache-2.0 | UI 框架的平台后端 |
-| hex | 0.4 | MIT OR Apache-2.0 | MAC 与指纹的十六进制编码 |
+| hex | 0.4 | MIT OR Apache-2.0 | Agent 记录 MAC 的十六进制编码 |
 | image | 0.25 | MIT OR Apache-2.0 | kitty 图像 PNG 解码（ADR-065） |
-| keyring | 3 | MIT OR Apache-2.0 | OS 安全凭据存储 |
 | libc | 0.2 | MIT OR Apache-2.0 | Unix 系统调用绑定 |
-| russh | =0.67.1 | Apache-2.0 | SSH 协议栈（ADR-077） |
-| russh-sftp | =4.0.0 | Apache-2.0 | SFTP 客户端（ADR-077） |
 | log | 0.4 | MIT OR Apache-2.0 | 进程诊断与会话日志（ADR-068） |
 | regex | 1 | MIT OR Apache-2.0 | 终端内搜索的正则模式 |
 | rfd（仅 Windows） | 0.15 | MIT | WSL 安装位置的目录选择（ADR-056） |
 | serde | =1.0.229 | MIT OR Apache-2.0 | 配置与存档序列化 |
 | serde_json | =1.0.151 | MIT OR Apache-2.0 | JSON |
-| sha2 | 0.10 | MIT OR Apache-2.0 | Agent 记录 MAC 与主机密钥指纹 |
+| sha2 | 0.10 | MIT OR Apache-2.0 | Agent 记录 MAC（ADR-069） |
 | smallvec | 1.6 | MIT OR Apache-2.0 | 终端网格渲染 |
 | smol | 2 | Apache-2.0 OR MIT | UI 侧异步设施 |
-| tokio | =1.55.0 | MIT | SSH pump 线程内的运行时（ADR-077） |
-| tokio-util | =0.7.20 | MIT | task/取消令牌工具（ADR-077） |
 | unicode-segmentation | 1 | MIT OR Apache-2.0 | 字素簇切分 |
 | unicode-width | 0.2 | MIT OR Apache-2.0 | 组合文本按 wcwidth 折算占格 |
-| uuid | 1 | Apache-2.0 OR MIT | 保存连接条目的唯一 id |
-| socket2（仅 Unix） | 0.5 | MIT OR Apache-2.0 | 监听 socket 的 SO_REUSEADDR |
 | objc2（仅 macOS） | 0.6 | MIT | AppKit 类方法调用 |
 | objc2-app-kit（仅 macOS） | 0.3.2 | Zlib OR Apache-2.0 OR MIT | 标准标题栏高度实测 |
 | objc2-foundation（仅 macOS） | 0.3.2 | MIT | NSGeometry |

@@ -4,7 +4,6 @@
 //! 画面帧与焦点，终端状态只在自己的 worker 内，会话之间不共享任何状态。
 
 use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -25,8 +24,8 @@ use zhimaterm_base::input::{MouseAction, MouseGesture, WheelDirection};
 use zhimaterm_session as session;
 use zhimaterm_session::agent_hook::{AgentHookStore, AgentHookTool};
 use zhimaterm_session::{
-  CommandError, ControlEvent, ForwardEvent, LocalShell, MonitorEvent, MonitorSample, PointerShape, ProgressState,
-  RuntimeParams, Session, SessionConfig, SessionEvent, SessionTarget, StartupSize,
+  CommandError, ControlEvent, LocalShell, PointerShape, ProgressState, RuntimeParams, Session, SessionConfig,
+  SessionEvent, SessionTarget, StartupSize,
 };
 use zhimaterm_terminal::backend::BackendKind;
 use zhimaterm_terminal::{SearchDirection, SearchOutcome, TerminalLink, TerminalSnapshot};
@@ -43,18 +42,12 @@ use zhimaterm_ui::menu;
 use zhimaterm_ui::text;
 use zhimaterm_ui::ui_rems;
 
-// 自动重连已随 ADR-076 退役；这里只保留每秒时钟驱动连接秒表计时。
-
 /// 光标闪烁半周期（ADR-032）：只在程序要求闪烁且窗口激活时跑，每拍翻一次相位。
 const CURSOR_BLINK_INTERVAL: Duration = Duration::from_millis(500);
 
 /// 后端名闪现时长：首次画面到达时中央亮出本格后端名，是「本格用的哪个
 /// 后端」对用户可见的唯一入口（ADR-050 §2 切换粒度）。
 const BACKEND_BADGE_DURATION: Duration = Duration::from_secs(1);
-
-/// 指标历史的保留点数：与迷你图槽位同源（2 秒一拍 × 30 = 最近 1 分钟），
-/// 两边必须一致，图上每槽才有对应样本。
-const METRIC_HISTORY_CAPACITY: usize = run_panel::SPARKLINE_SLOTS;
 
 /// 网格内容与终端面边缘的留白：文字不贴着窗口边、分割条或焦点边框。
 /// 只内缩绘制/命中/PTY 用的矩形，留白区仍是终端底色；点击留白只聚焦
@@ -76,31 +69,9 @@ pub struct SessionHooks {
   pub state_changed: SessionStateChanged,
   /// 关闭本格（结束提示里的「关闭」按钮）：目标格由外壳按视图身份定位。
   pub close_pane: ClosePane,
-  /// SFTP 面板 Esc：侧栏回到会话段并把焦点还给终端。
-  pub close_sftp: WindowAction,
-  /// 侧栏相关状态变化（监控样本、面板就绪、历史未读、会话状态）：
+  /// 侧栏相关状态变化（面板就绪、会话状态）：
   /// 只通知外壳重画侧栏，不跟随每帧输出刷新——终端帧的高频 notify 不进这里。
   pub sidebar_changed: Rc<dyn Fn(&mut App)>,
-}
-
-/// 一条本地转发规则在 UI 侧的运行状态（ADR-011/076）。
-struct ForwardRuleState {
-  /// 稳定规则 id：事件按它对位（不能用列表下标）
-  id: zhimaterm_session::ForwardId,
-  /// 监听失败的原因；None = 正常
-  failed: Option<String>,
-}
-
-/// 远端监控在 UI 侧的状态：SSH 会话收到样本后进入 Live，通道失败进入 Failed。
-enum MonitorState {
-  /// 连接中或本地会话：运行段显示空态
-  None,
-  Failed(String),
-  Live {
-    sample: MonitorSample,
-    cpu_history: VecDeque<f32>,
-    mem_history: VecDeque<f32>,
-  },
 }
 
 /// 文件路径点击的确认浮层载荷（ADR-055）：⌘/Ctrl+点击命中路径时记下
@@ -181,15 +152,15 @@ pub struct TerminalView {
   /// 输入法组合区（组合串 + 选区，UTF-16 协议）：状态机在
   /// `ui::input::ImeComposition`，这里只是适配层与渲染快照
   ime_composition: ImeComposition,
-  /// 运行中可变的终端参数（⌥ 语义、滚动历史上限）：重连会重建 worker
-  /// 与终端模型，用同一份值带回。
+  /// 运行中可变的终端参数（⌥ 语义、滚动历史上限）：worker 与终端模型
+  /// 持有同一份值。
   runtime: RuntimeParams,
-  /// 本格的终端核心后端（ADR-050）：随会话构造定型，重连沿用，不读当前设置。
+  /// 本格的终端核心后端（ADR-050）：随会话构造定型，不读当前设置。
   backend: BackendKind,
   /// 内核闪现截止时刻：None = 不展示。展示条件同时校验未过期，定时器
   /// 漏触发也不会常驻。
   backend_badge_until: Option<Instant>,
-  /// 一次性 gate：只在格子生命周期的首个 Frame 闪现，重连不重闪。
+  /// 一次性 gate：只在格子生命周期的首个 Frame 闪现。
   backend_badge_done: bool,
   /// resize 判重键：完整几何（行列 + 格像素），与命令载荷同形。
   last_size: Rc<Cell<grid::GridGeometry>>,
@@ -233,30 +204,16 @@ pub struct TerminalView {
   editor: EditorChoice,
   /// 本地格的 shell 目标副本：分屏新格跟随本格类型（ADR-021，WSL 即同发行版）
   local_shell: LocalShell,
-  /// 每秒时钟是否在跑（连接秒表，见 ensure_clock）
-  clock_running: bool,
-  /// 本次连接的开始时刻：连接中界面按秒显示已等待时间（区分"慢"与"死"）
-  connecting_started: Instant,
-  /// 当前会话的代数：重连会换代，旧会话迟到的终态事件不得污染新会话状态
-  generation: u64,
-  /// SSH 会话的 SFTP 面板：收到 SftpReady 时创建，句柄与任务事件流都在面板实体里；
-  /// 切走再切回 SFTP 段复用同一实例，不重建、不重连连路（ADR-073 修订）。
-  sftp_panel: Option<gpui::Entity<crate::views::sftp_panel::SftpPanelView>>,
   /// 本地进程探针面板（ADR-028）：收到 ProbeReady 时创建；探针句柄在面板实体里
   probe_panel: Option<gpui::Entity<crate::views::probe_panel::ProbePanelView>>,
   /// 本地默认 Shell 格才有探针：按钮列从首帧就渲染（布局恒定，PTY 列数不因
   /// 事件到达的先后抖动）；WSL 的进程树在 Linux 子系统里，宿主枚举不到
   probe_capable: bool,
-  /// 左侧栏「运行」段当前是否在展示本格：只在本地格驱动探针采样启停。
+  /// 左侧栏「运行」段当前是否在展示本格：只在宿主格驱动探针采样启停。
   run_active: bool,
   /// 前台进程探针（关闭二次确认）：收到 ForegroundProbeReady 时存下，点击
-  /// 关闭那一刻同步查询 shell 前台是否有子程序——无轮询、不占 worker；
-  /// 重连换代会由新事件覆盖
+  /// 关闭那一刻同步查询 shell 前台是否有子程序——无轮询、不占 worker
   foreground_probe: Option<zhimaterm_local::pty::ForegroundProbe>,
-  /// 远端监控：样本与 CPU 历史驱动底栏
-  monitor: MonitorState,
-  /// 本地转发规则的运行状态（ADR-011/076）；没配转发规则的会话为空
-  forward_states: Vec<ForwardRuleState>,
   /// 会话状态与外壳回调
   hooks: SessionHooks,
   /// 搜索条是否展开（ADR-015）
@@ -281,35 +238,25 @@ pub struct TerminalView {
   blink_running: bool,
   /// 上次键入时刻：循环据此让光标在键入后亮满一个半周期再开始翻
   last_input_at: Instant,
-  /// 会话来源：本地显示 `本地Shell`，远端显示 user@host:port
+  /// 会话来源标签（`本地Shell` / `WSL · <发行版>`）：侧栏兜底与关闭确认模态
+  /// 里标识受影响的格。
   source: String,
-  /// 本地会话标识：进程探针与输入语义按它分支；阻塞提示与远端同一套内联块
-  /// （ADR-016 的底栏/中央提示方案已由 ADR-067 取代）。
-  local: bool,
-  /// 操作记录实体（ADR-044，SSH 格独有）：归视图持有、随格销毁（归属见
-  /// ADR-044 追加 2026-11-13 再修订；门面已由 ADR-066 删除），SFTP 面板在
-  /// SftpReady 装配时构造期注入，历史模态与 SFTP 段入口读取
-  history: Option<Entity<zhimaterm_recording::history::SessionHistory>>,
-  /// 历史实体的变化订阅：新操作落历史时刷新底栏「历史」高亮（本地格无）。
-  /// 只作保活持有（Subscription 被 Drop 即退订），没有读它的代码是正常的
-  #[allow(dead_code)]
-  history_sub: Option<gpui::Subscription>,
   /// 回滚持久化文件的键与工作区叶标识（ADR-039）：进程内只增不复用
   number: usize,
-  /// 回滚持久化文件（ADR-039）：本地格恒有路径，开关态另记——关掉记录后
-  /// 重新打开按同一文件续写；SSH 格为 None
+  /// 回滚持久化文件（ADR-039）：恒有路径，开关态另记——关掉记录后
+  /// 重新打开按同一文件续写
   scrollback: Option<std::path::PathBuf>,
   /// Agent 恢复记录文件（ADR-069）：本地宿主格恒有路径，开关态另记；
-  /// SSH/WSL 为 None。
+  /// WSL 为 None。
   agent_record: Option<std::path::PathBuf>,
   /// Agent hook 状态文件（ADR-069 修订）：与 7577 记录分开；用户忽略时
-  /// 两处一起删。SSH/WSL 为 None。
+  /// 两处一起删。WSL 为 None。
   agent_hook: Option<std::path::PathBuf>,
   /// 重启后待用户确认的恢复记录；确认或忽略后撤下。
   agent_offer: Option<AgentOffer>,
 }
 
-/// 会话固有的、由设置决定的参数：随格构造定型，重连沿用同一份。
+/// 会话固有的、由设置决定的参数：随格构造定型。
 pub struct SessionParams {
   /// 运行中可变的终端参数（⌥ 语义、滚动历史上限）。
   pub runtime: RuntimeParams,
@@ -343,39 +290,15 @@ impl TerminalView {
     remembered_agent: Option<AgentOffer>,
     hooks: SessionHooks,
   ) -> Self {
-    // 来源在会话建立前就确定，标题栏据此标明这是本地还是远端会话；
-    // SSH 目标留一份用于原地重连（凭据随会话实体存活，会话关闭即释放）
+    // 来源在会话建立前就确定，标题栏据此标明这是哪类会话
     let source = target.description();
-    let (reconnect_target, closes_on_shell_exit) = match target.clone() {
-      SessionTarget::Local { .. } => (None, true),
-      SessionTarget::Ssh(target) => (Some(target.clone()), false),
-    };
-    // 本地格整条不画底栏（ADR-016），WSL 格同样走本地格语义（ADR-021）
-    let local = matches!(target, SessionTarget::Local { .. });
     // 分屏新格的会话目标跟随本格（ADR-014/021）：本地格记住自己的 shell
     let local_shell = match &target {
       SessionTarget::Local { shell } => shell.clone(),
-      SessionTarget::Ssh(_) => LocalShell::Default { cwd: None },
     };
     // 探针入口（ADR-028）：本地宿主 Shell 格的按钮列，用户指定的 Shell
-    // 同样是宿主进程树。SSH 的 dummy shell 被 `local` 排除；WSL 的进程树
-    // 在子系统里，宿主侧枚举不到
-    let probe_capable = local && !local_shell.is_wsl();
-    // 操作记录只有 SSH 格有（本地格没有写入方与读取方，不再白建实体）；
-    // 实体归视图持有、Drop 连带释放（ADR-044 追加 2026-11-13 再修订），「关闭会话即清空」
-    let history = (!local).then(|| cx.new(|_| zhimaterm_recording::history::SessionHistory::new()));
-    // SSH 格的历史实体变化（新操作落历史）要刷新底栏的「历史」高亮；
-    // 订阅随格存活（Drop 连带释放）
-    let history_sub = history.as_ref().map(|history| {
-      cx.observe(history, |view, _, cx| {
-        (view.hooks.sidebar_changed)(cx);
-        cx.notify();
-      })
-    });
-    let forward_states = match &target {
-      SessionTarget::Local { .. } => Vec::new(),
-      SessionTarget::Ssh(target) => forward_states_from(&target.forwards),
-    };
+    // 同样是宿主进程树；WSL 的进程树在子系统里，宿主侧枚举不到
+    let probe_capable = !local_shell.is_wsl();
     let (session, events) = session::spawn(SessionConfig {
       // 真实行列首帧 layout 才知道：worker 等首个 Resize 再开工（ADR-046）
       size: StartupSize::AwaitLayout { fallback: (96, 30) },
@@ -399,14 +322,14 @@ impl TerminalView {
     let focus = cx.focus_handle();
     let dead_focus = cx.focus_handle();
 
-    Self::watch_events(events, 0, cx);
+    Self::watch_events(events, cx);
     if let Some(offer) = remembered_agent.as_ref()
       && offer.source == AgentOfferSource::Native
     {
       prune_hook_older_than(agent_hook.as_deref(), offer.record.captured_at);
     }
 
-    let mut view = Self {
+    Self {
       focus,
       dead_focus,
       session,
@@ -418,9 +341,8 @@ impl TerminalView {
       padding_color: crate::settings::PaddingColorMode::default(),
       contrast_cache: Rc::new(RefCell::new(grid::ContrastCache::default())),
       snapshot: None,
-      // 连接中由网格下方提示块按秒数现算，状态文案不占一份；本地启动提示
-      // 也走同一个提示块（ADR-067）
-      state: crate::views::session_state::SessionViewState::new(reconnect_target, closes_on_shell_exit),
+      // 启动中由网格下方提示块按秒数现算，状态文案不占一份（ADR-067）
+      state: crate::views::session_state::SessionViewState::new(),
       ime_composition: ImeComposition::default(),
       runtime: params.runtime,
       backend: params.backend,
@@ -450,16 +372,10 @@ impl TerminalView {
       confirm_open: None,
       editor: EditorChoice::System,
       local_shell,
-      clock_running: false,
-      connecting_started: Instant::now(),
-      generation: 0,
-      sftp_panel: None,
       probe_panel: None,
       probe_capable,
       run_active: false,
       foreground_probe: None,
-      monitor: MonitorState::None,
-      forward_states,
       hooks,
       search_open: false,
       search_input: None,
@@ -472,13 +388,8 @@ impl TerminalView {
       blink_running: false,
       last_input_at: Instant::now(),
       source,
-      local,
-      history,
-      history_sub,
       number,
-    };
-    view.ensure_clock(cx);
-    view
+    }
   }
 
   /// 侧边栏用的名字（ADR-053）：前台程序设置的标题优先，否则工作目录
@@ -521,34 +432,19 @@ impl TerminalView {
     self.state.data().bell_pending
   }
 
-  /// 用户显式关闭这一格前是否需要二次确认：未结束的 SSH（连接与远端程序
-  /// 将被断开）、备用屏上有全屏程序在跑，或 shell 前台运行着子程序
-  /// （pi、本地服务等，探针同步查询）；已结束与空闲本地直接关。
+  /// 用户显式关闭这一格前是否需要二次确认：备用屏上有全屏程序在跑，或
+  /// shell 前台运行着子程序（pi、本地服务等，探针同步查询）；已结束与
+  /// 空闲本地直接关。
   pub fn needs_close_confirmation(&self) -> bool {
-    close_needs_confirmation(
-      self.local,
-      self.state.data().exited,
-      self.alt_screen(),
-      self.foreground_busy(),
-    )
+    close_needs_confirmation(self.alt_screen(), self.foreground_busy())
   }
 
-  /// 确认浮层里的原因文案；None = 不需要确认。SSH 优先于本地前台程序——
-  /// 断连接比杀本地程序后果更重，两个条件都在时只说前者。
+  /// 确认浮层里的原因文案；None = 不需要确认。
   pub fn close_confirmation_reason(&self) -> Option<&'static str> {
-    if !close_needs_confirmation(
-      self.local,
-      self.state.data().exited,
-      self.alt_screen(),
-      self.foreground_busy(),
-    ) {
+    if !close_needs_confirmation(self.alt_screen(), self.foreground_busy()) {
       return None;
     }
-    if !self.local {
-      Some("SSH 连接将被断开，正在运行的远端程序会随之终止")
-    } else {
-      Some("有程序正在前台运行，关闭会直接终止它")
-    }
+    Some("有程序正在前台运行，关闭会直接终止它")
   }
 
   /// 备用屏是否激活（vim/htop 等全屏程序）。
@@ -575,7 +471,7 @@ impl TerminalView {
     self.state.data().title.as_deref()
   }
 
-  /// 会话来源（`本地Shell` / `user@host:port`）：关闭确认模态里标识受影响的格。
+  /// 会话来源标签（`本地Shell` / `WSL · <发行版>`）：关闭确认模态里标识受影响的格。
   pub fn source(&self) -> &str {
     &self.source
   }
@@ -651,7 +547,7 @@ impl TerminalView {
   }
 
   /// 左侧栏「运行」段是否正在展示本格：本地探针按它起停采样
-  /// （ADR-028 的空闲零唤醒约束不变），SSH 监控本来常驻，不参与。
+  /// （ADR-028 的空闲零唤醒约束不变）。
   pub(crate) fn set_run_active(&mut self, active: bool, cx: &mut Context<Self>) {
     if self.run_active == active {
       return;
@@ -663,72 +559,20 @@ impl TerminalView {
     cx.notify();
   }
 
-  /// 聚焦格 SFTP 列表的焦点句柄；面板尚未就绪或会话没有 SFTP 时为 None。
-  pub(crate) fn sftp_focus_handle(&self, cx: &App) -> Option<FocusHandle> {
-    self.sftp_panel.as_ref().map(|panel| panel.read(cx).focus_handle())
-  }
-
-  /// 左侧栏 SFTP 段要渲染的实体；没有 SFTP 的会话为 None。
-  pub(crate) fn sftp_panel_entity(&self) -> Option<Entity<crate::views::sftp_panel::SftpPanelView>> {
-    self.sftp_panel.clone()
-  }
-
-  /// SSH 会话应当有 SFTP（面板可能尚未就绪）；本地/WSL 恒无。
-  pub(crate) fn expects_sftp(&self) -> bool {
-    !self.local
-  }
-
-  /// 操作历史是否有未读条目：侧栏 SFTP 段的小圆点。
-  pub(crate) fn history_fresh(&self, cx: &App) -> bool {
-    self
-      .history
-      .as_ref()
-      .is_some_and(|history| history.read(cx).has_fresh())
-  }
-
-  /// 运行段是否需要提示：转发规则监听失败。
-  pub(crate) fn forward_attention(&self) -> bool {
-    self.forward_states.iter().any(|state| state.failed.is_some())
-  }
-
-  /// 会话事件循环：帧与控制事件到达即更新视图。新建与重连共用。
-  /// 事件携带代数：重连后旧会话（其 worker 因通道关闭而发终态）的迟到事件被丢弃。
-  fn watch_events(events: session::SessionEvents, generation: u64, cx: &mut Context<Self>) {
+  /// 会话事件循环：帧与控制事件到达即更新视图。
+  fn watch_events(events: session::SessionEvents, cx: &mut Context<Self>) {
     cx.spawn(async move |this, cx| {
       while let Some(event) = events.recv().await {
         let _ = this.update(cx, |view, cx| {
-          if view.generation == generation {
-            // 控制事件与首帧会改变侧栏（标题/结束态/面板就绪）；普通输出帧
-            // 只重画终端自己，不带着外壳一起刷。
-            let sidebar_changed = matches!(&event, SessionEvent::Control(_)) || view.snapshot.is_none();
-            view.handle_session_event(event, cx);
-            if sidebar_changed {
-              (view.hooks.sidebar_changed)(cx);
-            }
-            cx.notify();
+          // 控制事件与首帧会改变侧栏（标题/结束态/面板就绪）；普通输出帧
+          // 只重画终端自己，不带着外壳一起刷。
+          let sidebar_changed = matches!(&event, SessionEvent::Control(_)) || view.snapshot.is_none();
+          view.handle_session_event(event, cx);
+          if sidebar_changed {
+            (view.hooks.sidebar_changed)(cx);
           }
+          cx.notify();
         });
-      }
-    })
-    .detach();
-  }
-
-  /// 按需启动每秒时钟（连接秒表）：`clock_running` 防止反复起循环；
-  /// 连接结束后循环自己退出并清掉标志。
-  fn ensure_clock(&mut self, cx: &mut Context<Self>) {
-    if self.clock_running {
-      return;
-    }
-    self.clock_running = true;
-    cx.spawn(async move |this, cx| {
-      loop {
-        cx.background_executor().timer(Duration::from_secs(1)).await;
-        let still_ticking = this.update(cx, |view, cx| view.tick_second(cx)).unwrap_or(false);
-        if !still_ticking {
-          // 实体可能已销毁；只在确实拿到时清标志
-          let _ = this.update(cx, |view, _| view.clock_running = false);
-          return;
-        }
       }
     })
     .detach();
@@ -824,93 +668,25 @@ impl TerminalView {
     }
   }
 
-  /// 每秒一次：连接中重画已等待秒数。返回是否还需要继续每秒走。
-  fn tick_second(&mut self, cx: &mut Context<Self>) -> bool {
-    let keep = self.connecting();
-    if keep {
-      cx.notify();
-    }
-    keep
-  }
-
-  /// 连接中：还没有首帧快照且未到结束态。
-  fn connecting(&self) -> bool {
-    self.snapshot.is_none() && !self.state.data().exited
-  }
-
-  /// 会话结束后是否提供原地重连（只有 SSH 会话）。
-  pub fn can_reconnect(&self) -> bool {
-    self.state.data().reconnect_target.is_some()
-  }
-
   /// 焦点格的当前工作目录（ADR-039 采样）：新开本地会话继承它（ADR-054）。
-  /// SSH 不追踪、WSL 宿主侧采集不到、采样未到时均为 None。
+  /// WSL 宿主侧采集不到、采样未到时为 None。
   pub fn cwd(&self) -> Option<std::path::PathBuf> {
     self.state.data().cwd.clone()
   }
 
-  /// 分屏新格要用的会话目标（ADR-014）：跟随本格的类型——SSH 格用同一目标
-  /// （凭据只在内存里，随新格独立持有），本地格开同一 shell（WSL 格即同一
-  /// 发行版，ADR-021）。本地新格的目录继承本格**当前** cwd（ADR-054），
+  /// 分屏新格要用的会话目标（ADR-014）：开同一 shell（WSL 格即同一
+  /// 发行版，ADR-021）。新格的目录继承本格**当前** cwd（ADR-054），
   /// 尚未上报的格保留构造目录。
   pub fn split_target(&self) -> SessionTarget {
-    match &self.state.data().reconnect_target {
-      Some(target) => SessionTarget::Ssh(target.clone()),
-      None => {
-        let shell = self.local_shell.clone();
-        let cwd = self.cwd().or_else(|| shell.cwd().map(std::path::PathBuf::from));
-        SessionTarget::Local {
-          shell: shell.with_cwd(cwd),
-        }
-      }
+    let shell = self.local_shell.clone();
+    let cwd = self.cwd().or_else(|| shell.cwd().map(std::path::PathBuf::from));
+    SessionTarget::Local {
+      shell: shell.with_cwd(cwd),
     }
   }
 
-  /// 手动重连（R 键）：用保存的目标原地重新建立会话（ADR-076 只保留手动重连）。
-  pub fn reconnect(&mut self, cx: &mut Context<Self>) {
-    self.start_reconnect(cx);
-  }
-
-  /// 原地重连的共用实现：丢弃残余状态，用保存的目标重新建立会话。
-  /// 初始网格用默认尺寸，连接期间的 resize 会作为初始尺寸补上。
-  fn start_reconnect(&mut self, cx: &mut Context<Self>) {
-    let Some(target) = self.state.data().reconnect_target.clone() else {
-      return;
-    };
-    self.snapshot = None;
-    // 重连后输入该回到终端；会话复活，撤销待 blur（状态复位单点在归约器）
-    fold_signal(&mut self.state, SessionSignal::ReconnectStarting, Instant::now());
-    self.monitor = MonitorState::None;
-    self.connecting_started = Instant::now();
-    self.generation += 1;
-    // 重连会在 worker 上再记一条同编号的 session.spawn：这里先说明它是重连
-    crate::app::trace::event!("reconnect_start", number = self.number, generation = self.generation);
-    let (session, events) = session::spawn(SessionConfig {
-      // 真实行列首帧 layout 才知道：worker 等首个 Resize 再开工（ADR-046）
-      size: StartupSize::AwaitLayout { fallback: (96, 30) },
-      target: SessionTarget::Ssh(target),
-      number: self.number,
-      // 重连沿用本格原后端，不读当前设置：同一格换终端内核不可行
-      backend: self.backend,
-      history: self.runtime.scrolling_history,
-      scrollback: self.scrollback.clone(),
-      // 只有 SSH 会话会重连；Agent 记录与 cwd 集成都属于本地宿主格。
-      agent_record: None,
-      cwd_integration: false,
-    });
-    session.set_theme(Arc::new(zhimaterm_ui::theme::current(cx).scheme));
-    self.session = session;
-    Self::watch_events(events, self.generation, cx);
-    self.ensure_clock(cx);
-    cx.notify();
-  }
-
-  /// 工作区持久化投影（ADR-037）：SSH 格不持久化（重启后必须显式重连），
-  /// 本地格只记形态——Shell 与工作目录恢复时取当前设置。
+  /// 工作区持久化投影（ADR-037）：只记形态——Shell 与工作目录恢复时取当前设置。
   pub fn workspace_leaf(&self) -> Option<crate::workspace::SavedNode> {
-    if self.state.data().reconnect_target.is_some() {
-      return None;
-    }
     match &self.local_shell {
       LocalShell::Default { .. } | LocalShell::Program { .. } => Some(crate::workspace::SavedNode::Local {
         number: self.number,
@@ -945,7 +721,7 @@ impl TerminalView {
     self.session.set_theme(scheme);
   }
 
-  /// 运行中调整终端参数（⌥ 语义、滚动历史上限）：记下供重连带回，
+  /// 运行中调整终端参数（⌥ 语义、滚动历史上限）：记下当前生效值，
   /// 并推给 worker 的终端模型（ADR-033/035）。
   pub fn set_runtime_params(&mut self, runtime: RuntimeParams) {
     self.runtime = runtime;
@@ -953,8 +729,7 @@ impl TerminalView {
   }
 
   /// 运行中开关回滚记录（设置「关闭后恢复会话内容」，ADR-039）：关掉时
-  /// worker 停写并删掉本格文件，重新打开按同一路径续写；SSH 格没有回滚
-  /// 文件，忽略。
+  /// worker 停写并删掉本格文件，重新打开按同一路径续写。
   pub fn set_scrollback_enabled(&self, enabled: bool) {
     if let Some(path) = &self.scrollback {
       self.session.set_scrollback(enabled.then(|| path.clone()));
@@ -1043,11 +818,6 @@ impl TerminalView {
     self.font = font.clone();
     self.base_metrics = metrics;
     self.apply_zoom(cx);
-    // SFTP 面板存着字体给之后创建的输入框（重命名、新建目录）用，跟着换
-    if let Some(panel) = self.sftp_panel.as_ref() {
-      let panel_font = font::terminal_font(&font.family);
-      panel.update(cx, |panel, _| panel.set_font(panel_font));
-    }
   }
 
   /// 本格当前生效字号：临时缩放值优先，否则跟随设置（UX-02）。
@@ -1169,12 +939,10 @@ impl TerminalView {
         // 新一帧且指针仍停在网格上：按当前位置重发一次悬停查询（UX-10）。
         // worker 按结果变化去重，不会造成事件风暴；相对路径的存在性可能
         // 随输出与目录变化，旧结论不能跨帧沿用
-        if let Some((column, row)) = self.hovered
-          && self.local
-        {
+        if let Some((column, row)) = self.hovered {
           self.session.hover_cell(column, row);
         }
-        // 首个画面到达时闪现内核身份：一次性，重连不重闪
+        // 首个画面到达时闪现内核身份：一次性
         if !self.backend_badge_done {
           self.backend_badge_done = true;
           self.show_backend_badge(cx);
@@ -1184,17 +952,6 @@ impl TerminalView {
         }
       }
       SessionEvent::Control(control) => match control {
-        ControlEvent::SftpReady(handle, events) => {
-          // SSH 会话才发：面板实体自己持有句柄与任务事件流，随会话存活；
-          // 会话关闭后句柄调用报明确错误，面板里能看到。历史实体构造期
-          // 注入（ADR-044 追加 2026-11-13 再修订）：面板是唯一写入方，直接写视图持有的实体
-          let font = font::terminal_font(&self.font.family);
-          let history = self.history.clone().expect("SSH 格必有历史实体");
-          let close_panel = self.hooks.close_sftp.clone();
-          self.sftp_panel = Some(
-            cx.new(|cx| crate::views::sftp_panel::SftpPanelView::new(handle, events, font, history, close_panel, cx)),
-          );
-        }
         ControlEvent::ProbeReady(handle) => {
           // 探针面板实体自己持有句柄：开面板起采样、收面板停采样，
           // 会话关闭时实体随格销毁，采样线程随之回收
@@ -1225,40 +982,6 @@ impl TerminalView {
             cx.notify();
           }
         }
-        ControlEvent::ForwardReady(events) => {
-          // 转发状态流独立于帧与控制通道：自己起消费循环，事件到达即重画。
-          // 闭包带代数：重连后旧连接迟到的事件不得污染新会话的转发状态。
-          let generation = self.generation;
-          cx.spawn(async move |this, cx| {
-            while let Some(event) = events.recv().await {
-              let _ = this.update(cx, |view, cx| {
-                if view.generation == generation {
-                  view.apply_forward_event(event);
-                  (view.hooks.sidebar_changed)(cx);
-                  cx.notify();
-                }
-              });
-            }
-          })
-          .detach();
-        }
-        ControlEvent::MonitorReady(events) => {
-          // 监控流独立于帧与控制通道：自己起消费循环，样本到达即重画。
-          // 事件闭包带代数：重连后旧连接迟到的样本不得污染新会话。
-          let generation = self.generation;
-          cx.spawn(async move |this, cx| {
-            while let Some(event) = events.recv().await {
-              let _ = this.update(cx, |view, cx| {
-                if view.generation == generation {
-                  view.apply_monitor(event);
-                  (view.hooks.sidebar_changed)(cx);
-                  cx.notify();
-                }
-              });
-            }
-          })
-          .detach();
-        }
         // 其余都是纯状态转移：归约器裁决（可无头测试），视图只执行效果
         control => {
           let effects = crate::views::session_state::reduce(&mut self.state, control, Instant::now());
@@ -1277,13 +1000,8 @@ impl TerminalView {
           cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
         SessionEffect::Receipt(text) => {
-          // 回执是瞬时反馈，不再占会话状态栏；本地格与远端格同一口径。
+          // 回执是瞬时反馈，走窗口级 toast，不占会话状态栏。
           zhimaterm_ui::toast::info(cx, text);
-        }
-        SessionEffect::CloseSftpPanel => {
-          if let Some(panel) = self.sftp_panel.as_ref() {
-            panel.update(cx, |panel, cx| panel.mark_closed(cx));
-          }
         }
         SessionEffect::PersistCwd => {
           let changed = self.hooks.state_changed.clone();
@@ -1305,94 +1023,8 @@ impl TerminalView {
     }
   }
 
-  /// 监控事件落地：样本刷新底栏并滚动 CPU/内存历史，失败原因替换监控区显示。
-  /// 内存缺数据的周期不进历史：历史长度对不上时宁可少画，不画成 0%。
-  fn apply_monitor(&mut self, event: MonitorEvent) {
-    match event {
-      MonitorEvent::Sample(sample) => match &mut self.monitor {
-        MonitorState::Live {
-          sample: current,
-          cpu_history,
-          mem_history,
-        } => {
-          let mem_percent = sample.mem_percent();
-          *current = sample;
-          cpu_history.push_back(sample.cpu_percent);
-          if let Some(percent) = mem_percent {
-            mem_history.push_back(percent);
-          }
-          while cpu_history.len() > METRIC_HISTORY_CAPACITY {
-            cpu_history.pop_front();
-          }
-          while mem_history.len() > METRIC_HISTORY_CAPACITY {
-            mem_history.pop_front();
-          }
-        }
-        _ => {
-          let mem_percent = sample.mem_percent();
-          let mut cpu_history = VecDeque::with_capacity(METRIC_HISTORY_CAPACITY);
-          cpu_history.push_back(sample.cpu_percent);
-          let mut mem_history = VecDeque::with_capacity(METRIC_HISTORY_CAPACITY);
-          if let Some(percent) = mem_percent {
-            mem_history.push_back(percent);
-          }
-          self.monitor = MonitorState::Live {
-            sample,
-            cpu_history,
-            mem_history,
-          };
-        }
-      },
-      MonitorEvent::Failed(reason) => self.monitor = MonitorState::Failed(reason),
-    }
-  }
-
-  /// 本地转发状态落地（ADR-011/076）：运行段只区分正常与监听失败；
-  /// 初始监听结果与中途失效都折进失败槽，活跃连接数不在这层展示。
-  fn apply_forward_event(&mut self, event: ForwardEvent) {
-    match event {
-      ForwardEvent::Listening { rule, .. } => {
-        if let Some(state) = self.forward_states.iter_mut().find(|state| state.id == rule) {
-          state.failed = None;
-        }
-      }
-      ForwardEvent::ListenFailed { rule, reason } => {
-        if let Some(state) = self.forward_states.iter_mut().find(|state| state.id == rule) {
-          state.failed = Some(reason);
-        }
-      }
-      // 监听中途失效与建立失败共用失败槽：对用户都是"这条规则不再可用"
-      ForwardEvent::Closed { rule } => {
-        if let Some(state) = self.forward_states.iter_mut().find(|state| state.id == rule) {
-          state.failed = Some("本地监听已失效".to_owned());
-        }
-      }
-      ForwardEvent::ConnCount { .. } => {}
-    }
-  }
-
   fn handle_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
     use crate::views::terminal_keys::{KeyRoute, route_key};
-    // 阻塞提示里的 Esc：主机密钥取消。提示块没有独立焦点，Esc 从网格
-    // 或输入框冒泡到视图根，先于普通路由裁决。
-    if event.keystroke.key == "escape" && self.state.data().trust_request.is_some() {
-      self.answer_trust(false, cx);
-      cx.stop_propagation();
-      return;
-    }
-    // 首次信任可用 Enter 确认；密钥变化必须鼠标点击，不接 Enter。
-    if event.keystroke.key == "enter"
-      && self
-        .state
-        .data()
-        .trust_request
-        .as_ref()
-        .is_some_and(|request| !request.changed)
-    {
-      self.answer_trust(true, cx);
-      cx.stop_propagation();
-      return;
-    }
     // 守卫顺序（确认浮层 → 搜索 → 死会话 → 焦点 → 连接中）在纯函数里，
     // 见 `terminal_keys::route_key`；这里只执行动作
     let route = route_key(
@@ -1417,16 +1049,10 @@ impl TerminalView {
         self.navigate_search(direction, cx);
         cx.stop_propagation();
       }
-      // 视图比应用层根节点更早接住 R（双保险：IME 管道可能先吃掉按键）
-      KeyRoute::Reconnect => {
-        self.reconnect(cx);
-        cx.stop_propagation();
-      }
       // 死会话/连接中的其余键不消费：留给应用层根节点（Esc/Enter 动作）
       KeyRoute::Consumed | KeyRoute::NotFocused => {}
-      // 连接中 Ctrl+C：立即进入结束态，后台连接按自身预算自然收尾
+      // 连接中 Ctrl+C：立即进入结束态，后台启动按自身结果自然收尾
       KeyRoute::CancelConnecting => {
-        self.generation += 1;
         let effects = fold_signal(&mut self.state, SessionSignal::ConnectingCancelled, Instant::now());
         self.apply_session_effects(effects, cx);
         cx.notify();
@@ -1452,7 +1078,7 @@ impl TerminalView {
       return;
     }
     let font = font::terminal_font(&self.font.family);
-    let input = cx.new(|cx| TextInput::new(cx, "搜索滚动历史", false, font).with_accessible_label("终端内搜索"));
+    let input = cx.new(|cx| TextInput::new(cx, "搜索滚动历史", font).with_accessible_label("终端内搜索"));
     // 每次编辑增量搜：读到文本就发给 worker，结果与高亮随后到达
     cx.observe(&input, |view, _, cx| view.run_incremental_search(cx))
       .detach();
@@ -1625,14 +1251,6 @@ impl TerminalView {
     });
   }
 
-  /// 用户对未知主机密钥的决定。
-  fn answer_trust(&mut self, accept: bool, cx: &mut Context<Self>) {
-    self.session.trust_host(accept);
-    // 不写状态文案：连接中由底栏按秒数现算；拒绝的原因由会话的 Failed 给出
-    fold_signal(&mut self.state, SessionSignal::TrustAnswered, Instant::now());
-    cx.notify();
-  }
-
   /// 某一格上的链接目标（OSC 8 或纯文本识别）。
   fn link_at(&self, column: usize, row: usize) -> Option<TerminalLink> {
     let runs = self.snapshot.as_ref()?.rows.get(row)?;
@@ -1652,7 +1270,7 @@ impl TerminalView {
   fn actionable_link(&self, link: &TerminalLink) -> bool {
     match link {
       TerminalLink::Url(_) => true,
-      TerminalLink::FilePath { path, .. } => self.local && editor::expand_home(path).exists(),
+      TerminalLink::FilePath { path, .. } => editor::expand_home(path).exists(),
     }
   }
 
@@ -1685,7 +1303,7 @@ impl TerminalView {
           let remembered = (self.worker_link_cell == Some((column, row)))
             .then(|| self.worker_link.clone())
             .flatten();
-          if self.local && self.snapshot.is_some() {
+          if self.snapshot.is_some() {
             self.session.hover_cell(column, row);
           }
           remembered
@@ -1708,7 +1326,7 @@ impl TerminalView {
     let Some((column, row)) = self.hovered else {
       return;
     };
-    if !self.local || self.link_at(column, row).is_some() {
+    if self.link_at(column, row).is_some() {
       return;
     }
     self.worker_link_cell = Some((column, row));
@@ -1917,14 +1535,8 @@ impl EntityInputHandler for TerminalView {
   ) {
     // IME 提交与 keydown 是两条并行的写入入口：mac 侧输入处理器在会话结束
     // 后仍可能残留（帧末只增不清），平台会把按键继续路由到这里——守卫必须
-    // 有，且不能只是吞掉：死会话判定与 keydown 同源（terminal_keys），
-    // 否则按键两边都不处理，R 重连对用户彻底失灵
+    // 有，且不能只是吞掉：死会话不再收任何输入
     if self.state.data().exited {
-      if crate::views::terminal_keys::dead_session_text(self.can_reconnect(), text)
-        == crate::views::terminal_keys::DeadSessionKey::Reconnect
-      {
-        self.reconnect(cx);
-      }
       return;
     }
     // 提交：输入法确认的文本按原样发给前台程序（是打字，不是粘贴）
@@ -2110,11 +1722,11 @@ fn zoom_step(current: Option<f32>, base: f32, step: ZoomStep) -> Option<f32> {
   }
 }
 
-/// 关闭确认的判定（验收需求）：未结束的 SSH 会话、备用屏全屏程序或 shell
+/// 关闭确认的判定（验收需求）：备用屏全屏程序或 shell
 /// 前台的子程序（pi、本地服务等，探针检测）需要确认，已结束的会话与空闲
 /// 本地 shell 直接关。纯函数，便于单测。
-fn close_needs_confirmation(local: bool, exited: bool, alt_screen: bool, foreground_child: bool) -> bool {
-  (!local && !exited) || alt_screen || (local && foreground_child)
+fn close_needs_confirmation(alt_screen: bool, foreground_child: bool) -> bool {
+  alt_screen || foreground_child
 }
 
 /// 回看标记的整体不透明度：最后一次滚动后 1s 内从 1 线性降到 0，
@@ -2354,17 +1966,6 @@ fn render_confirm_open(
   ]
 }
 
-/// 按连接配置里的规则表初始化 UI 状态：初始正常，监听结果等 pump 上报。
-fn forward_states_from(forwards: &[zhimaterm_session::ForwardRule]) -> Vec<ForwardRuleState> {
-  forwards
-    .iter()
-    .map(|rule| ForwardRuleState {
-      id: rule.id,
-      failed: None,
-    })
-    .collect()
-}
-
 impl Drop for TerminalView {
   fn drop(&mut self) {
     self.session.close();
@@ -2374,13 +1975,11 @@ impl Drop for TerminalView {
 impl Render for TerminalView {
   fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
     let tokens = zhimaterm_ui::theme::tokens(cx);
-    // 焦点裁决都在渲染时机做（事件循环拿不到 window）：重连后把焦点交回
-    // 终端（活会话要输入）；会话结束把焦点移出输入网格、落到格内非输入
-    // 容器——不能 blur 到无焦点（按键派发不经过应用层，死会话裸键全部
-    // 失灵），也不能留在网格（IME/文本管道活着，R 双发）。一次性标志的
-    // 消费在归约器（take_focus_action），这里只执行
+    // 焦点裁决都在渲染时机做（事件循环拿不到 window）：会话结束把焦点移出
+    // 输入网格、落到格内非输入容器——不能 blur 到无焦点（按键派发不经过
+    // 应用层，死会话裸键全部失灵），也不能留在网格（IME/文本管道活着，
+    // 字符双发）。一次性标志的消费在归约器（take_focus_action），这里只执行
     match self.state.take_focus_action() {
-      Some(FocusAction::Terminal) => window.focus(&self.focus, cx),
       Some(FocusAction::OffGrid) => window.focus(&self.dead_focus, cx),
       None => {}
     }
@@ -2406,7 +2005,7 @@ impl Render for TerminalView {
       .bg(gpui::rgb(tokens.bg_root))
       .text_color(gpui::rgb(tokens.fg))
       // 只有终端网格持有焦点才带上 "Terminal" 上下文：复制/粘贴绑定只在终端生效，
-      // SFTP 面板的输入框获得焦点后，⌘C/⌘V 仍归输入框自己处理（见 input::app_key_bindings）
+      // 焦点在输入框（搜索条、浮层等）时，⌘C/⌘V 仍归输入框自己处理（见 input::app_key_bindings）
       .key_context(if self.focus.is_focused(window) {
         "ZhimaTerm Terminal"
       } else {
@@ -2454,152 +2053,93 @@ impl Render for TerminalView {
 
 impl TerminalView {
   /// 阻塞态提示块：挂在网格下方，占真实布局高度，不覆盖回滚内容。
-  /// 只处理终端确实不可用的状态；监控不可用在运行段，回执走 toast。
+  /// 只处理终端确实不可用的状态；非阻塞回执走 toast。
   fn render_session_notice(
     &self,
     tokens: &zhimaterm_ui::theme::UiTokens,
     cx: &mut Context<Self>,
   ) -> Option<gpui::AnyElement> {
     let data = self.state.data();
-    if let Some(request) = data.trust_request.clone() {
-      let view = cx.entity();
-      return Some(
-        crate::views::session_notice::trust(tokens, &request, move |accept, cx| {
-          view.update(cx, |view, cx| view.answer_trust(accept, cx));
-        })
-        .into_any_element(),
-      );
-    }
     let view = cx.entity();
     let close_hook = self.hooks.close_pane.clone();
-    let close_view = view.clone();
-    let actions = || crate::views::session_notice::EndedActions {
-      reconnect: {
-        let view = view.clone();
-        Rc::new(move |_, cx| {
-          view.update(cx, |view, cx| view.reconnect(cx));
-        })
-      },
-      close: {
-        let close_view = close_view.clone();
-        let close_hook = close_hook.clone();
-        Rc::new(move |window, cx| close_hook(close_view.clone(), window, cx))
-      },
+    let close_action: WindowAction = {
+      let close_view = view.clone();
+      let close_hook = close_hook.clone();
+      Rc::new(move |window, cx| close_hook(close_view.clone(), window, cx))
     };
 
     if data.exited {
-      let heading = if self.local {
-        "本地 Shell 无法启动"
-      } else {
-        "连接已结束"
-      };
+      let heading = "本地 Shell 无法启动";
       let status = if data.status.is_empty() {
-        "连接已结束"
+        "会话已结束"
       } else {
         data.status.as_str()
       };
       return Some(
-        crate::views::session_notice::ended(tokens, heading, status, self.can_reconnect(), actions())
-          .into_any_element(),
+        crate::views::session_notice::ended(
+          tokens,
+          heading,
+          status,
+          crate::views::session_notice::EndedActions { close: close_action },
+        )
+        .into_any_element(),
       );
     }
 
-    if self.local {
-      if self.snapshot.is_none() {
-        return Some(crate::views::session_notice::local_starting(tokens).into_any_element());
-      }
-      if !data.status.is_empty() {
-        return Some(
-          crate::views::session_notice::write_error(tokens, &data.status, actions().close).into_any_element(),
-        );
-      }
-      // 重启恢复提示（ADR-069）：首帧已到（shell 已在提示符附近）才显示；
-      // 只给鼠标动作，用户确认前不执行任何恢复命令。
-      if let Some(offer) = self.agent_offer.clone() {
-        let record = offer.record;
-        let can_resume = record.simple_resume_command().is_some();
-        let view = cx.entity();
-        let resume_view = view.clone();
-        let dismiss_view = view;
-        return Some(
-          crate::views::session_notice::agent_resume(
-            tokens,
-            &record,
-            can_resume,
-            move |_, _, cx| {
-              resume_view.update(cx, |view, cx| view.resume_agent(cx));
-            },
-            move |_, _, cx| {
-              dismiss_view.update(cx, |view, cx| view.dismiss_agent_offer(cx));
-            },
-          )
-          .into_any_element(),
-        );
-      }
-      return None;
+    if self.snapshot.is_none() {
+      return Some(crate::views::session_notice::local_starting(tokens).into_any_element());
     }
-
-    if self.connecting() {
+    if !data.status.is_empty() {
+      return Some(crate::views::session_notice::write_error(tokens, &data.status, close_action).into_any_element());
+    }
+    // 重启恢复提示（ADR-069）：首帧已到（shell 已在提示符附近）才显示；
+    // 只给鼠标动作，用户确认前不执行任何恢复命令。
+    if let Some(offer) = self.agent_offer.clone() {
+      let record = offer.record;
+      let can_resume = record.simple_resume_command().is_some();
+      let view = cx.entity();
+      let resume_view = view.clone();
+      let dismiss_view = view;
       return Some(
-        crate::views::session_notice::connecting(tokens, &self.source, self.connecting_started.elapsed().as_secs())
-          .into_any_element(),
+        crate::views::session_notice::agent_resume(
+          tokens,
+          &record,
+          can_resume,
+          move |_, _, cx| {
+            resume_view.update(cx, |view, cx| view.resume_agent(cx));
+          },
+          move |_, _, cx| {
+            dismiss_view.update(cx, |view, cx| view.dismiss_agent_offer(cx));
+          },
+        )
+        .into_any_element(),
       );
     }
     None
   }
 
-  /// 左侧栏「运行」段：SSH 资源监控、本地进程探针、WSL 空态。
-  /// 监控通道失败只在这里说明；终端仍然可用，不挡输入区。
+  /// 左侧栏「运行」段：本地进程探针与空态。
   pub(crate) fn render_run_panel(
     &self,
     tokens: &zhimaterm_ui::theme::UiTokens,
     _cx: &mut Context<Self>,
   ) -> gpui::AnyElement {
-    if self.local {
-      if self.probe_capable {
-        if let Some(panel) = self.probe_panel.as_ref() {
-          return div().size_full().child(panel.clone()).into_any_element();
-        }
-        return run_panel::empty(tokens, "进程探针准备中", "PTY 就绪后开始采样").into_any_element();
+    if self.probe_capable {
+      if let Some(panel) = self.probe_panel.as_ref() {
+        return div().size_full().child(panel.clone()).into_any_element();
       }
-      return run_panel::empty(
-        tokens,
-        "WSL 会话没有运行面板",
-        "进程树在 Linux 子系统里，宿主侧枚举不到",
-      )
-      .into_any_element();
+      return run_panel::empty(tokens, "进程探针准备中", "PTY 就绪后开始采样").into_any_element();
     }
-    if self.connecting() {
-      return run_panel::empty(tokens, "连接中", "连接完成后开始接收监控样本").into_any_element();
-    }
-    if self.state.data().exited {
-      return run_panel::empty(tokens, "会话已结束", "运行信息随连接停止").into_any_element();
-    }
-    match &self.monitor {
-      MonitorState::Live {
-        sample,
-        cpu_history,
-        mem_history,
-      } => {
-        let forward = run_panel::ForwardSummary {
-          total: self.forward_states.len(),
-          failed: self
-            .forward_states
-            .iter()
-            .filter(|state| state.failed.is_some())
-            .count(),
-        };
-        run_panel::render_monitor(tokens, &self.source, sample, cpu_history, mem_history, forward)
-      }
-      MonitorState::Failed(reason) => run_panel::unavailable(tokens, reason).into_any_element(),
-      MonitorState::None => {
-        run_panel::empty(tokens, "监控尚未开始", "连接建立后显示 CPU / 内存 / 磁盘 / 网速").into_any_element()
-      }
-    }
+    run_panel::empty(
+      tokens,
+      "WSL 会话没有运行面板",
+      "进程树在 Linux 子系统里，宿主侧枚举不到",
+    )
+    .into_any_element()
   }
 
   /// 主区容器：终端网格面与全部浮层（搜索条、文件路径确认）的宿主。
-  /// SFTP 与进程面板已迁到左侧栏，不再占用终端宽度。
+  /// 进程探针面板在左侧栏，不占用终端宽度。
   fn render_main_area(&self, tokens: &zhimaterm_ui::theme::UiTokens, cx: &mut Context<Self>) -> gpui::Div {
     div()
       .flex_1()
@@ -2690,8 +2230,8 @@ impl TerminalView {
     div()
       .id("terminal-surface")
       .relative()
-      // 终端字体只属于网格区域（含字体特性，ADR-059）：顶栏、底栏与
-      // SFTP 面板这些界面文字从应用根继承界面字体（设置里可换）
+      // 终端字体只属于网格区域（含字体特性，ADR-059）：顶栏、侧栏与
+      // 提示块这些界面文字从应用根继承界面字体（设置里可换）
       .font(font::terminal_grid_font(&self.font))
       .text_size(px(self.effective_font_size()))
       .flex_1()
@@ -3184,18 +2724,14 @@ mod terminal_view_tests {
     assert!(hover_notify_needed(&a, &a));
   }
 
-  /// 关闭确认（验收需求）：SSH 未结束、全屏程序或前台子程序在跑要确认，
-  /// 其余直接关。
+  /// 关闭确认（验收需求）：全屏程序或前台子程序在跑要确认，其余直接关。
   #[test]
-  fn close_confirmation_covers_live_ssh_fullscreen_and_foreground_programs() {
+  fn close_confirmation_covers_fullscreen_and_foreground_programs() {
     use super::close_needs_confirmation;
-    // SSH：连接活着必确认；已结束（仅剩残留画面/SFTP 已失效）不拦
-    assert!(close_needs_confirmation(false, false, false, false));
-    assert!(!close_needs_confirmation(false, true, false, false));
-    // 本地：空闲 shell 直接关；全屏程序（备用屏）与前台子程序（探针）都要确认
-    assert!(!close_needs_confirmation(true, false, false, false));
-    assert!(close_needs_confirmation(true, false, true, false));
-    assert!(close_needs_confirmation(true, false, false, true));
+    // 空闲 shell 直接关；全屏程序（备用屏）与前台子程序（探针）都要确认
+    assert!(!close_needs_confirmation(false, false));
+    assert!(close_needs_confirmation(true, false));
+    assert!(close_needs_confirmation(false, true));
   }
 }
 

@@ -25,6 +25,6 @@
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>ZhimaTerm 需要访问局域网以连接您网络内的 SSH/SFTP 服务器。</string>
+    <string>ZhimaTerm 访问本地网络资源时使用。</string>
 </dict>
 </plist>

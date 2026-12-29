@@ -8,6 +8,9 @@
 
 ## 范围与边界
 
+> 注记（2026-12-28）：SSH/SFTP 已随 [ADR-079](../decisions/079-remove-ssh-sftp.md) 整体移除，本文中 SSH 门控场景与「Windows 验收走 SSH 会话」的口径作废；Windows 本地 ConPTY 不转发 OSC 的平台事实不变，相关验收只能在 macOS/Linux 进行。其余场景映射仍有效。
+
+
 - 做：
   - 临时字号缩放（放大 / 缩小 / 复位，三对快捷键）。
   - 纯文本 URL 在中文标点与制表符处截断。
@@ -30,8 +33,8 @@
     alacritty 会话里对应的界面不出现、导航键无动作。
   - **Windows 本地会话没有这些事件**（验收实测，2026-12-26）：ConPTY 不转发
     程序输出里的 OSC 序列（见 CORE 篇「边界」），所以 UX-32 – 43 里依赖
-    OSC 9 / 777、9;4、133、22 的呈现只在 SSH 会话与 macOS / Linux 本地会话
-    生效；Windows 本地会话上相关界面不出现属平台限制。
+    OSC 9 / 777、9;4、133、22 的呈现只在 macOS / Linux 本地会话生效
+    （原 SSH 通道已随 ADR-079 移除）；Windows 本地会话上相关界面不出现属平台限制。
   - 新设置项都归「终端」分类页（ADR-071），受「恢复本页默认」约束；手改配置
     文件写了非法值时按该页既有口径跳过坏项留好项。
   - 留白延伸只改绘制。留白的几何（6px，绘制 / 命中 / PTY / IME 同源，
@@ -196,7 +199,7 @@ Then 都按既有规则（ADR-055）成链，不依赖会话当前目录
 
 #### Scenario: UX-14 只有本地会话识别相对路径
 ```gherkin
-Given 一个 SSH 会话，屏上有 "src/main.rs"
+Given 一个 WSL 会话，屏上有 "src/main.rs"
 When 悬停
 Then 不是链接
 ```
@@ -448,12 +451,12 @@ Then 视口不动，也没有字节写进 PTY
 | UX-25 – UX-31 | `padding_extends_edge_cells_by_default` / `prompt_rows_do_not_extend_upward` / `powerline_and_default_rows_do_not_extend` / `alt_screen_and_extend_always_skip_heuristics` / `padding_background_keeps_terminal_background` / `full_block_uses_foreground_and_wide_tail_uses_previous_cell` / `padding_rects_share_pixel_edges` |
 | UX-32 – UX-35 | `notification_toasts_in_the_active_tab` / `background_notification_marks_the_sidebar_row` / `notification_text_never_reaches_logs_or_disk` / `notification_text_joins_title_and_body` / `notification_mark_follows_arrival_and_viewing`（alacritty 无事件源属结构保证） |
 | UX-36 – UX-38 | `sidebar_row_shows_progress_states`（含「effects 为空 = 不抢焦点」） / `progress_badge_follows_the_reported_states` / `session_exit_clears_progress_and_notification` |
-| UX-39 – UX-43 | `jump_mark_command_moves_the_viewport_through_the_worker` / `jump_mark_navigates_prompt_history_through_the_session`（SSH 门控 e2e）/ `alacritty_jump_mark_command_is_a_noop_in_the_worker` / `alacritty_jump_mark_is_a_noop_through_the_session`（`crates/session`）；`ghostty_command_marks_and_navigation` / `jump_mark_without_marks_or_on_alt_screen_is_a_noop` / `marks_follow_history_trimming`（`crates/terminal`） |
+| UX-39 – UX-43 | `jump_mark_command_moves_the_viewport_through_the_worker` / `alacritty_jump_mark_command_is_a_noop_in_the_worker` / `alacritty_jump_mark_is_a_noop_through_the_session`（`crates/session`）；`ghostty_command_marks_and_navigation` / `jump_mark_without_marks_or_on_alt_screen_is_a_noop` / `marks_follow_history_trimming`（`crates/terminal`）；原 ghostty 会话级用例随 SSH 门控一同删除（ADR-079） |
 | CORE-26（映射） | `every_pointer_shape_maps_to_a_cursor_style` |
 | CORE-11（视图半边） | `vertical_overshoot_measures_the_distance_beyond_the_edge` |
-| UX-23（性能半边） | `runbooks/perf-acceptance.md` 的 7 项 |
+| UX-23（性能半边） | `runbooks/perf-acceptance.md` 的本地性能用例 |
 | UX-31、UX-32 | 人工验收：非整像素缩放下看留白接缝；真实指针下看 toast 与侧栏标记 |
-| UX-32 – UX-43（Windows） | 人工验收须用 SSH 会话：Windows 本地会话（ConPTY）收不到这些 OSC |
+| UX-32 – UX-43（Windows） | 人工验收须在 macOS / Linux 本地会话进行：Windows 本地会话（ConPTY）收不到这些 OSC（原 SSH 通道已随 ADR-079 移除） |
 
 文档去向：`features.md` 的「超链接」「鼠标与选区」「终端核心事件」三节按
 本篇改写；ADR-055 加相对路径修订段；ADR-064 加留白颜色修订段；ADR-015 加

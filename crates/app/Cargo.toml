@@ -3,7 +3,7 @@ name = "zhimaterm-app"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.98"
-description = "Developer-focused desktop terminal with local and SSH shells, multi-tab sessions, and integrated SFTP"
+description = "Developer-focused desktop terminal with local shells, multi-tab sessions, and split panes"
 license = "MIT"
 default-run = "zhimaterm"
 
@@ -11,9 +11,7 @@ default-run = "zhimaterm"
 zhimaterm-base = { path = "../base" }
 zhimaterm-terminal = { path = "../terminal" }
 zhimaterm-local = { path = "../local" }
-zhimaterm-recording = { path = "../recording" }
 zhimaterm-session = { path = "../session" }
-zhimaterm-connections = { path = "../connections" }
 zhimaterm-ui = { path = "../ui" }
 anyhow = "1"
 chrono = "0.4"
@@ -60,7 +58,7 @@ winresource = "0.1"
 productName = "ZhimaTerm"
 version = "0.1.0"
 identifier = "me.kazma.zhimaterm"
-description = "Developer-focused desktop terminal with local and SSH shells, multi-tab sessions, and integrated SFTP"
+description = "Developer-focused desktop terminal with local shells, multi-tab sessions, and split panes"
 publisher = "kazma"
 category = "Utility"
 outDir = "target/release"

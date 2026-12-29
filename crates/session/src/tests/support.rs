@@ -1,17 +1,15 @@
 //! 会话测试的共享驱动层：e2e 与性能验收共用一份「驱动 Session 并等待事件」
 //! 的口径（收敛自两份已漂移的手写 harness）。
 //!
-//! 等待循环只有两个——Session 通道与 SFTP 任务通道——新的 wait 变体 = 一行
-//! 提取谓词，不复制循环；session 协议演进只改这里。单侧专用的 helper 留在
-//! 各自文件，但内部复用这里的循环。
+//! 等待循环只有一个——Session 通道——新的 wait 变体 = 一行提取谓词，不复制
+//! 循环；session 协议演进只改这里。单侧专用的 helper 留在各自文件，但内部
+//! 复用这里的循环。
 
-use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use crate::sftp::{SftpEvent, SftpEvents, SftpHandle, TaskId, TaskOutcome, TaskProgress};
 use crate::{
-  CommandError, ControlEvent, LocalShell, Session, SessionConfig, SessionEvent, SessionEvents, SessionTarget, SshAuth,
-  SshTarget, StartupSize, spawn as session_spawn,
+  CommandError, ControlEvent, LocalShell, Session, SessionConfig, SessionEvent, SessionEvents, SessionTarget,
+  StartupSize, spawn as session_spawn,
 };
 use zhimaterm_base::input::KeyInput;
 use zhimaterm_terminal::TerminalSnapshot;
@@ -20,8 +18,7 @@ use zhimaterm_terminal::TerminalSnapshot;
 /// 20ms 统一为紧口径，等待判定只会更细，不会更慢通过）。
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 
-/// 本地默认 shell 会话。用例里的终端语义一律在本地验证：SSH 后端不改变
-/// 终端语义。
+/// 本地默认 shell 会话。用例里的终端语义一律在本地验证。
 pub fn spawn(columns: usize, lines: usize) -> (Session, SessionEvents) {
   spawn_local(SessionConfig {
     size: StartupSize::Fixed(columns, lines),
@@ -43,100 +40,6 @@ pub fn spawn(columns: usize, lines: usize) -> (Session, SessionEvents) {
 pub fn spawn_local(config: SessionConfig) -> (Session, SessionEvents) {
   zhimaterm_local::pty::isolate_shell_environment();
   session_spawn(config)
-}
-
-/// SSH 测试服务端连接参数；缺任一环境变量即返回 None（用例自行跳过）。
-pub struct SshSetup {
-  pub host: String,
-  pub port: u16,
-  pub user: String,
-  pub key: PathBuf,
-  pub config_dir: PathBuf,
-}
-
-/// 只认公钥的服务端（`ZHIMATERM_SSH_*`），配置目录指到独立临时目录，
-/// 不碰真实 known_hosts。
-pub fn ssh_setup(label: &str) -> Option<SshSetup> {
-  let host = std::env::var("ZHIMATERM_SSH_HOST").ok()?;
-  let port: u16 = std::env::var("ZHIMATERM_SSH_PORT").ok()?.parse().ok()?;
-  let user = std::env::var("ZHIMATERM_SSH_USER").ok()?;
-  let key = PathBuf::from(std::env::var("ZHIMATERM_SSH_KEY").ok()?);
-
-  Some(SshSetup {
-    host,
-    port,
-    user,
-    key,
-    config_dir: isolated_config(label),
-  })
-}
-
-/// 准备一份独立的受管 known_hosts，并把配置目录指到它。
-/// 密码服务器等不走 [`ssh_setup`] 的用例也要同样的隔离。
-pub fn isolated_config(label: &str) -> PathBuf {
-  let config_dir = std::env::temp_dir().join(format!("zhimaterm-ssh-test-{label}"));
-  let _ = std::fs::remove_dir_all(&config_dir);
-  std::fs::create_dir_all(&config_dir).expect("创建测试配置目录失败");
-  // SAFETY: 门控用例按 --test-threads=1 串行执行，只有当前用例在读这个变量
-  unsafe { std::env::set_var("ZHIMATERM_CONFIG_DIR", &config_dir) };
-  config_dir
-}
-
-pub fn ssh_session(setup: &SshSetup, columns: usize, lines: usize) -> (Session, SessionEvents) {
-  ssh_session_with(setup, SshAuth::private_key(setup.key.clone(), None), columns, lines)
-}
-
-pub fn ssh_session_with(setup: &SshSetup, auth: SshAuth, columns: usize, lines: usize) -> (Session, SessionEvents) {
-  ssh_session_configured(
-    setup,
-    auth,
-    zhimaterm_terminal::backend::BackendKind::Alacritty,
-    columns,
-    lines,
-  )
-}
-
-/// 指定终端后端的公钥 SSH 会话：性能验收整套换后端时用。门控 e2e 固定
-/// alacritty，走 [`ssh_session`]。
-pub fn ssh_session_on_backend(
-  setup: &SshSetup,
-  backend: zhimaterm_terminal::backend::BackendKind,
-  columns: usize,
-  lines: usize,
-) -> (Session, SessionEvents) {
-  ssh_session_configured(
-    setup,
-    SshAuth::private_key(setup.key.clone(), None),
-    backend,
-    columns,
-    lines,
-  )
-}
-
-fn ssh_session_configured(
-  setup: &SshSetup,
-  auth: SshAuth,
-  backend: zhimaterm_terminal::backend::BackendKind,
-  columns: usize,
-  lines: usize,
-) -> (Session, SessionEvents) {
-  session_spawn(SessionConfig {
-    size: StartupSize::Fixed(columns, lines),
-    target: SessionTarget::Ssh(SshTarget {
-      host: setup.host.clone(),
-      port: setup.port,
-      user: setup.user.clone(),
-      auth,
-      forwards: Vec::new(),
-      behavior: Default::default(),
-    }),
-    backend,
-    history: 10_000,
-    scrollback: None,
-    number: 0,
-    agent_record: None,
-    cwd_integration: false,
-  })
 }
 
 /// 单条按键命令的发送：命令队列有界，长命令连续灌入时等 worker 排空后重试。
@@ -221,82 +124,4 @@ pub fn wait_for_exit(events: &SessionEvents, timeout: Duration) -> Option<crate:
     SessionEvent::Control(ControlEvent::Exited(exit)) => Some(exit),
     _ => None,
   })
-}
-
-/// 处理零次或多次主机密钥确认，直到会话启动。
-/// 同一配置目录下首个会话写入 known_hosts 后，后续连接直接 Started。
-pub fn trust_and_start(session: &Session, events: &SessionEvents) {
-  let deadline = Instant::now() + Duration::from_secs(30);
-  loop {
-    assert!(Instant::now() < deadline, "等不到会话启动");
-    match wait_for_control(events, Duration::from_secs(10)) {
-      Some(ControlEvent::TrustRequired(_)) => {
-        session.trust_host(true);
-      }
-      Some(ControlEvent::Started) => return,
-      Some(ControlEvent::Failed(reason)) => panic!("连接失败：{reason}"),
-      _ => {}
-    }
-  }
-}
-
-/// 等 SFTP 句柄与任务事件流就绪。SftpReady 携带的接收端不能丢弃（否则 pump
-/// 发不出任务终态），其余控制事件（Started）与画面帧在等待中消费掉。
-pub fn wait_for_sftp(events: &SessionEvents, timeout: Duration) -> (SftpHandle, SftpEvents) {
-  wait_session_event(events, timeout, |event| match event {
-    SessionEvent::Control(ControlEvent::SftpReady(handle, task_events)) => Some((handle, task_events)),
-    SessionEvent::Control(ControlEvent::Failed(reason)) => {
-      panic!("连接失败，拿不到 SFTP：{reason}")
-    }
-    _ => None,
-  })
-  .expect("等不到 SFTP 就绪事件")
-}
-
-/// SFTP 任务事件等待循环（任务通道与 Session 通道是两条接收端）。
-/// 新的 wait 变体 = 一行提取谓词。
-pub fn wait_sftp_event<T>(
-  task_events: &SftpEvents,
-  timeout: Duration,
-  mut extract: impl FnMut(SftpEvent) -> Option<T>,
-) -> Option<T> {
-  let deadline = Instant::now() + timeout;
-  smol::block_on(async {
-    loop {
-      if Instant::now() >= deadline {
-        return None;
-      }
-      if let Some(event) = smol::future::or(task_events.recv(), async {
-        smol::Timer::after(POLL_INTERVAL).await;
-        None
-      })
-      .await
-        && let Some(value) = extract(event)
-      {
-        return Some(value);
-      }
-    }
-  })
-}
-
-/// 收集任务事件直到指定任务到达终态，返回（进度，终态，终态到达时刻）；
-/// 途中其他任务的终态跳过（多任务并发时各等各的）。
-pub fn wait_for_task(
-  task_events: &SftpEvents,
-  task: TaskId,
-  timeout: Duration,
-) -> Option<(Vec<TaskProgress>, TaskOutcome, Instant)> {
-  let mut progress = Vec::new();
-  let outcome = wait_sftp_event(task_events, timeout, |event| match event {
-    SftpEvent::Progress(info) => {
-      progress.push(info);
-      None
-    }
-    SftpEvent::Finished {
-      task: finished,
-      outcome,
-    } if finished == task => Some(outcome),
-    _ => None,
-  })?;
-  Some((progress, outcome, Instant::now()))
 }

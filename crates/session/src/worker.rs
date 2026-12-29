@@ -177,8 +177,8 @@ impl AnimationScheduler {
   }
 }
 
-/// 会话级选项：装到终端模型上的宿主设置（明暗、⌥ 语义、kitty 图像介质、
-/// 相对路径的识别目录）。worker 是唯一所有者——设置命令与启动路径先写
+/// 会话级选项：装到终端模型上的宿主设置（明暗、⌥ 语义、相对路径的
+/// 识别目录）。worker 是唯一所有者——设置命令与启动路径先写
 /// 进这里，再应用到模型；快照门换入重建模型后从这里一次性重装，换入
 /// 不会丢掉此前已生效的选项。
 #[derive(Default)]
@@ -186,8 +186,6 @@ struct SessionOptions {
   /// 当前主题（快照恢复与 CSI 11 应答都要它）
   scheme: Option<Arc<zhimaterm_base::theme::ColorScheme>>,
   option_as_alt: bool,
-  /// kitty 图像介质三元组：本地会话全开，SSH 只开直传
-  kitty_media: (bool, bool, bool),
   /// 相对路径识别目录：`(是否允许, 当前目录)`
   link_directory: (bool, Option<std::path::PathBuf>),
 }
@@ -200,8 +198,8 @@ impl SessionOptions {
       terminal.set_color_scheme_dark(is_dark_scheme(scheme));
     }
     terminal.set_option_as_alt(self.option_as_alt);
-    let (file, temp_file, shared_memory) = self.kitty_media;
-    terminal.set_kitty_image_media(file, temp_file, shared_memory);
+    // kitty 图像介质（GX-06）恒全开（ADR-079）
+    terminal.set_kitty_image_media(true, true, true);
     let (allowed, directory) = &self.link_directory;
     apply_link_directory(terminal, *allowed, directory.as_deref());
   }
@@ -524,18 +522,13 @@ pub(super) fn run(
     agent_record,
     cwd_integration,
   } = config;
-  // 本地格才采工作目录、才有回滚文件（ADR-039）：目标在建立连接后即被
-  // 释放，这里先记下类别
-  let is_local = matches!(target, SessionTarget::Local { .. });
+  // 本地格才采工作目录、才有回滚文件（ADR-039）
   // 相对路径识别目录的开放范围（UX-14）：本地非 WSL 会话跟随会话当前
-  // 目录；SSH 与 WSL 恒不识别（远端/子系统路径不是本地文件）。启动目录
+  // 目录；WSL 恒不识别（子系统路径不是本地文件）。启动目录
   // 在第一次 cwd 上报前兜底（UX 契约）。
-  let is_wsl = matches!(&target, SessionTarget::Local { shell } if shell.is_wsl());
-  let link_dir_allowed = is_local && !is_wsl;
-  let startup_cwd = match &target {
-    SessionTarget::Local { shell } => shell.cwd().map(|path| path.to_path_buf()),
-    SessionTarget::Ssh(_) => None,
-  };
+  let SessionTarget::Local { shell } = &target;
+  let link_dir_allowed = !shell.is_wsl();
+  let startup_cwd = shell.cwd().map(|path| path.to_path_buf());
 
   // 尺寸就绪再开工（ADR-046）：PTY 的行列是子进程的出生属性，回滚恢复也
   // 要在最终宽度上折行。等待期间被关闭则无可收尾的资源，回滚文件也不能
@@ -551,34 +544,13 @@ pub(super) fn run(
     return Ok(());
   };
 
-  // 连接期间 UI 可能又报过尺寸（信任弹窗这类等待）：用它做主网格与远端
-  // PTY 的修正，否则远端会以默认尺寸开场，光标位置与本地网格不一致。
-  let mut pending_resize: Option<(usize, usize, (u16, u16))> = None;
-  let transport = {
-    let mut asks = UiAsks {
-      commands: &commands,
-      control: &control,
-      pending_resize: &mut pending_resize,
-    };
-    transport::open(
-      &target,
-      startup.columns,
-      startup.lines,
-      number,
-      cwd_integration,
-      &mut asks,
-    )?
-  };
-  // 凭据只用于建立连接：认证一结束就抹掉并释放，不让它在整个会话生命周期里留着
+  let mut transport = transport::open(&target, startup.columns, startup.lines, number, cwd_integration)?;
   drop(target);
 
-  // 连接期（主机信任确认等待）UI 报过的 Resize 同样是可信尺寸：模型已按
-  // 它出生，灌入也不必再等
-  let size_trusted = startup.size_trusted || pending_resize.is_some();
-  let (columns, lines, cell_size) = pending_resize.unwrap_or((startup.columns, startup.lines, startup.cell_size));
+  let size_trusted = startup.size_trusted;
+  let (columns, lines, cell_size) = (startup.columns, startup.lines, startup.cell_size);
 
-  let mut transport = transport;
-  // 连接期附带产物（SFTP/监控/转发）一条路径取出，经控制事件交给 UI
+  // 连接期附带产物一条路径取出，经控制事件交给 UI
   let extras = transport.take_extras();
   // 开机标题只在请求分派时比对，先移出避免随 extras 全程携带
   let boot_title = extras.boot_title;
@@ -632,16 +604,10 @@ pub(super) fn run(
       }
     }
   }
-  // kitty 图像介质按会话类型放开（GX-06）：本地会话 file/temp/shared 全开
-  // （库在 Windows 不支持 shared memory，选项照设由核心如实应答），SSH
-  // 会话只开直传。放在恢复之后：快照成功时模型被整体换入，选项要对
-  // 换入后的模型生效。两项都记进会话选项，之后的快照门换入也靠它重装。
-  let kitty_media = if is_local {
-    (true, true, true)
-  } else {
-    (false, false, false)
-  };
-  terminal.set_kitty_image_media(kitty_media.0, kitty_media.1, kitty_media.2);
+  // kitty 图像介质（GX-06）：file/temp/shared 全开（库在 Windows 不支持
+  // shared memory，选项照设由核心如实应答）。放在恢复之后：快照成功时
+  // 模型被整体换入，选项要对换入后的模型生效。
+  terminal.set_kitty_image_media(true, true, true);
   // 还没有 cwd 上报时用会话的启动目录兜底（UX-10 的目录来源契约）
   if let Some(cwd) = &startup_cwd {
     apply_link_directory(&mut terminal, link_dir_allowed, Some(cwd));
@@ -651,18 +617,23 @@ pub(super) fn run(
   // OSC 7 扫描器只对 alacritty 会话装（CORE-21 / ADR-078 移除清单 11）：
   // ghostty 核心原生解析 OSC 7，序列进核心不再前置剥离，cwd 经 PWD 回调
   // 出 `Cwd` 请求；alacritty 核心不解析，应用层扫描器继续承担（D2）。
-  let mut cwd_reports = CwdIntegrationState::new(osc7_scanner_enabled(cwd_integration, is_local, backend));
+  let mut cwd_reports = CwdIntegrationState::new(osc7_scanner_enabled(cwd_integration, backend));
   // 回滚状态按「本地格」建，不按「有回滚文件」建：工作目录采样挂在这里，
   // 关掉回滚（path 为 None）只停写盘，不能连带停掉 cwd 上报（ADR-039）。
-  // 保留窗口取滚动历史设置：与终端内存里的历史同量级。SSH 格与非本地
-  // 测试不建，省掉每 2 秒一次的 lsof。
-  let mut scrollback_state = is_local.then(|| {
+  // 保留窗口取滚动历史设置：与终端内存里的历史同量级。
+  let mut scrollback_state = {
     let (path, stale) = match &scrollback_paths {
       Some(paths) => (Some(paths.write.clone()), paths.stale.clone()),
       None => (None, None),
     };
-    ScrollbackState::new(path, stale, ScrollbackKind::of(backend), shell_pid, history)
-  });
+    Some(ScrollbackState::new(
+      path,
+      stale,
+      ScrollbackKind::of(backend),
+      shell_pid,
+      history,
+    ))
+  };
   let mut resize_gate = ResizeGate::new();
   // 空闲压缩（RS-19）：只对提供压缩步进的核心装调度器；alacritty 恒不排
   // 压缩唤醒，ghostty 若平台不支持则在第一次触发时探明并停止
@@ -681,7 +652,6 @@ pub(super) fn run(
   let mut state = SessionState {
     cell_size,
     options: SessionOptions {
-      kitty_media,
       link_directory: (link_dir_allowed, startup_cwd.clone()),
       ..SessionOptions::default()
     },
@@ -689,20 +659,11 @@ pub(super) fn run(
   };
 
   emit_control(&control, ControlEvent::Started);
-  if let Some((handle, events)) = extras.sftp {
-    emit_control(&control, ControlEvent::SftpReady(handle, events));
-  }
-  if let Some(events) = extras.monitor {
-    emit_control(&control, ControlEvent::MonitorReady(events));
-  }
   if let Some(handle) = extras.probe {
     emit_control(&control, ControlEvent::ProbeReady(handle));
   }
   if let Some(probe) = extras.foreground_probe {
     emit_control(&control, ControlEvent::ForegroundProbeReady(probe));
-  }
-  if let Some(events) = extras.forward {
-    emit_control(&control, ControlEvent::ForwardReady(events));
   }
 
   // 尺寸等待期间积压的命令按既有语义补处理（ADR-046）：主题等设置在 spawn
@@ -867,18 +828,9 @@ pub(super) fn run(
       match action {
         RequestAction::Pty(bytes) => write_bytes(&mut writer, bytes.as_bytes())?,
         RequestAction::Control(event) => emit_control(&control, event),
-        // 工作目录（CORE-21/21b）：本地会话交 cwd 状态机（去重 + 停
-        // PEB 采样）；SSH 会话的远端路径不落 CwdChanged——本地路径
-        // 识别、新会话目录与回滚都不消费远端路径
+        // 工作目录（CORE-21/21b）：交 cwd 状态机（去重 + 停 PEB 采样）
         RequestAction::Cwd(path) => {
-          handle_cwd_request(
-            path,
-            !is_local,
-            link_dir_allowed,
-            &mut scrollback_state,
-            &mut terminal,
-            &control,
-          );
+          handle_cwd_request(path, link_dir_allowed, &mut scrollback_state, &mut terminal, &control);
         }
       }
     }
@@ -924,8 +876,8 @@ pub(super) fn run(
       );
       break;
     }
-    // 连接终态优先报：断线、子进程退出这类原因比「输出流关闭」具体。
-    // 报完立刻回收——SSH 下这里意味着 SFTP 句柄也失效了。
+    // 子进程终态优先报：退出原因比「输出流关闭」具体。
+    // 报完立刻回收——句柄失效后 PTY 端口不该再被引用。
     if let Some(exit) = transport.poll_exit()? {
       emit_control(&control, ControlEvent::Exited(exit));
       return finish(
@@ -1060,7 +1012,7 @@ impl AgentResumeState {
   }
 
   /// 过滤一段 PTY 输出：返回可交给 VT 核心的字节，同时处理完整报告。没有
-  /// token 的会话（WSL/SSH）原样借出，不扫描也不拷贝。
+  /// token 的会话（WSL）原样借出，不扫描也不拷贝。
   fn filter<'a>(&mut self, bytes: Cow<'a, [u8]>, control: &Sender<ControlEvent>) -> Cow<'a, [u8]> {
     if self.token.is_none() {
       return bytes;
@@ -1572,12 +1524,6 @@ fn apply_command(
         dirty: false,
       })
     }
-    // 连接阶段的信任回复在连接完成后才到（例如用户先点了信任又立刻回车）：
-    // 决策已经生效，这里没有后续动作
-    SessionCommand::TrustHost { .. } => Ok(CommandOutcome {
-      closing: false,
-      dirty: false,
-    }),
     SessionCommand::Input(text) => {
       write_bytes(writer, text.as_bytes())?;
       Ok(CommandOutcome {
@@ -1838,8 +1784,8 @@ fn drag_selection_action(
 }
 
 /// 相对路径识别目录的会话侧维护（UX-14/15）：目录跟随会话当前目录，
-/// 目录变化清空模型里的存在性缓存。SSH/WSL 会话不开放（`allowed` 为
-/// 假），识别目录保持 None——远端路径不是本地文件，识别只会误报。
+/// 目录变化清空模型里的存在性缓存。WSL 会话不开放（`allowed` 为
+/// 假），识别目录保持 None——子系统路径不是本地文件，识别只会误报。
 fn apply_link_directory(terminal: &mut TerminalModel, allowed: bool, cwd: Option<&std::path::Path>) {
   if allowed {
     terminal.set_link_directory(cwd.map(std::path::Path::to_path_buf));
@@ -1847,28 +1793,22 @@ fn apply_link_directory(terminal: &mut TerminalModel, allowed: bool, cwd: Option
 }
 
 /// OSC 7 扫描器的装设条件（CORE-21/21b、总纲 D2）：只有 alacritty +
-/// 本地 + 设置开启才装。ghostty 核心原生解析 OSC 7（PWD 回调产出
-/// `Cwd` 请求），不受该设置控制；SSH 会话没有宿主侧序列来源。
-fn osc7_scanner_enabled(cwd_integration: bool, is_local: bool, backend: BackendKind) -> bool {
-  cwd_integration && is_local && backend == BackendKind::Alacritty
+/// 设置开启才装。ghostty 核心原生解析 OSC 7（PWD 回调产出
+/// `Cwd` 请求），不受该设置控制。
+fn osc7_scanner_enabled(cwd_integration: bool, backend: BackendKind) -> bool {
+  cwd_integration && backend == BackendKind::Alacritty
 }
 
-/// 核心自报的工作目录（CORE-21/21b 的 worker 半边）：本地会话交 cwd
-/// 状态机（去重 + 停 PEB 采样）并跟随进链接目录；远端会话（SSH）的
-/// 路径不落 `CwdChanged`——本地路径识别、新会话目录与回滚都不消费
-/// 远端路径。WSL 的路径不走这里（扫描器按后端关，核心 PWD 之外无来源）。
-#[allow(clippy::too_many_arguments)]
+/// 核心自报的工作目录（CORE-21/21b 的 worker 半边）：交 cwd
+/// 状态机（去重 + 停 PEB 采样）并跟随进链接目录。WSL 的路径不走这里
+/// （扫描器按后端关，核心 PWD 之外无来源）。
 fn handle_cwd_request(
   path: PathBuf,
-  remote: bool,
   link_dir_allowed: bool,
   scrollback: &mut Option<ScrollbackState>,
   terminal: &mut TerminalModel,
   control: &Sender<ControlEvent>,
 ) {
-  if remote {
-    return;
-  }
   if let Some(state) = scrollback.as_mut()
     && let Some(published) = state.report_osc7(path, control)
   {
@@ -1982,7 +1922,7 @@ enum RequestAction {
   Pty(String),
   Control(ControlEvent),
   /// 前台程序自报的工作目录（OSC 7 经核心 PWD，CORE-21）：本地会话转
-  /// `CwdChanged`（走 cwd 状态机的去重与采样停用），SSH 会话的远端路径
+  /// `CwdChanged`（走 cwd 状态机的去重与采样停用）；WSL 的路径
   /// 只用于标题、不发 CwdChanged（CORE-21b）。
   Cwd(PathBuf),
 }
@@ -2103,7 +2043,7 @@ fn plan_requests(
           .collect();
         RequestAction::Control(ControlEvent::CommandMarks(marks))
       }
-      // 工作目录（CORE-21）：本地 / SSH 的裁决在主循环（需要会话类型）
+      // 工作目录（CORE-21）：WSL 与宿主的裁决在主循环（需要会话类型）
       TermRequest::Cwd(path) => RequestAction::Cwd(path),
     })
     .collect()
@@ -2178,38 +2118,6 @@ fn join_with_deadline(handle: thread::JoinHandle<()>, timeout: Duration) {
     thread::sleep(Duration::from_millis(10));
   }
   let _ = handle.join();
-}
-
-/// 连接期向 UI 的询问通道（ADR-002 信任确认）：等待答复期间 UI 仍可能报
-/// 尺寸或关闭会话，这些命令不能丢——尺寸要留给连接完成后使用，关闭视作取消。
-struct UiAsks<'a> {
-  commands: &'a Receiver<SessionCommand>,
-  control: &'a Sender<ControlEvent>,
-  pending_resize: &'a mut Option<(usize, usize, (u16, u16))>,
-}
-
-impl transport::ConnectAsks for UiAsks<'_> {
-  /// 未知/变化主机密钥：把请求发给 UI，等它回话。
-  fn trust(&mut self, request: transport::ssh::TrustRequest) -> Result<bool> {
-    emit_control(self.control, ControlEvent::TrustRequired(request));
-    loop {
-      let Some(command) = smol::block_on(self.commands.recv()).ok() else {
-        return Ok(false);
-      };
-      match command {
-        SessionCommand::TrustHost { accept } => return Ok(accept),
-        SessionCommand::Resize {
-          columns,
-          lines,
-          cell_width,
-          cell_height,
-        } => *self.pending_resize = Some((columns, lines, (cell_width, cell_height))),
-        SessionCommand::Close => return Ok(false),
-        // 连接还没建立：按键、粘贴、鼠标都无处可去，直接忽略
-        _ => continue,
-      }
-    }
-  }
 }
 
 enum ReaderEvent {
@@ -2441,7 +2349,7 @@ mod tests {
 
   /// CORE-22–24/26 的映射矩阵（worker 半边）：ghostty 核心原生的通知 /
   /// 进度 / 命令标记 / 指针形状请求逐一到控制事件；Cwd 请求原样保留给
-  /// 主循环裁决（本地转 CwdChanged，SSH 不消费远端路径）。
+  /// 主循环裁决（宿主转 CwdChanged，WSL 不消费子系统路径）。
   #[test]
   fn plan_requests_maps_the_native_ghostty_variants() {
     let terminal = TerminalModel::with_backend(BackendKind::Ghostty, 40, 4, 100);
@@ -2500,7 +2408,7 @@ mod tests {
   /// ConPTY 开机标题过滤（ADR-053）：等值（含首尾空白）降级为重置——conhost
   /// 把控制台标题初始化为 spawn 的 exe 路径并经 OSC 0 上报，是基础设施默认值
   /// 而非前台程序设置的标题；程序显式设回同一串（vim 还原进入前标题）同此。
-  /// 其余标题原样透传，无开机标题的平台（Unix/WSL/SSH）行为不变。
+  /// 其余标题原样透传，无开机标题的平台（Unix/WSL）行为不变。
   #[test]
   fn plan_requests_filters_boot_title_to_reset() {
     let terminal = TerminalModel::with_backend(BackendKind::default(), 80, 24, 200);
@@ -3131,43 +3039,37 @@ mod tests {
   }
 
   /// CORE-21/21b 的边界矩阵（映射名 `core_pwd_respects_setting_and_remote_boundaries`）：
-  /// OSC 7 扫描器只装在 alacritty + 本地 + 设置开启的会话上；ghostty 用核心
-  /// 原生 PWD、不受该设置控制（扫描器永不装，`Cwd` 请求照常处理）；远端
-  /// 会话（SSH）的核心 `Cwd` 请求不发 `CwdChanged`、不进链接目录。WSL 的
+  /// OSC 7 扫描器只装在 alacritty + 设置开启的会话上；ghostty 用核心
+  /// 原生 PWD、不受该设置控制（扫描器永不装，`Cwd` 请求照常处理）。WSL 的
   /// 不发由结构保证：transport 对 WSL 格不给 shell_pid（PEB 来源缺席），
   /// 扫描器又按后端/设置装。
   #[test]
   fn core_pwd_respects_setting_and_remote_boundaries() {
-    // 装设矩阵：只有 alacritty + 本地 + 设置开启
-    assert!(osc7_scanner_enabled(true, true, BackendKind::Alacritty));
+    // 装设矩阵：只有 alacritty + 设置开启
+    assert!(osc7_scanner_enabled(true, BackendKind::Alacritty));
+    assert!(!osc7_scanner_enabled(false, BackendKind::Alacritty), "设置关闭不装");
     assert!(
-      !osc7_scanner_enabled(false, true, BackendKind::Alacritty),
-      "设置关闭不装"
-    );
-    assert!(
-      !osc7_scanner_enabled(true, true, BackendKind::Ghostty),
+      !osc7_scanner_enabled(true, BackendKind::Ghostty),
       "ghostty 用核心原生 PWD，不受设置控制"
     );
     assert!(
-      !osc7_scanner_enabled(false, true, BackendKind::Ghostty),
+      !osc7_scanner_enabled(false, BackendKind::Ghostty),
       "ghostty 与设置开关无关"
     );
-    assert!(!osc7_scanner_enabled(true, false, BackendKind::Alacritty), "SSH 不装");
-    assert!(!osc7_scanner_enabled(true, false, BackendKind::Ghostty), "SSH 不装");
 
-    // 核心自报 cwd 的消费：本地 → CwdChanged + 链接目录跟随；远端 → 全无
+    // 核心自报 cwd 的消费：CwdChanged + 链接目录跟随
     let dir = temp_dir("core-pwd-boundary");
     let mut terminal = new_terminal(BackendKind::Ghostty, (40, 4, (8, 16)), 100);
     let mut state = SessionState::default();
     let mut scrollback = Some(ScrollbackState::new(None, None, ScrollbackKind::Snapshot, None, 100));
     let (control, events) = bounded(8);
 
-    handle_cwd_request(dir.clone(), false, true, &mut scrollback, &mut terminal, &control);
+    handle_cwd_request(dir.clone(), true, &mut scrollback, &mut terminal, &control);
     assert!(
       matches!(events.try_recv(), Ok(ControlEvent::CwdChanged(_))),
       "本地会话应发 CwdChanged"
     );
-    handle_cwd_request(dir.clone(), false, true, &mut scrollback, &mut terminal, &control);
+    handle_cwd_request(dir.clone(), true, &mut scrollback, &mut terminal, &control);
     assert!(events.try_recv().is_err(), "相同目录去重");
     // 目录已跟随：悬停解析按该目录工作
     std::fs::write(dir.join("a.txt"), "x").unwrap();
@@ -3180,16 +3082,7 @@ mod tests {
         zhimaterm_terminal::TerminalLink::FilePath { .. }
       )))
     ));
-
-    // 远端会话（SSH）：核心照样报 Cwd，但不落 CwdChanged、不进链接目录
-    let remote_dir = temp_dir("core-pwd-remote");
-    handle_cwd_request(remote_dir.clone(), true, true, &mut scrollback, &mut terminal, &control);
-    assert!(events.try_recv().is_err(), "远端路径不发 CwdChanged");
-    let dirty = super::handle_hover_cell(&mut terminal, &mut state, &control, 5, 0);
-    assert!(!dirty, "链接目录没被远端路径动过，悬停结果不变（去重）");
-    assert!(events.try_recv().is_err());
     let _ = std::fs::remove_dir_all(&dir);
-    let _ = std::fs::remove_dir_all(&remote_dir);
   }
 
   /// JumpMark 处理经 worker 生效（UX-39/40 的 worker 半边）：ghostty 会话
@@ -3294,7 +3187,7 @@ mod tests {
     let _ = std::fs::remove_dir_all(&empty);
   }
 
-  /// SSH/WSL 会话不识别相对路径（UX-14 的 worker 半边）：目录维护被禁用时
+  /// WSL 会话不识别相对路径（UX-14 的 worker 半边）：目录维护被禁用时
   /// link 目录保持 None，悬停恒不产生链接。
   #[test]
   fn remote_sessions_get_no_relative_path_directory() {
@@ -3628,7 +3521,6 @@ mod tests {
       .scheme;
     let options = SessionOptions {
       scheme: Some(Arc::new(light)),
-      kitty_media: (true, true, true),
       link_directory: (true, Some(directory.clone())),
       ..SessionOptions::default()
     };

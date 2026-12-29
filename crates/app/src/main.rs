@@ -7,14 +7,14 @@
 //! - zhimaterm-app（本 crate，workspace 唯一 bin）只有外壳与视图：
 //!   - `app`：外壳状态机——会话生命周期、模态互斥、键分发与渲染装配
 //!     （按变更轴拆为 sessions / workspace_io / modals / keys / render 子模块）
-//!   - `views`：跨业务的共享渲染件——网格绘制、会话画面、SFTP 面板、分屏、
-//!     框架部件；探针面板与历史模态随各自的域走
+//!   - `views`：跨业务的共享渲染件——网格绘制、会话画面、分屏、框架部件；
+//!     探针面板随 local 域上移
 //!   - `settings` / `workspace`：设置表单领域与工作区持久化
-//! - 强制的分层边界在 workspace crate：
-//!   - `zhimaterm-base`：叶子与基础层——config_paths / font / input / theme / ui / wake
+//! - 强制的分层边界在 workspace crate（SSH/SFTP 已移除，ADR-079）：
+//!   - `zhimaterm-base`：叶子与基础层——config_paths / diagnostics / input / theme
 //!   - `zhimaterm-terminal`：终端模型（VT 状态、颜色、转录；零 gpui 引用）
-//!   - `zhimaterm-runtime`：会话协议与传输、SFTP、本地终端与会话留痕
-//!   - `zhimaterm-ssh`：SSH 连接管理领域（表单、保存连接、钥匙串、转发规则）
+//!   - `zhimaterm-local`：本地终端域（pty / shells / cwd / wsl / probe）
+//!   - `zhimaterm-session`：会话协议与内核、本地传输、回滚
 
 mod app;
 mod editor;
@@ -33,8 +33,7 @@ use zhimaterm_ui::input::{
 #[cfg(target_os = "macos")]
 use zhimaterm_ui::keys::{
   CloseSession, FocusSidebar, JumpNextMark, JumpPreviousMark, NewSession, NextSession, OpenRunPanel, OpenSearch,
-  OpenSettings, OpenShortcuts, PrevSession, ShowAbout, SplitDown, SplitRight, ToggleSftp, ZoomFontIn, ZoomFontOut,
-  ZoomFontReset,
+  OpenSettings, OpenShortcuts, PrevSession, ShowAbout, SplitDown, SplitRight, ZoomFontIn, ZoomFontOut, ZoomFontReset,
 };
 
 use app::ZhimaTermApp;
@@ -177,7 +176,6 @@ fn set_app_menu(cx: &mut App) {
     Menu::new("显示").items([
       MenuItem::action("聚焦会话列表", FocusSidebar),
       MenuItem::action("运行信息", OpenRunPanel),
-      MenuItem::action("SFTP", ToggleSftp),
       MenuItem::separator(),
       MenuItem::action("下一个会话", NextSession),
       MenuItem::action("上一个会话", PrevSession),

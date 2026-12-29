@@ -1,17 +1,21 @@
 # 与 MobaXterm 的能力差距与功能优先级
 
+> 归档注记（2026-12-28）：SSH/SFTP 已随 [ADR-079](../decisions/079-remove-ssh-sftp.md) 整体移除，
+> 本文的 SSH/SFTP 对比基线与优先级建议整体失效，仅留作历史参考；本地终端相关的条目仍然有效。
+> 正文内指向 `context/` 的相对路径按归档前位置书写，仅作历史线索。
+
 > 历史基线（2026-10）：本文保留当时的差距对比与优先级排序依据，正文「现状」反映
-> 当时范围，不再随产品演进回写。**当前范围以 [features.md](features.md) 与
-> [ADR-076](../decisions/076-downgrade-scope-and-connection-concessions.md) 为准**：
-> agent 转发、单级跳板机、断线自动重连、远程转发 `-R`、动态 SOCKS `-D`、运行中增删
-> 转发、SFTP 目录树上传/下载与递归删除、LANG 运行段状态均已退役；agent 认证、本地
-> `-L` 转发、keepalive、单文件 SFTP 与取消保留。
+> 当时范围，不再随产品演进回写。**当前范围以 [features.md](../context/features.md) 与
+> [ADR-079](../decisions/079-remove-ssh-sftp.md) 为准**。
 
 状态:P0 五项已全部落地(2026-10-15;1-3 见 ADR-010~013,4-5 见 ADR-014/015;认证模型由互斥三选一改为素材叠加,SOCKS 与动态增删转发规则后置)。**P1 已清空(2026-10-16)**:6-7 落地(ADR-017/018;其中会话输出日志后由 ADR-066 退役),8/9/11 决定不做,10 跳板机落地(ADR-020),乱码排查作为插入项修复完成(ADR-019)。**2026-10-21 批次已落地**:P2 #18(本地 Shell 选项,ADR-036)、#20(布局持久化,ADR-037)、SOCKS 动态转发与运行中增删规则(ADR-038)、滚动历史上限(ADR-035)、本地格重启恢复工作目录与全彩回滚(ADR-039/040);未落地的项见 `todo.md`。本文保留完整对比与排序依据。
 
 对比基线:MobaXterm(成熟 SSH/SFTP 客户端)的常用能力,对照 zhimaterm 当前实现(功能行为说明 features.md 所述 + 源码确认)。表内「现状」随落地同步更新,不再是初版快照。
 
 ## 1. 现状基线
+
+> 注记（2026-12-28）：SSH/SFTP 已随 [ADR-079](../decisions/079-remove-ssh-sftp.md) 整体移除，本文的 SSH/SFTP 对比基线与优先级建议整体失效，仅留作历史参考；本地终端相关的条目仍然有效。
+
 
 zhimaterm 已具备:多会话侧栏、本地 Shell 与 SSH 交互 Shell、WSL 会话与管理页、完整 VT/ANSI(256 色/TrueColor、CJK/Emoji、鼠标协议、OSC 8 超链接、IME、选区、bracketed paste)、kitty 图像静态图(仅 ghostty)、SSH 认证(agent/私钥/密码 kbd-interactive,素材叠加)、应用受管 known_hosts 与指纹校验、共连接 SFTP(浏览/增删改名/上传下载/目录树/递归删除,原子提交与覆盖确认)、传输任务面板与历史、远端资源监控(CPU/内存/磁盘/网速,运行段,超出多数同类)、端口转发(ADR-010/011)、agent 转发(ADR-012)、keepalive 与断线自动重连(ADR-013/073)、分屏(ADR-014)、终端内搜索(ADR-015)、记住密码(ADR-018)、SSH 会话下发客户端 LANG 及运行段状态(ADR-019)、跳板机/ProxyJump 单级(ADR-020)、主题与外观设置、文件路径点击(ADR-055)、Agent 会话恢复(ADR-069)、保存连接。
 

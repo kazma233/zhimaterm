@@ -7,7 +7,7 @@
 //! 按变更轴拆子模块（ADR-007 修订八）：
 //! - `sessions`：会话/标签/格的创建、分割、激活、关闭与拖拽排序
 //! - `workspace_io`：工作区快照、恢复与防抖落盘
-//! - `modals`：连接/设置/转发/快捷键/重命名等模态装配与动作回调
+//! - `modals`：设置/快捷键/重命名等模态装配与动作回调
 //! - `keys`：裸键分发与侧栏菜单的捕获阶段按键
 //! - `render`：`Render` 实现、窗口顶栏内容装配与侧栏/格区域渲染装配
 
@@ -32,8 +32,6 @@ use crate::views::shell;
 use crate::views::terminal_view::TerminalView;
 use crate::views::theme_picker::ThemePicker;
 use crate::workspace::{self, PaneId};
-use zhimaterm_connections::connections;
-use zhimaterm_connections::connections::SavedSources;
 use zhimaterm_ui::font::{self, CellMetrics, FontConfig};
 use zhimaterm_ui::input::TextInput;
 use zhimaterm_ui::menu;
@@ -45,14 +43,13 @@ use self::sessions::REAP_INTERVAL_MS;
 /// 每标签的格数上限在 `panes`（ADR-014）。
 pub(super) const MAX_SESSIONS: usize = 32;
 
-/// 左侧栏的三个段：会话列表、当前会话的运行信息（SSH 监控 / 本地进程）、
-/// SFTP。三个段共用同一条宽度，切换不改变终端列数。
+/// 左侧栏的两个段：会话列表、当前会话的运行信息（本地进程）。
+/// 两个段共用同一条宽度，切换不改变终端列数。
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub(super) enum SidebarSegment {
   #[default]
   Sessions,
   Run,
-  Sftp,
 }
 
 /// 一个标签：分屏布局树 + 格到会话视图的映射。
@@ -73,7 +70,7 @@ impl Tab {
     NEXT_TAB_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
   }
 
-  /// 聚焦格的视图：标签标题、R 重连与 Enter 关闭都作用在它上面。
+  /// 聚焦格的视图：标签标题与 Enter 关闭都作用在它上面。
   fn focused_view(&self) -> Option<&Entity<TerminalView>> {
     self.views.get(&self.tree.focused())
   }
@@ -123,7 +120,7 @@ pub struct ZhimaTermApp {
   initial_focus_pending: bool,
   /// 会话栏当前宽度（拖右缘手柄调整，范围见 shell::SIDEBAR_*）
   sidebar_width: f32,
-  /// 左侧栏当前段（会话 / 运行 / SFTP）
+  /// 左侧栏当前段（会话 / 运行）
   sidebar_segment: SidebarSegment,
   /// 会话栏宽度拖拽中：（按下时指针 x，按下时宽度）
   sidebar_resizing: Option<(f32, f32)>,
@@ -139,12 +136,6 @@ pub struct ZhimaTermApp {
   title_bar_move_armed: Rc<Cell<bool>>,
   /// 侧栏右键菜单的键盘高亮游标：菜单开着期间与 `sidebar_menu` 配对使用
   sidebar_menu_cursor: menu::MenuCursor,
-  /// 保存过的 SSH 连接与读盘错误（ADR-044 实体化）。读走投影、写走冻结
-  /// 感知写入口（GLOSSARY「持久化冻结」），外壳不直改字段。独立实体而非
-  /// 本实体的字段：连接模态的渲染每帧读它（忘掉/保存后列表要刷新），render
-  /// 发生在本实体的 update 里，读同实体会重入 panic——数据归属仍是这里，
-  /// 模态只读渲染。
-  saved: Entity<SavedSources>,
   /// 侧栏顶部的会话搜索框（ADR-057 修订）：过滤文本唯一住在输入框里，
   /// 侧栏行装配时读它现算；编辑经实体观察者唤醒本实体重画。
   session_search: Entity<TextInput>,
@@ -191,7 +182,6 @@ impl ZhimaTermApp {
     workspace_error: Option<String>,
     cx: &mut Context<Self>,
   ) -> Self {
-    let saved_sources = connections::SavedSources::load();
     let (settings_store, settings_error) = settings::Store::load();
     // 保存过就用保存的；没保存过才自动挑字体。保存值应用时已校验过安装，
     // 这里不再查：字体被卸载属于罕见情况，静默回退比启动失败更可接受。
@@ -229,7 +219,6 @@ impl ZhimaTermApp {
       TextInput::new(
         cx,
         "搜索会话",
-        false,
         font::ui_font(ui_font_family.as_deref().unwrap_or(font::SYSTEM_UI_FONT)),
       )
       .with_accessible_label("搜索会话")
@@ -264,7 +253,6 @@ impl ZhimaTermApp {
       sidebar_menu: None,
       sidebar_menu_cursor: Default::default(),
       title_bar_move_armed: Rc::new(Cell::new(false)),
-      saved: cx.new(|_| saved_sources),
       session_search,
       theme_picker: ThemePicker::new(),
       last_window: Some(workspace::Workspace::saved_window(window.window_bounds())),
@@ -304,7 +292,7 @@ impl ZhimaTermApp {
     );
     // 深层视图的编排动作回壳执行（如 WSL 分发版选择的开会话）
     cx.set_global(AppRoot(cx.entity()));
-    // 布局恢复（ADR-037）：只恢复本地格，SSH 格在保存时已被裁掉。
+    // 布局恢复（ADR-037）：只恢复本地格。
     // 没有可恢复的标签时照旧开一个本地会话，窗口不会留成空的。
     let restored = workspace
       .as_ref()

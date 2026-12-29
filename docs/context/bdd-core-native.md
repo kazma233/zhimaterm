@@ -7,6 +7,9 @@
 
 ## 范围与边界
 
+> 注记（2026-12-28）：SSH/SFTP 已随 [ADR-079](../decisions/079-remove-ssh-sftp.md) 整体移除，本文中 SSH 门控场景与「Windows 验收走 SSH 会话」的口径作废；Windows 本地 ConPTY 不转发 OSC 的平台事实不变，相关验收只能在 macOS/Linux 进行。其余场景映射仍有效。
+
+
 - 做：
   - ghostty 后端的按键 / 鼠标 / 粘贴 / 焦点编码交给 libghostty-vt 的
     KeyEncoder / MouseEncoder / paste / focus encode。
@@ -41,7 +44,7 @@
     不转发程序输出里的 OSC 序列。本地 PowerShell 发出的 OSC 9 / 777、9;4、133、
     22 文字能到画面，但到不了核心——CORE-22 – 26 与依赖它们的界面呈现
     （通知、进度、命令标记导航、OSC 22 指针形状）在 Windows 本地会话上不生效，
-    只在 SSH 会话与 macOS / Linux 本地会话可用。这与 ADR-025 记录的 DECSET /
+    只在 macOS / Linux 本地会话可用（原 SSH 通道已随 ADR-079 移除）。这与 ADR-025 记录的 DECSET /
     OSC 10 / CSI 14t 被吞同源，属平台限制，不是缺陷，也不为此做宿主侧代答。
   - ConPTY 开机标题过滤、cwd 宿主侧采样（PEB / `/proc` / lsof）、
     `set_theme_defaults`、`set_cell_pixels`、OSC 7577 扫描器：有真实契约支撑或
@@ -280,9 +283,9 @@ And 核心报了 cwd 时它优先于宿主侧采样；核心没报时仍用采�
 Given ghostty 后端的本地会话，powershell_cwd_integration 关闭
 When 用户自己的 shell 发出 OSC 7
 Then 工作目录照样更新（ghostty 核心原生解析 OSC 7，设置只管是否注入 PowerShell 提示符包装）
-Given ghostty 后端的 SSH 会话
-When 远端程序发出 OSC 7
-Then 远端路径只用于会话标题；不发 CwdChanged，不用于本地路径识别、新会话目录与回滚
+Given ghostty 后端的 WSL 会话
+When 子系统里的程序发出 OSC 7 "/home/tester/proj"
+Then 路径只用于会话标题；不发 CwdChanged，不用于本地路径识别、新会话目录与回滚
 ```
 
 #### Scenario: CORE-22 OSC 9 / 777 通知
@@ -463,8 +466,8 @@ And 每条被删的一致断言在 vt-support-matrix.md 有去向（分后端原
 | CORE-36 | `random_scripts_never_break_contract_invariants` 及 contract.rs 全量 |
 
 CORE-22 – 26 的全链路（经 worker 到控制事件）另有 session crate 的
-`plan_requests_maps_the_native_ghostty_variants` 与 SSH 门控 e2e
-`ghostty_native_events_reach_the_session_events`。
+`plan_requests_maps_the_native_ghostty_variants`；Windows 本地 ConPTY 不转发 OSC，
+该全链路在 macOS / Linux 本地会话验收（原 SSH 门控 e2e 已随 ADR-079 删除）。
 
 既有测试的去向：`terminal::tests` 与 `key-encoding.md` 里断言 Alt+方向键翻译、
 kitty disambiguate 的用例随行为删除或改为 CORE-05/06/30 的原样断言；

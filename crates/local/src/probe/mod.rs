@@ -5,8 +5,8 @@
 //! 这一处装配——口径只在一处维护。WSL 会话不在覆盖范围（V1 决策，见 ADR-028）。
 //!
 //! 生命周期是「开即采、关即停」：采样线程由 [`ProbeHandle::start`] 按运行段创建、
-//! 收起即退出，空闲本地格不挂常驻轮询源（worker 的零唤醒原则不被破坏）。失败语义
-//! 与远端监控同款：连续多次采集失败才判终态，单次失败重试，终端会话不受影响。
+//! 收起即退出，空闲本地格不挂常驻轮询源（worker 的零唤醒原则不被破坏）。失败语义：
+//! 连续多次采集失败才判终态，单次失败重试，终端会话不受影响。
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -30,7 +30,7 @@ use macos as platform;
 #[cfg(target_os = "windows")]
 use windows as platform;
 
-/// 采样周期：与远端监控通道同节奏。快于此的进程闪现本来就观察不到，
+/// 采样周期。快于此的进程闪现本来就观察不到，
 /// 慢于此列表会发钝。
 const PROBE_INTERVAL: Duration = Duration::from_secs(2);
 /// 睡眠分片：收起面板后采样线程在一个分片内退出，不等到下一个整周期。
@@ -229,7 +229,7 @@ pub enum ProbeEvent {
   Failed(String),
 }
 
-/// UI 侧事件流读端（与 MonitorEvents 同构）。
+/// UI 侧事件流读端。
 pub struct ProbeEvents(smol::channel::Receiver<ProbeEvent>);
 
 impl ProbeEvents {

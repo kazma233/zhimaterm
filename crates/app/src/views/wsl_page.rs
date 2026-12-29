@@ -512,7 +512,7 @@ pub struct WslManagerPage {
 impl WslManagerPage {
   pub fn new(font: gpui::Font, on_pick: PickAction, cx: &mut Context<Self>) -> Self {
     let form_input = |label: &'static str, placeholder: &str, cx: &mut Context<Self>| {
-      cx.new(|cx| TextInput::new(cx, placeholder, false, font.clone()).with_accessible_label(label))
+      cx.new(|cx| TextInput::new(cx, placeholder, font.clone()).with_accessible_label(label))
     };
     let mut page = Self {
       distros: Vec::new(),
@@ -1156,7 +1156,7 @@ impl WslManagerPage {
           Ok(original) => {
             let conf = zhimaterm_local::wsl::parse_wsl_conf(&original);
             let input = |placeholder: &str, value: Option<&String>, cx: &mut Context<WslManagerPage>| {
-              let input = cx.new(|cx| TextInput::new(cx, placeholder, false, font.clone()));
+              let input = cx.new(|cx| TextInput::new(cx, placeholder, font.clone()));
               if let Some(value) = value {
                 input.update(cx, |input, cx| input.set_text(value, cx));
               }
@@ -2775,7 +2775,6 @@ impl zhimaterm_ui::overlay::ModalView for WslInstallModal {
     };
     // 安装位置：输入框 + 目录选择按钮（选择后回填，仍可手改）。行用
     // items_end 对齐——字段是「标签+输入框」两行块，按钮要贴输入框那一行
-    // （与连接表单的私钥选择行同一结构）
     let browse_page = self.page.clone();
     let location = div()
       .flex()

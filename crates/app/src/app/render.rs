@@ -18,7 +18,7 @@ use zhimaterm_ui::font;
 use zhimaterm_ui::icon;
 use zhimaterm_ui::keys::{
   CloseSession, FocusSidebar, NewSession, NextSession, OpenGallery, OpenRunPanel, OpenSearch, OpenSettings,
-  OpenShortcuts, PrevSession, ShowAbout, SplitDown, SplitRight, ToggleSftp,
+  OpenShortcuts, PrevSession, ShowAbout, SplitDown, SplitRight,
 };
 use zhimaterm_ui::menu;
 use zhimaterm_ui::overlay::{KeyHandling, overlay_host};
@@ -61,8 +61,8 @@ impl Render for DragGhost {
 }
 
 impl ZhimaTermApp {
-  /// 侧栏顶部的图标会话入口（SSH / WSL / 本地，ADR-057 修订）：SVG 图标
-  /// SVG 图标入口（侧栏动作行 SSH/WSL/本地 与顶栏右区 快捷键/设置 共用，
+  /// 侧栏顶部的图标入口（WSL / 本地，ADR-057 修订）：SVG 图标
+  /// SVG 图标入口（侧栏动作行 WSL/本地 与顶栏右区 快捷键/设置 共用，
   /// ADR-057 修订）：单色 SVG 按 `color` 渲染，语义由 tooltip 补上；共用
   /// [`shell::header_button`] 的固定外框。按下与点击都截断传播——顶栏根
   /// 元素是拖拽区，入口按下不武装拖拽、点击不触发根元素的双击判定（侧栏
@@ -452,15 +452,9 @@ impl Render for ZhimaTermApp {
       window,
       cx,
     );
-    // 侧栏顶部：会话 / 运行 / SFTP 三段切换 + 三个新建入口。三段与入口
+    // 侧栏顶部：会话 / 运行两段切换 + 新建入口。段与入口
     // 始终可见——进入工具段后会话列表被替换，新建入口不能跟着消失。
     let focused_view = self.tabs.get(self.active).and_then(Tab::focused_view).cloned();
-    let run_badge = focused_view
-      .as_ref()
-      .is_some_and(|view| view.read(cx).forward_attention());
-    let sftp_badge = focused_view
-      .as_ref()
-      .is_some_and(|view| view.read(cx).history_fresh(cx));
     let selected = self.sidebar_segment;
     let mut segments = div()
       .flex_none()
@@ -472,8 +466,7 @@ impl Render for ZhimaTermApp {
       .bg(gpui::rgb(tokens.bg_row));
     for (value, label, badge) in [
       (SidebarSegment::Sessions, "会话", false),
-      (SidebarSegment::Run, "运行", run_badge),
-      (SidebarSegment::Sftp, "SFTP", sftp_badge),
+      (SidebarSegment::Run, "运行", false),
     ] {
       let active = selected == value;
       segments = segments.child(
@@ -523,14 +516,6 @@ impl Render for ZhimaTermApp {
       .border_color(gpui::rgb(tokens.border_subtle))
       .child(segments)
       .child(div().flex_1());
-    sidebar_header = sidebar_header.child(self.svg_icon_entry(
-      "entry-ssh",
-      icons::SSH,
-      "SSH 会话",
-      tokens.fg_secondary,
-      |this, window, cx| this.open_connect_form(window, cx),
-      cx,
-    ));
     #[cfg(windows)]
     {
       // WSL 与本地同形（同一控制台图形），以主题 accent 强调色区分
@@ -570,7 +555,7 @@ impl Render for ZhimaTermApp {
       )
     });
 
-    // 侧栏当前段的内容：会话列表 / 当前格运行信息 / 当前格 SFTP。
+    // 侧栏当前段的内容：会话列表 / 当前格运行信息。
     let sidebar_content = match self.sidebar_segment {
       SidebarSegment::Sessions => shell::render_session_list(
         &tokens,
@@ -583,17 +568,6 @@ impl Render for ZhimaTermApp {
       SidebarSegment::Run => match focused_view.as_ref() {
         Some(view) => view.update(cx, |view, cx| view.render_run_panel(&tokens, cx)),
         None => sidebar_empty(&tokens, "没有活动会话", "打开或切换一个会话后再看运行信息").into_any_element(),
-      },
-      SidebarSegment::Sftp => match focused_view.as_ref().and_then(|view| view.read(cx).sftp_panel_entity()) {
-        Some(panel) => div().size_full().child(panel).into_any_element(),
-        None => {
-          let (title, note) = match focused_view.as_ref() {
-            Some(view) if view.read(cx).expects_sftp() && view.read(cx).is_exited() => ("SFTP 已关闭", "会话已结束"),
-            Some(view) if view.read(cx).expects_sftp() => ("SFTP 尚未就绪", "连接建立后显示远端文件"),
-            _ => ("当前会话没有 SFTP", "SFTP 只随 SSH 会话提供"),
-          };
-          sidebar_empty(&tokens, title, note).into_any_element()
-        }
       },
     };
 
@@ -614,7 +588,7 @@ impl Render for ZhimaTermApp {
       .capture_key_down(cx.listener(|this, event, window, cx| this.capture_sidebar_menu_key(event, window, cx)))
       .capture_key_down(cx.listener(|this, event, window, cx| this.capture_theme_picker_key(event, window, cx)))
       // 会话级快捷键由 keymap 绑定派发到这里（绑定见 input::app_key_bindings）；
-      // 应用根总是位于焦点路径上，任何非模态焦点（搜索条、SFTP 面板）都能开/关会话。
+      // 应用根总是位于焦点路径上，任何非模态焦点（搜索条）都能开/关会话。
       // 浮层栈非空时不响应：`Scope::App` 绑定无上下文、且绑定匹配先于裸键派发，
       // handle_key_down 的浮层分支拦不到它；而模态拥有全部交互（ADR-043/044）——
       // 在它底下开会话会把焦点抢到新格，关会话会删标签或用关闭确认顶掉当前 Dialog
@@ -628,7 +602,7 @@ impl Render for ZhimaTermApp {
           return;
         }
         // 多格标签：⌘W 先关聚焦格；只剩一格时才是关标签（ADR-014）。
-        // 需要确认的目标（未结束 SSH / 全屏程序）先弹确认
+        // 需要确认的目标（全屏程序 / 前台子程序）先弹确认
         let focused = this
           .tabs
           .get(this.active)
@@ -677,12 +651,6 @@ impl Render for ZhimaTermApp {
         if overlay_host(cx).read(cx).is_empty() {
           this.overlay_open(Box::new(crate::views::gallery::GalleryModal), window, cx);
         }
-      }))
-      .on_action(cx.listener(|this, _: &ToggleSftp, window, cx| {
-        if !overlay_host(cx).read(cx).is_empty() {
-          return;
-        }
-        this.toggle_sftp_segment(window, cx);
       }))
       .on_action(cx.listener(|this, _: &NextSession, window, cx| {
         if overlay_host(cx).read(cx).is_empty() {
@@ -761,7 +729,7 @@ impl Render for ZhimaTermApp {
   }
 }
 
-/// 运行 / SFTP 段在会话类型不支持或面板未就绪时的空态。
+/// 运行段在会话类型不支持或面板未就绪时的空态。
 fn sidebar_empty(tokens: &zhimaterm_ui::theme::UiTokens, title: &str, note: &str) -> gpui::Div {
   div()
     .flex_1()
@@ -823,7 +791,7 @@ mod sidebar_filter_tests {
 
   #[test]
   fn non_matching_rows_are_hidden() {
-    assert!(!session_matches_filter("zsh", "ssh"));
+    assert!(!session_matches_filter("zsh", "vim"));
     assert!(!session_matches_filter("zsh", "b"));
   }
 }

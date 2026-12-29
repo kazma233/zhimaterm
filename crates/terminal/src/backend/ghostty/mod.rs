@@ -175,7 +175,7 @@ impl GhosttyCore {
     // 消费其状态。它与 kitty 图像协议无关——图像由存储上限治理（ADR-065）
     let _ = terminal.set_glyph_protocol_enabled(false);
     // 图像存储上限 64 MiB（D9 / GX-07）；介质默认只开直传（本地会话由
-    // worker 经 set_kitty_image_media 放开 file/temp/shared，SSH 保持）
+    // worker 经 set_kitty_image_media 放开 file/temp/shared）
     let _ = terminal.set_kitty_image_storage_limit(Some(KITTY_IMAGE_STORAGE_LIMIT_BYTES));
     // 流续段跟踪（RS-04）：输出停在半个序列里时快照仍可导出
     let _ = terminal.set_continuation_max_bytes(CONTINUATION_MAX_BYTES);
@@ -726,8 +726,7 @@ impl GhosttyCore {
           self.rendered_size.set((self.columns, self.rows));
         }
         VtEvent::RenderHold(false) => self.sync_begin.set(None),
-        // OSC 7（CORE-21）：核心 PWD 是权威值，直接出请求；SSH 会话的
-        // 远端路径由 worker 决定不转 CwdChanged
+        // OSC 7（CORE-21）：核心 PWD 是权威值，直接出请求
         VtEvent::PwdChanged(pwd) => {
           if let Some(path) = zhimaterm_base::cwd_uri::parse_cwd_uri(&pwd) {
             self.requests.push(TermRequest::Cwd(path));

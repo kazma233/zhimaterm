@@ -103,7 +103,9 @@ mod tests {
 
     cx.update(|cx| crate::theme::init(None, cx));
     let window = cx.add_window(|_, _| Harness {
-      note: "开：重开应用时本地会话续接上次回滚，带「上次会话结束于」分界行；关：立即停止记录并清空目录，新会话也不恢复。SSH 会话不记录".into(),
+      note:
+        "开：重开应用时本地会话续接上次回滚，带「上次会话结束于」分界行；关：立即停止记录并清空目录，新会话也不恢复"
+          .into(),
       tip: "刷新".into(),
     });
     cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))

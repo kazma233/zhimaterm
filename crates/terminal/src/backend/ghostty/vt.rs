@@ -418,7 +418,7 @@ impl Terminal {
   }
 
   /// kitty 图像介质放开（ADR-078 / GX-06）：本地会话放开 file / temp file /
-  /// shared memory，SSH 会话只开直传。库在 Windows 不支持 shared memory，
+  /// shared memory。库在 Windows 不支持 shared memory，
   /// 选项照设、由核心如实应答。临时文件介质的选项值是 GhosttyString——
   /// 期望存放临时文件的目录（terminal.h；核心在 set 内拷贝），不是 bool，
   /// 目录口径按契约走系统临时目录。

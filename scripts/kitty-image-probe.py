@@ -10,7 +10,7 @@
 # 退出码：0 = 没读到失败应答；1 = 有失败应答；2 = 用法错误。
 #
 # 约束：
-# - 只在 SSH 会话或 macOS/Linux 本地会话里有图：Windows 本地与 WSL 会话经
+# - 只在 macOS/Linux 本地会话里有图：Windows 本地与 WSL 会话经
 #   系统自带 conhost 丢弃 APC，序列到不了终端核心（OpenConsole 会转发，本仓
 #   未采用；ADR-065 修订段 3/6），脚本会提示但只有文字。
 # - 仅 ghostty 后端显示图像；alacritty 后端不解析 APC，探测无应答。
@@ -426,12 +426,11 @@ SCENES = {
 
 
 def warn_if_conpty():
-    # 「WSL 会话」指经 wsl.exe 启动的那种（带 WSL_DISTRO_NAME）；SSH 登录进分发版
-    # 没有这个变量，而那条路恰恰能出图，不能只看内核名里有没有 microsoft
+    # 「WSL 会话」指经 wsl.exe 启动的那种（带 WSL_DISTRO_NAME），不能只看内核名里有没有 microsoft
     if platform.system() == "Windows" or "WSL_DISTRO_NAME" in os.environ:
         sys.stdout.buffer.write(
             "提示：Windows 本地与 WSL 会话经系统 conhost，图像序列到不了终端核心，这里只会有文字。\n"
-            "      请在 SSH 会话或 macOS/Linux 本地会话里运行（ADR-065 修订段 3）。\n".encode("utf-8")
+            "      请在 macOS/Linux 本地会话里运行（ADR-065 修订段 3、ADR-079）。\n".encode("utf-8")
         )
         sys.stdout.buffer.flush()
 

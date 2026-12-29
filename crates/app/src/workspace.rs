@@ -1,8 +1,8 @@
 //! 工作区持久化（ADR-037）：窗口几何与标签/分屏布局。
 //!
-//! 只记本地格（本地Shell 与 WSL）：SSH 格不持久化，重启后必须由用户显式重新
-//! 连接（requirements §7）。混合标签在保存时按格裁剪——SSH 格被剔除，兄弟
-//! 子树顶位，比例随之退化为单格；全 SSH 的标签整个消失。
+//! 只记本地格（本地Shell 与 WSL）：重启后本地格自动开全新 shell（requirements
+//! §5）。`from_layout` 仍按格裁剪——`leaf` 返回 None 的格被剔除、兄弟子树
+//! 顶位、比例随之退化为单格（当前所有格都有持久化形态，裁剪作为结构防御保留）。
 //!
 //! 与 `settings.json` 分开存：布局是高频自动写入的会话态，不是用户显式
 //! 偏好；窗口几何变化防抖写，布局变化即时写。
@@ -108,7 +108,7 @@ pub struct SavedTab {
   pub name: Option<String>,
 }
 
-/// 保存的格：只有本地格有形态，SSH 格在保存前已被裁掉。
+/// 保存的格：本地 Shell 带工作目录；WSL 只记发行版（cwd 不恢复，ADR-039）。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SavedNode {
@@ -333,24 +333,24 @@ mod tests {
     spec.panes()
   }
 
-  /// 混合标签：SSH 格（映射为 None）被剔除，本地格顶位，比例消失。
+  /// 混合标签：`leaf` 返回 None 的格被剔除，其余格顶位，比例消失。
   #[test]
-  fn pruning_drops_ssh_cells_and_collapses_their_splits() {
-    // 树：[本地1 | SSH2] 上叠 本地3
+  fn pruning_drops_unsaved_cells_and_collapses_their_splits() {
+    // 树：两格并排，第二格无持久化形态（被裁掉）
     let spec = LayoutSpec::Split {
       axis: SplitAxis::SideBySide,
       ratio: 0.4,
       first: Box::new(LayoutSpec::Leaf(1)),
       second: Box::new(LayoutSpec::Leaf(2)),
     };
-    // 只有 1 是本地格：整棵树退化为单叶
+    // 只有 1 有形态：整棵树退化为单叶
     let pruned = SavedNode::from_layout(&spec, &mut |pane| {
       (pane == 1).then_some(SavedNode::Local { number: 1, cwd: None })
     })
     .expect("至少剩一个本地格");
     assert_eq!(pruned, SavedNode::Local { number: 1, cwd: None });
 
-    // 两格都本地：结构保留，方向与比例不变
+    // 两格都有形态：结构保留，方向与比例不变
     let both = SavedNode::from_layout(&spec, &mut local).expect("两格都本地");
     assert!(matches!(
         both,
@@ -361,7 +361,7 @@ mod tests {
         } if (ratio - 0.4).abs() < f32::EPSILON
     ));
 
-    // 全 SSH：整个标签不保存
+    // 全部被裁：整个标签不保存
     assert!(SavedNode::from_layout(&spec, &mut |_| None).is_none());
   }
 

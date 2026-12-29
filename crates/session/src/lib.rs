@@ -1,15 +1,12 @@
-//! 会话域：命令/事件协议、会话内核与传输层。本地 Shell 与 SSH 共用同一套
-//! 协议，差异只体现在传输层（见 `transport`）；SSH 协议本体（russh 会话、
-//! 认证、pump 与 SFTP 任务）在 `transport::ssh` 与 `transport::sftp_task`，
-//! 连接的表单/保存/钥匙串在 `zhimaterm-connections`。
+//! 会话域：命令/事件协议、会话内核与传输层。本地 Shell（含 WSL）经
+//! `transport::local` 的 PTY 传输接入同一套 worker 协议。
 //!
 //! 终端状态（网格、选区、滚动位置、终端模式）只归 worker 独占；UI 侧拿到的
 //! 只有命令句柄、控制事件和可替换的画面帧，因此并发边界由协议确定，而非靠约定。
 //!
-//! 依赖方向（ADR-007 修订十三，Cargo 依赖图强制）：本 crate 依赖
+//! 依赖方向（ADR-007 修订十七，Cargo 依赖图强制）：本 crate 依赖
 //! `zhimaterm-terminal`、`zhimaterm-local` 与 `zhimaterm-base`，不引用
-//! `zhimaterm-recording`、`zhimaterm-connections` 或根包（外壳/视图）。
-//! `sftp` 是传输任务与 SFTP 面板共用的契约词汇。
+//! 根包（外壳/视图）。SSH/SFTP 已移除（ADR-079）。
 
 use std::sync::Arc;
 use std::thread;
@@ -33,7 +30,6 @@ mod scrollback;
 mod transport;
 mod worker;
 
-pub mod sftp;
 #[cfg(test)]
 mod tests;
 
@@ -41,21 +37,20 @@ mod tests;
 pub use agent::{AGENT_SESSION_VERSION, AgentRecordIdentity, AgentSessionRecord};
 /// 回滚文件的命名契约（构造与解析两侧，`scrollback` 单点）。
 pub use scrollback::{file_for, session_number_of, snapshot_file_for};
-/// 传输层里需要被 UI 直接使用的类型（主机密钥确认请求）。
-pub use transport::ssh::TrustRequest;
 
-/// 宿主本地 Shell 的来源标签。WSL 与 SSH 的描述带发行版/主机身份，不能拿
-/// 这个值判断「是否本地」；关闭确认据此决定来源行是否还有信息量。
+/// 注入本地 PTY 的 TERM 值。
+pub const DEFAULT_TERM: &str = "xterm-256color";
+
+/// 宿主本地 Shell 的来源标签。WSL 的描述带发行版名；关闭确认据此决定
+/// 来源行是否还有信息量。
 pub const LOCAL_SOURCE_LABEL: &str = "本地Shell";
 
-/// 会话要连到哪里。终端协议完全相同，差别只在传输层。
+/// 会话要连到哪里。SSH 已移除（ADR-079），只剩本地 Shell（含 WSL）。
 #[derive(Clone, Debug)]
 pub enum SessionTarget {
   /// 本地 Shell：默认登录 Shell，或某个 WSL 发行版（ADR-021，两者共用
   /// 本地 PTY 传输，只是子进程命令不同）
   Local { shell: LocalShell },
-  /// 远端 SSH 交互 Shell（见 ADR-002 的信任与凭据规则）
-  Ssh(SshTarget),
 }
 
 /// 本地会话的子进程目标（ADR-021）。`Wsl` 变体与 `Modal::Wsl` 同款收敛：变体本身
@@ -113,154 +108,8 @@ impl LocalShell {
   }
 }
 
-/// 默认远端 TERM：保存侧留空与旧存档都折算到这一份，避免多处字面量漂移。
-pub const DEFAULT_TERM: &str = "xterm-256color";
-
-/// SSH 连接的行为设置（ADR-073）：连接期读取，运行中的会话不热更。
-///
-/// 与 `SavedBehavior`（`zhimaterm-connections`）一一对应；折算在 connections 域
-/// 完成，会话层只消费。默认值与旧存档一致：30s 心跳、45s 预算、
-/// `xterm-256color`、不压缩。
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SshBehavior {
-  /// keepalive 间隔；None = 关（不发心跳、不按 keepalive 判死）
-  pub keepalive: Option<Duration>,
-  /// 整次连接预算；等待用户确认/输入密码的时间不计
-  pub connect_timeout: Duration,
-  /// 远端 PTY 的 TERM
-  pub term: String,
-  /// SSH 压缩
-  pub compression: bool,
-}
-
-impl Default for SshBehavior {
-  fn default() -> Self {
-    Self {
-      keepalive: Some(Duration::from_secs(30)),
-      connect_timeout: Duration::from_secs(45),
-      term: DEFAULT_TERM.to_owned(),
-      compression: false,
-    }
-  }
-}
-
-/// SSH 目标：连接四要素、认证信息与转发配置。凭据只在内存里活到会话结束。
-#[derive(Clone, Debug)]
-pub struct SshTarget {
-  pub host: String,
-  pub port: u16,
-  pub user: String,
-  pub auth: SshAuth,
-  /// 连接建立时一次性搭好的本地转发规则（ADR-011/076）：仅连接时配置
-  pub forwards: Vec<ForwardRule>,
-  /// 每条连接的行为设置（ADR-073）
-  pub behavior: SshBehavior,
-}
-
-/// 转发规则的稳定标识：事件与 UI / 表单草稿按 id 对位。
-pub type ForwardId = u64;
-
-/// 一条本地端口转发规则（ADR-011）：本地监听 `bind_addr:bind_port`，
-/// 连入后经 SSH 由远端连接 `target_host:target_port`。仅连接时配置（ADR-076）。
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ForwardRule {
-  pub id: ForwardId,
-  pub bind_addr: String,
-  pub bind_port: u16,
-  pub target_host: String,
-  pub target_port: u16,
-}
-
-impl ForwardRule {}
-
-/// 认证信息的集合（ADR-010）：agent、私钥文件、密码三者可同时存在，
-/// 按 agent → 指定私钥 → 密码的公开顺序尝试，全部失败逐项报原因。
-#[derive(Clone)]
-pub struct SshAuth {
-  /// 本地 ssh-agent 是否参与；关掉等价于 OpenSSH `IdentityAgent none`
-  pub use_agent: bool,
-  /// 用户指定的私钥文件；空路径 = 没有私钥素材
-  pub key_path: std::path::PathBuf,
-  /// 私钥口令，只在本次连接的内存里
-  pub key_passphrase: Option<String>,
-  /// 密码素材；None = 没有密码素材
-  pub password: Option<String>,
-}
-
-/// 便捷构造器：生产路径由表单组装素材，这些供测试与探针使用。
-#[allow(dead_code)]
-impl SshAuth {
-  /// 只有 agent 素材（其余都空）。
-  pub fn agent_only() -> Self {
-    Self {
-      use_agent: true,
-      key_path: std::path::PathBuf::new(),
-      key_passphrase: None,
-      password: None,
-    }
-  }
-
-  /// 只有私钥素材。
-  pub fn private_key(path: impl Into<std::path::PathBuf>, passphrase: Option<String>) -> Self {
-    Self {
-      use_agent: false,
-      key_path: path.into(),
-      key_passphrase: passphrase,
-      password: None,
-    }
-  }
-
-  /// 只有密码素材。
-  pub fn password_only(password: String) -> Self {
-    Self {
-      use_agent: false,
-      key_path: std::path::PathBuf::new(),
-      key_passphrase: None,
-      password: Some(password),
-    }
-  }
-
-  /// 有没有可自动尝试的素材：全部为空时表单应提示用户补素材，而不是发起必败连接。
-  pub fn is_empty(&self) -> bool {
-    !self.use_agent && self.key_path.as_os_str().is_empty() && self.password.is_none()
-  }
-}
-
-impl std::fmt::Debug for SshAuth {
-  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-    // 凭据不进日志
-    f.debug_struct("SshAuth")
-      .field("use_agent", &self.use_agent)
-      .field("key_path", &self.key_path)
-      .field("key_passphrase", &self.key_passphrase.is_some())
-      .field("password", &self.password.is_some())
-      .finish()
-  }
-}
-
-impl Drop for SshAuth {
-  fn drop(&mut self) {
-    // 口令与私钥口令只用于认证：释放前先覆写，别让回收后的缓冲区里留着明文。
-    // 用替换而不是裸指针覆写，是因为 0 长度不变、内容仍是合法 UTF-8。
-    if let Some(passphrase) = self.key_passphrase.as_mut() {
-      wipe(passphrase);
-    }
-    if let Some(password) = self.password.as_mut() {
-      wipe(password);
-    }
-  }
-}
-
-/// 就地覆写一个字符串的内容，长度不变。
-pub(crate) fn wipe(secret: &mut String) {
-  let zeros = "\u{0}".repeat(secret.chars().count());
-  secret.clear();
-  secret.push_str(&zeros);
-}
-
 impl SessionTarget {
-  /// 会话栏与标题栏里显示的来源：本地会话显示 本地Shell（WSL 格显示发行版名），
-  /// 远端显示 user@host:port。
+  /// 会话栏与标题栏里显示的来源：本地会话显示 本地Shell（WSL 格显示发行版名）。
   pub fn description(&self) -> String {
     match self {
       Self::Local { shell } => match shell {
@@ -268,13 +117,12 @@ impl SessionTarget {
         #[cfg(windows)]
         LocalShell::Wsl { distro } => format!("WSL · {distro}"),
       },
-      Self::Ssh(target) => format!("{}@{}:{}", target.user, target.host, target.port),
     }
   }
 }
 
-/// 会话初始尺寸的来源。PTY 的行列是子进程的出生属性（openpty 的 winsize、
-/// SSH 的 pty-req），回滚恢复也要在最终宽度上折行，所以 worker 必须在尺寸
+/// 会话初始尺寸的来源。PTY 的行列是子进程的出生属性（openpty 的 winsize），
+/// 回滚恢复也要在最终宽度上折行，所以 worker 必须在尺寸
 /// 就绪后才开工（ADR-046）。两种变体对应「谁拥有尺寸」：UI 起的格在首帧
 /// layout 前不知道真实行列，交给 worker 等待；测试与探针直接给定权威行列。
 pub enum StartupSize {
@@ -294,19 +142,16 @@ pub struct SessionConfig {
   pub size: StartupSize,
   pub target: SessionTarget,
   /// 本地格的会话编号（ADR-069）：Agent 恢复记录按它命名，并经环境变量
-  /// `ZHIMATERM_PANE_ID` 暴露给本 PTY 的子进程。SSH 格没有持久化编号，
-  /// 调用方给 0。
+  /// `ZHIMATERM_PANE_ID` 暴露给本 PTY 的子进程。
   pub number: usize,
-  /// 终端核心后端（ADR-050）：构造终端模型时选定，会话存活期内不变，
-  /// 重连沿用同一后端。
+  /// 终端核心后端（ADR-050）：构造终端模型时选定，会话存活期内不变。
   pub backend: zhimaterm_terminal::backend::BackendKind,
   /// 滚动历史上限（ADR-035）：构造终端模型的初始值；运行中调整走
   /// `Session::set_params`。
   pub history: usize,
-  /// 本地格的回滚持久化文件（ADR-039）：worker 启动时读回、空闲时写回；
-  /// SSH 格为 None（不持久化远端输出）。
+  /// 本地格的回滚持久化文件（ADR-039）：worker 启动时读回、空闲时写回。
   pub scrollback: Option<std::path::PathBuf>,
-  /// Agent 会话恢复记录文件（ADR-069）：None = 不记录（设置关闭、SSH/WSL）。
+  /// Agent 会话恢复记录文件（ADR-069）：None = 不记录（设置关闭、WSL）。
   /// worker 收到合法的 7577 报告后立即写私有文件；用户显式丢弃时删除。
   pub agent_record: Option<std::path::PathBuf>,
   /// PowerShell cwd 集成（ADR-070）：开启时本地 PowerShell 会话注入 OSC 7
@@ -368,10 +213,6 @@ enum SessionCommand {
     cell_width: u16,
     cell_height: u16,
   },
-  /// 用户对未知主机密钥的决定（见 ADR-002：只有明确确认过一次才记录）。
-  TrustHost {
-    accept: bool,
-  },
   /// 终端内搜索（ADR-015）：模式串、正则开关与方向（回车向前 / ⇧回车向后）。
   /// 每次编辑增量发一次；命中与高亮都由 worker 侧的终端模型给出。
   Search {
@@ -421,16 +262,13 @@ enum SessionCommand {
   Close,
 }
 
-/// 会话终态的原因类别。自动重连已随 ADR-076 退役；类别仍用于结束文案与
-/// 关闭确认分类，用户主动结束停在结束态，由用户选 R 重连或关闭（ADR-005）。
+/// 会话终态的原因类别。类别用于结束文案与关闭确认分类。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExitReason {
   /// 用户结束会话：关闭命令、worker 收尾后写端丢弃
   Closed,
   /// shell 正常退出（exit / 登出）
   ShellExit,
-  /// 连接意外中断：socket 断开、keepalive 超时或底层读写失败
-  ConnectionLost,
 }
 
 /// 会话终态：给用户看的说明与给 UI 决策的原因类别。
@@ -453,28 +291,17 @@ pub enum ControlEvent {
   ClipboardStore(String),
   /// 鼠标指针形状：程序接管鼠标时是箭头，否则终端区域用文本光标。
   Pointer(PointerShape),
-  /// 首次连接遇到未知主机密钥，需要用户按指纹确认；确认前不会继续认证。
-  TrustRequired(transport::ssh::TrustRequest),
-  /// SSH 会话的 SFTP 就绪：句柄用于发起命令，事件流接收任务进度与终态
-  /// （ADR-005）。本地会话不发，UI 据此启用文件浏览与传输。
-  SftpReady(crate::sftp::SftpHandle, crate::sftp::SftpEvents),
-  /// SSH 会话的远端监控就绪：事件流接收周期性样本或失败原因。
-  /// 本地会话不发。
-  MonitorReady(MonitorEvents),
   /// 本地会话的进程探针就绪（ADR-028）：句柄由面板随开合启停采样。
-  /// 仅本地默认 Shell 会话发；WSL 与 SSH 会话不发。
+  /// 仅本地默认 Shell 会话发；WSL 会话不发。
   ProbeReady(zhimaterm_local::probe::ProbeHandle),
   /// 本地会话的前台进程探针就绪（关闭二次确认）：点击关闭那一刻用它查询
   /// shell 前台是否有子程序。仅本地会话发；Windows 不启用。
   ForegroundProbeReady(zhimaterm_local::pty::ForegroundProbe),
-  /// SSH 会话的转发状态流就绪（ADR-011）：规则监听状态与活跃连接数。
-  /// 没配转发规则的会话不发。
-  ForwardReady(ForwardEvents),
   /// 搜索反馈（ADR-015）：命中 / 无匹配 / 正则无效，供搜索条展示。
   /// 命中高亮不进这里，随下一帧到达。
   SearchResult(SearchOutcome),
   /// 本地 shell 的工作目录变化（ADR-039）：UI 记下它，随工作区落盘；
-  /// 重启后用这个目录启动新 shell。WSL 与 SSH 不发。
+  /// 重启后用这个目录启动新 shell。WSL 不发。
   CwdChanged(std::path::PathBuf),
   /// 前台 Agent 的恢复记录（ADR-069）：Some = 已接受并落盘的新记录，
   /// None = 程序发送 clear 或用户丢弃，记录失效。仅本地宿主格会发。
@@ -567,68 +394,6 @@ pub enum PointerShape {
   NWSEResize,
   ZoomIn,
   ZoomOut,
-}
-
-/// 远端服务器的一次采样：比率类指标由传输层按计数器差值算好，UI 只负责展示。
-#[derive(Clone, Copy, Debug)]
-pub struct MonitorSample {
-  /// 综合占用率 0-100
-  pub cpu_percent: f32,
-  /// 内存（已用, 总量），字节；远端缺少 MemAvailable 时为 None
-  pub mem: Option<(u64, u64)>,
-  /// 根文件系统（已用, 总量），字节；df 不可用时为 None
-  pub disk: Option<(u64, u64)>,
-  /// 下行/上行速率，字节/秒
-  pub rx_bytes_per_sec: f64,
-  pub tx_bytes_per_sec: f64,
-}
-
-impl MonitorSample {
-  /// 内存占用率 0-100；缺数据或总量为 0 时为 None。历史图与底栏百分比共用这一口径。
-  pub fn mem_percent(&self) -> Option<f32> {
-    let (used, total) = self.mem?;
-    (total > 0).then(|| used as f32 / total as f32 * 100.)
-  }
-}
-
-/// pump -> UI 的监控事件。
-#[derive(Clone, Debug)]
-pub enum MonitorEvent {
-  Sample(MonitorSample),
-  /// 监控通道建立失败或中途退出：此后不再有样本
-  Failed(String),
-}
-
-/// pump -> UI 的转发状态事件（ADR-011）。瞬态展示数据：通道满时丢弃，
-/// 不走控制事件的可靠路径。`rule` 是稳定规则 id（ADR-038），不是列表下标。
-#[derive(Clone, Debug)]
-pub enum ForwardEvent {
-  /// 一条规则开始监听；`port` 是实际绑定端口（请求 0 时由系统分配）
-  Listening { rule: ForwardId, port: u16 },
-  /// 一条规则监听失败（端口占用、远端拒绝等）；会话与其余规则不受影响
-  ListenFailed { rule: ForwardId, reason: String },
-  /// 一条规则的监听中途失效（远端监听被关闭等）；会话与其余规则不受影响
-  Closed { rule: ForwardId },
-  /// 一条规则的活跃转发连接数变化
-  ConnCount { rule: ForwardId, active: usize },
-}
-
-/// 转发事件流的 UI 侧读端（与 MonitorEvents 同构）。
-pub struct ForwardEvents(Receiver<ForwardEvent>);
-
-impl ForwardEvents {
-  pub async fn recv(&self) -> Option<ForwardEvent> {
-    self.0.recv().await.ok()
-  }
-}
-
-/// 监控事件流的 UI 侧读端（与 SftpEvents 同构）。
-pub struct MonitorEvents(Receiver<MonitorEvent>);
-
-impl MonitorEvents {
-  pub async fn recv(&self) -> Option<MonitorEvent> {
-    self.0.recv().await.ok()
-  }
 }
 
 /// UI 侧事件流：画面帧可被更新的一帧替换，控制事件一条都不会丢。
@@ -833,11 +598,6 @@ impl Session {
     });
   }
 
-  /// 上报用户对未知主机密钥的决定。连接阶段之外调用没有效果。
-  pub fn trust_host(&self, accept: bool) {
-    let _ = self.inner.commands.try_send(SessionCommand::TrustHost { accept });
-  }
-
   pub fn close(&self) {
     let _ = self.inner.commands.try_send(SessionCommand::Close);
   }
@@ -845,28 +605,12 @@ impl Session {
 
 /// 启动会话线程并返回句柄与事件流。
 pub fn spawn(config: SessionConfig) -> (Session, SessionEvents) {
-  // 私钥路径在日志里任何级别都不出现（ADR-075 修订段 / ADR-002）；主机、
-  // 端口与用户名按口径可以出现。错误链构造点不内插凭据路径，这里按值兜住
-  // 第三方文本里可能夹带的同路径。UI 事件保留原文——用户自己的屏幕不是日志。
-  let privates = credential_privates(&config.target);
-  let target_kind = match &config.target {
-    SessionTarget::Local { .. } => "local",
-    SessionTarget::Ssh(_) => "ssh",
-  };
   // 会话编号（ADR-075 §8）是日志里关联 UI 与 worker 的唯一线索：spawn/exit
   // 两行带它，线程上的其余日志靠下面的根 span 带它
   let number = config.number;
-  let mut spawn_line = format!("session.spawn number={number} target={target_kind}");
-  if let SessionTarget::Ssh(target) = &config.target {
-    // 主机、端口与用户名让多会话日志可归因到「以谁的身份连哪台」（口径允许）
-    spawn_line.push_str(&format!(
-      " host={} port={} user={}",
-      target.host, target.port, target.user
-    ));
-  }
   log::info!(
     target: "zhimaterm_session",
-    "{spawn_line} backend={}",
+    "session.spawn number={number} target=local backend={}",
     config.backend.name()
   );
 
@@ -884,8 +628,8 @@ pub fn spawn(config: SessionConfig) -> (Session, SessionEvents) {
       // worker 内 panic 时，报告的 span 栈也随之指到这个会话
       let _session = zhimaterm_base::span!("zhimaterm_session", "session", number);
       let started = std::time::Instant::now();
-      // worker 的任何 panic 都必须变成 Failed 事件：静默崩溃会让连接
-      // 永远停在"正在连接"，用户看不到任何失败原因
+      // worker 的任何 panic 都必须变成 Failed 事件：静默崩溃会让会话
+      // 永远停在"正在启动"，用户看不到任何失败原因
       let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         worker::run(config, command_rx, control_tx.clone(), frame_tx)
       }));
@@ -897,8 +641,7 @@ pub fn spawn(config: SessionConfig) -> (Session, SessionEvents) {
       match outcome {
         Ok(Ok(())) => {}
         Ok(Err(error)) => {
-          let text = redact_privates(&format!("{error:#}"), &privates);
-          log::error!(target: "zhimaterm_session", "session.failed error={text}");
+          log::error!(target: "zhimaterm_session", "session.failed error={error:#}");
           worker::emit_control(&control_tx, ControlEvent::Failed(format!("{error:#}")));
         }
         Err(panic) => {
@@ -907,7 +650,6 @@ pub fn spawn(config: SessionConfig) -> (Session, SessionEvents) {
             .map(|text| (*text).to_owned())
             .or_else(|| panic.downcast_ref::<String>().cloned())
             .unwrap_or_else(|| "worker 崩溃（未知原因）".to_owned());
-          let message = redact_privates(&message, &privates);
           // hook 已经写了带 backtrace 的 panic 报告；这里补一条会话侧上下文，
           // 让运行日志不依赖崩溃文件的文件名也能对上时间线。
           log::error!(target: "zhimaterm_session", "session.worker_panic message={message}");
@@ -932,38 +674,6 @@ pub fn spawn(config: SessionConfig) -> (Session, SessionEvents) {
   )
 }
 
-/// 会话的凭据路径值（ADR-075 修订段）：目标的私钥文件路径——日志里
-/// 唯一仍按值抹除的身份值。主机、端口与用户名按口径可以出现；密码与私钥
-/// 口令从不进错误链（构造点不格式化素材，`SshAuth` 的 `Debug` 已隐藏），也
-/// 不做值匹配。本地会话返回空表；空路径（没填素材）不留。
-fn credential_privates(target: &SessionTarget) -> Vec<String> {
-  let SessionTarget::Ssh(ssh) = target else {
-    return Vec::new();
-  };
-  let mut values = Vec::new();
-  if !ssh.auth.key_path.as_os_str().is_empty() {
-    values.push(ssh.auth.key_path.display().to_string());
-  }
-  values.retain(|value| !value.trim().is_empty());
-  // 长值先替换：互为前缀时（一条路径是另一条的前缀）不会被短值留下残段
-  values.sort_by_key(|value| std::cmp::Reverse(value.len()));
-  values.dedup();
-  values
-}
-
-/// 按值抹除文本里出现的认证身份，替换为占位符。只做精确匹配、不猜模式：
-/// 我们自己的构造点已不内插身份，这里兜的是第三方文本，抹不掉的只剩
-/// 我们不知道的值。
-fn redact_privates(text: &str, privates: &[String]) -> String {
-  let mut redacted = text.to_owned();
-  for value in privates {
-    if redacted.contains(value.as_str()) {
-      redacted = redacted.replace(value.as_str(), "[已隐去]");
-    }
-  }
-  redacted
-}
-
 // 名字不用 `tests`：crate 根的 `mod tests` 留给 `tests/` 目录的门控 e2e 驱动。
 #[cfg(test)]
 mod session_tests {
@@ -971,21 +681,9 @@ mod session_tests {
 
   use smol::channel::bounded;
 
-  use super::{ControlEvent, DEFAULT_TERM, LocalShell, SessionEvent, SessionEvents, SessionTarget, SshBehavior};
+  use super::{ControlEvent, LocalShell, SessionEvent, SessionEvents, SessionTarget};
 
-  /// 行为设置默认值（ADR-073/076）：30s 心跳、45s 整次预算、
-  /// 默认 TERM、不压缩；保存侧缺字段折算到同一份。
-  #[test]
-  fn ssh_behavior_defaults_match_the_accepted_values() {
-    let behavior = SshBehavior::default();
-    assert_eq!(behavior.keepalive, Some(Duration::from_secs(30)));
-    assert_eq!(behavior.connect_timeout, Duration::from_secs(45));
-    assert_eq!(behavior.term, DEFAULT_TERM);
-    assert!(!behavior.compression);
-  }
-
-  /// 来源标签（ADR-021）：默认本地 shell 是 本地Shell——与远端输出不可信要区分的
-  /// 既有原则同源，一眼看出每格连的是哪。
+  /// 来源标签（ADR-021）：默认本地 shell 是 本地Shell，一眼看出每格连的是哪。
   #[test]
   fn local_target_description_is_local() {
     assert_eq!(
@@ -1084,36 +782,5 @@ mod session_tests {
     // 之后事件流才因两路终结而结束
     assert!(smol::block_on(events.recv()).is_none());
     sender.join().expect("发送线程应正常结束");
-  }
-
-  /// 日志收口的隐私兜口（ADR-075 修订段）：私钥路径按值抹除，主机、端口
-  /// 与用户名按口径保留原样。
-  #[test]
-  fn error_text_redacts_only_the_key_path() {
-    let target = SessionTarget::Ssh(super::SshTarget {
-      host: "db.internal.example".into(),
-      port: 22,
-      user: "deploy".into(),
-      auth: super::SshAuth::private_key(r"C:\Users\tester\keys\id_ed25519", None),
-      forwards: Vec::new(),
-      behavior: SshBehavior::default(),
-    });
-    let privates = super::credential_privates(&target);
-    assert_eq!(privates, vec![r"C:\Users\tester\keys\id_ed25519".to_owned()]);
-    let text =
-      r"连接 db.internal.example 失败：deploy@db.internal.example: 私钥 C:\Users\tester\keys\id_ed25519 无法读取";
-    assert_eq!(
-      super::redact_privates(text, &privates),
-      r"连接 db.internal.example 失败：deploy@db.internal.example: 私钥 [已隐去] 无法读取"
-    );
-    // 本地会话没有凭据路径：抹除是空操作
-    let local = SessionTarget::Local {
-      shell: LocalShell::Default { cwd: None },
-    };
-    assert!(super::credential_privates(&local).is_empty());
-    assert_eq!(
-      super::redact_privates("无身份可抹", &super::credential_privates(&local)),
-      "无身份可抹"
-    );
   }
 }

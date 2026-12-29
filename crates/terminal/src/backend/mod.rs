@@ -533,7 +533,7 @@ pub(super) fn line_search_right(grid: &dyn GridView, mut point: GridPoint) -> Gr
 /// （快照、请求、颜色解析）。核心不提供的能力返回 None / false，共享层
 /// 不替它补齐。
 pub(super) trait TerminalCore: GridView {
-  /// 喂入 PTY/SSH 输出的原始字节。
+  /// 喂入 PTY 输出的原始字节。
   fn advance(&mut self, bytes: &[u8]);
 
   /// 改几何：行列与单元格像素一次生效。核心自答几何查询（CSI 14/16/18t）
@@ -696,8 +696,8 @@ pub(super) trait TerminalCore: GridView {
   /// 在自己的最小编码里取舍合成字符。
   fn set_option_as_alt(&mut self, enabled: bool);
 
-  /// kitty 图像介质放开（GX-06）：本地会话 file/temp/shared，SSH 只开
-  /// 直传。核心不支持介质控制时为空操作。
+  /// kitty 图像介质放开（GX-06）：本地会话 file/temp/shared 全开。
+  /// 核心不支持介质控制时为空操作。
   fn set_kitty_image_media(&mut self, _file: bool, _temp_file: bool, _shared_memory: bool) {}
 }
 

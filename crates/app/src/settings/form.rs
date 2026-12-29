@@ -163,8 +163,8 @@ impl RegistryChoice {
   }
 }
 
-/// 打开表单时的候选快照：字体与 Shell 候选由外壳取一次传入（connect 表单
-/// 收 font 参数的同一先例——环境枚举不进表单），下标解析与预填归表单。
+/// 打开表单时的候选快照：字体与 Shell 候选由外壳取一次传入（环境枚举不进
+/// 表单），下标解析与预填归表单。
 pub struct CandidateLists {
   /// 等宽字体候选：终端字体只能从这里选
   pub terminal_fonts: Vec<String>,
@@ -407,7 +407,7 @@ impl SettingsForm {
     let editor_index = editor_choice.index(editors.len());
     let input_font = font::terminal_font(&current.font_family);
     let make = |label: &'static str, placeholder: &str, cx: &mut Context<Self>| {
-      cx.new(|cx| TextInput::new(cx, placeholder, false, input_font.clone()).with_accessible_label(label))
+      cx.new(|cx| TextInput::new(cx, placeholder, input_font.clone()).with_accessible_label(label))
     };
     // 占位只写默认值作提示；当前值靠 set_text 预填回显
     let size = make("终端字号", &font::DEFAULT_FONT_SIZE.to_string(), cx);
@@ -2138,7 +2138,7 @@ impl SettingsModal {
             "工具",
             Some(
               "只添加本应用的条目，不改你已有的 hook\n\
-               SSH 与 WSL 会话不安装\n\
+               WSL 会话不安装\n\
                配置路径标红表示本机没找到该工具（配置目录或命令不存在），仍可显式安装",
             ),
           ))

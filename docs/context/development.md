@@ -16,13 +16,6 @@
   [runbooks/ghostty-bindings](../runbooks/ghostty-bindings.md)。运行时验证：
   macOS 实测（ADR-051 时代）+ Windows 实机（2026-11-21，探针三内核对照 +
   日常使用，见 platform-verification）；Linux 待验证（ADR-060 步骤 2）。
-- 另一项构建期原生依赖是 SSH 栈的密码学：vendored aws-lc-sys 走 cc 构建器编译 C，
-  Windows 上需要 MSVC C++ 生成工具；x64 还需要 NASM（或设
-  `AWS_LC_SYS_PREBUILT_NASM=1` 用 crate 内的预编译汇编对象，见
-  [ADR-077](../decisions/077-ssh-stack-russh.md)）。**不需要 CMake**（只在强制
-  `AWS_LC_SYS_CMAKE_BUILDER=1`、bindgen / FIPS 或 `NO_ASM` 时才走 cmake 构建器）。
-  不再需要 OpenSSL 与 Perl。
-
 ## 依赖选择与构建约束
 
 manifest 保持纯声明，不写选型说明；新增或更换依赖时同步本节。依赖方向本身
@@ -35,8 +28,7 @@ manifest 保持纯声明，不写选型说明；新增或更换依赖时同步�
   跟进；`rust-version` 仍是“最低能用什么构建”。换 stable 大版本时先在本机验证
   `cargo test --workspace` 全绿。
 - 需要可复现的 crate 用精确 pin：`gpui =0.3.0`、`gpui_platform =0.3.0`、
-  `serde =1.0.229`、`serde_json =1.0.151`、`russh =0.67.1`、`russh-sftp =4.0.0`、
-  `tokio =1.55.0`、`tokio-util =0.7.20`、`windows-sys =0.61.2`、
+  `serde =1.0.229`、`serde_json =1.0.151`、`windows-sys =0.61.2`、
   `windows-registry =0.6.1`。
 - debug 构建不覆盖依赖的优化级别：全部依赖使用 Cargo 默认 `opt-level = 0`。
   之前为 debug 下 gpui 的 DirectWrite 整形开销加过 `[profile.dev.package."*"]
@@ -49,8 +41,8 @@ manifest 保持纯声明，不写选型说明；新增或更换依赖时同步�
 - `zhimaterm-base`
   - `anyhow`：配置路径的错误链；`chrono`/`log`：diagnostics 的运行日志与
     panic 报告（ADR-068）；`serde`/`serde_json`：配置解析与序列化。
-  - 无异步运行时与系统调用依赖：随 SSH 栈迁移，原先服务 poll 的唤醒管道
-    （`wake`）连同 `smol`、Unix `libc` 一起删除（ADR-077）。
+  - 无异步运行时与系统调用依赖：原先服务 SSH poll 的唤醒管道
+    （`wake`）连同 `smol`、Unix `libc` 已删除（ADR-077）。
 - `zhimaterm-ui`
   - `zhimaterm-base`：主题纯数据与输入语义类型。
   - `gpui`：通用组件、浮层栈、文本输入与进程级主题状态；gpui 只允许出现
@@ -73,41 +65,15 @@ manifest 保持纯声明，不写选型说明；新增或更换依赖时同步�
   - Windows `windows-registry`：WSL 分发版枚举（ADR-021）；`windows-sys` 的
     Console/ToolHelp/PEB 等 feature：ConPTY 调用、进程探针，同时服务
     `pty_probe` 探针二进制（`src/bin/`）。
-- `zhimaterm-recording`
-  - `chrono`：任务的结束时刻；本 crate 只有数据模型，零 UI 框架依赖
-    （ADR-007 修订十四）。
 - `zhimaterm-session`
   - `zhimaterm-base`/`zhimaterm-terminal`/`zhimaterm-local`：配置路径、终端模型与本地传输。
-  - `russh`（默认 feature，含 `aws-lc-rs` 与 `flate2`）与 `russh-sftp`
-    （`raw-string`）：SSH/SFTP 传输（ADR-004/077）。纯 Rust 协议栈 + vendored
-    aws-lc-sys 做密码学（Windows 要 MSVC C++ 工具链，x64 还要 NASM 或
-    `AWS_LC_SYS_PREBUILT_NASM=1`；不需要 CMake），不再需要 OpenSSL 与 Perl
-    （ADR-006 修订）。遗留算法默认关闭（3DES/RC4/DSA/sha1 MAC 等），ed25519 与
-    RSA（sha2）可用。
-  - `tokio`（`rt`/`net`/`time`/`io-util`/`sync`/`macros`）与 `tokio-util`（`rt`）：
-    只在每个 SSH 会话的 pump 线程内驱动 russh 与传输任务，不是应用运行时
-    （ADR-001 修订）；UI 与 worker 仍用 `smol`。`macros` 是本 crate 自己用的
-    （`select!`）：不能靠上游 feature 传递，否则 russh 收紧 feature 时失败点会落在
-    业务代码里。
   - `smol`：worker/UI 的通道与等待；`anyhow`：错误链；`chrono`/`serde_json`：
     回滚格式；`log`：会话生命周期与 worker panic 的进程日志（ADR-068）；
     `base64`/`hex`/`sha2`/`getrandom`：Agent 会话记录的 token 与 MAC（ADR-069）；
     `fs2`：hook 状态文件锁。
-  - Unix `socket2`：本地转发监听 socket 在 bind 前设 `SO_REUSEADDR`（手动重连/
-    下次连接同端口重建不被 TIME_WAIT 挡住；Windows 不设，避免端口劫持）。
   - dev `gpui`（`test-support`）。
-- `zhimaterm-connections`
-  - `keyring`（`apple-native`、`windows-native`、`sync-secret-service`）：
-    OS 安全凭据存储；`uuid` v4：保存连接的条目 id（ADR-018 修订，凭据按 id
-    挂钥匙串，条目身份不参与）。
-  - `zhimaterm-base`：配置路径；`zhimaterm-session`：连接目标与会话类型；
-    `zhimaterm-ui`：表单控件与按键桥。
-  - `serde`/`serde_json`：`connections.json`；`anyhow`：错误链；`gpui`：表单
-    与模态渲染。
-  - dev `gpui`（`test-support`）：连接表单的实体级单测。
 - app（`zhimaterm-app`）
-  - 内部 crate：`zhimaterm-base`/`terminal`/`local`/`recording`/`session`/
-    `connections`/`ui`（外壳与视图）。
+  - 内部 crate：`zhimaterm-base`/`terminal`/`local`/`session`/`ui`（外壳与视图）。
   - `gpui` + `gpui_platform`（`font-kit`、`runtime_shaders`、`wayland`、`x11`）：
     桌面 UI 与窗口平台；`serde`/`serde_json`：设置与工作区；`anyhow`：
     错误链；`log`：启动/退出与视图错误的进程日志（ADR-068）；
@@ -135,8 +101,7 @@ manifest 保持纯声明，不写选型说明；新增或更换依赖时同步�
   否则 `#[cfg(test)]` 里的代码不参与编译与 lint。改了 `#[cfg]` 分支的代码，还需在对应
   平台上过一遍 `cargo check --all-targets`。
 - 测试分层：小型单元测试随模块内联（`#[cfg(test)] mod tests`，不需要外部环境，根目录用 `cargo test --workspace` 直接跑）；
-  **依赖真实 PTY/sshd 的重量级用例集中在 [`crates/session/src/tests/`](../../crates/session/src/tests/)**，全部 `#[ignore]` 门控：
-  - 会话端到端：`cargo test -p zhimaterm-session --lib "tests::session_e2e::ssh" -- --ignored --test-threads=1`（先按 [runbooks/ssh-e2e](../runbooks/ssh-e2e.md) 起 sshd）。
+  **依赖真实 PTY/WSL 的重量级用例集中在 [`crates/session/src/tests/`](../../crates/session/src/tests/)**，全部 `#[ignore]` 门控。
   - WSL 会话端到端：`ZHIMATERM_WSL_DISTRO=<分发版名> cargo test -p zhimaterm-session --lib wsl_session -- --ignored`（Windows cmd 用 `set ZHIMATERM_WSL_DISTRO=...` 前缀；验证进入指定分发版、落在 Linux home、退出即收，ADR-021）。
   - 性能验收：见 [runbooks/perf-acceptance](../runbooks/perf-acceptance.md)（必须 `--release`）。
 - 录制流回归：`crates/terminal/src/replay.rs` 按真实读取节奏回放字节流，检查我们自己那层的不变量（快照的段宽自洽、连续快照一致、回看不越界、选区可复制）。默认跑文件内的确定性语料；外部录制（例如 `alacritty_terminal` 自带的 `tests/ref/*/alacritty.recording`）用：
@@ -159,24 +124,18 @@ crates/base         zhimaterm-base         基础层（纯数据与语义，零 
 crates/ui           zhimaterm-ui           界面层基础（gpui 只允许出现在本 crate 与 app）
 crates/terminal     zhimaterm-terminal     终端模型（零 gpui 直接引用）
 crates/local        zhimaterm-local        本地终端域（PTY/Shell/WSL/探针）
-crates/recording    zhimaterm-recording    会话留痕域（任务/操作历史）
-crates/session      zhimaterm-session      会话域：内核、传输（SSH 协议/SFTP）、重量级测试
-crates/connections  zhimaterm-connections  SSH 连接管理域（不实现 SSH 协议）
+crates/session      zhimaterm-session      会话域：内核、本地传输、Agent 恢复、重量级测试
 crates/app          zhimaterm-app          外壳与视图（workspace 唯一 bin，bin 名 zhimaterm）
 ```
 
-依赖边：`app → connections → session → terminal → base`、`app/connections →
-ui → base`；`session → local`（只依赖 base，机制保持叶子地位）；`recording`
-是只被 app 消费的叶域（操作记录模型）。gpui 只出现在 `ui` 与 `app`；
-`connections` 的表单实体保留 gpui（记录在案的例外，ADR-007 修订十四）。
-app 另可用全部 crate。SSH 协议本体（russh 会话、认证、pump）在
-`zhimaterm-session` 的 `transport::ssh`，连接的表单/保存/钥匙串在
-`zhimaterm-connections`。
+依赖边：`app → session → terminal → base`、`app → ui → base`；`session → local`
+（机制保持叶子地位）。gpui 只出现在 `ui` 与 `app`（`connections` 的表单实体
+例外已随 ADR-079 移除而消失）。app 另可用全部 crate。
 
 ### 基础层（`crates/base/src/`）
 
 ```
-config_paths.rs            应用配置目录（主机密钥记录与保存的连接都在这里）
+config_paths.rs            应用配置目录（设置、工作区与回滚记录的落点）
 diagnostics/                进程诊断（ADR-068，架构口径 ADR-075）：全进程唯一的日志管线
   mod.rs                    对外入口：init / init_at / set_target_level 与诊断目录句柄
   filter.rs                 级别 × 通道的过滤：ZHIMATERM_LOG 指令、按 target 前缀匹配、运行时覆盖
@@ -209,10 +168,10 @@ icon.rs                    16×16 单色 SVG 图标集（ADR-072）：GUI 不再
 keys.rs                    gpui 事件 → 终端输入的桥：key_input/mouse_button/滚轮换算，
                            应用快捷键表（actions、SHORTCUTS、keymap 绑定与设置页参考表同源）
 lib.rs                     设计尺度：text 字号档（caption/meta/body/title）、space 间距档、
-                           radius 圆角档、ui_rems、焦点环与浮层落影、human_bytes/human_rate
+                           radius 圆角档、ui_rems、焦点环与浮层落影、human_bytes
 input/                     文本输入组件：调色板、表单行助手（field）与模块组装；core.rs 编辑核心，ime.rs IME 状态机
 overlay.rs                 统一浮层栈：全窗口模态唯一归属，栈序即 z 序（ADR-043/044）
-dialog.rs                  通用确认/输入/密码对话框（ADR-044/048）
+dialog.rs                  通用确认/输入对话框（ADR-044）
 card.rs / panel.rs / menu.rs / select.rs   卡片四区、模态遮罩与按钮、右键菜单、收起式下拉；panel 另有说明按钮（标签/标题后的 ⓘ）
 tooltip.rs                 统一外观的 tooltip：短文案 tip 与限宽换行的长说明 note（悬停逻辑用 gpui 内置，自身拦截点击不穿透）
 toast.rs                   窗口级回执 toast：队列、去重、到期与根层渲染
@@ -261,19 +220,10 @@ bin/pty_probe.rs           Windows ConPTY e2e 探针（ADR-025）
 
 （探针面板视图在 `crates/app/src/views/probe_panel.rs`，ADR-007 修订十四。）
 
-### 会话留痕域（`crates/recording/src/`）
-
-```
-history.rs                 任务/操作的数据模型（ADR-044）；操作记录实体归终端视图
-                           （ADR-044 追加 2026-11-13 再修订），SFTP 任务的进度/终态由写入方折算
-                           成本域投影类型；模态视图在 `crates/app/src/views/history.rs`
-                           （ADR-007 修订十四）
-```
-
 ### 会话域（`crates/session/src/`）
 
 ```
-lib.rs                     会话协议：命令/事件、目标（本地/SSH）、句柄
+lib.rs                     会话协议：命令/事件、目标（本地 Shell，含 WSL）、句柄
 worker.rs                  会话 worker：与后端无关的循环、终端模型与回收；输出空闲压缩
                            批与 kitty 动画 tick 是回滚写回、cwd 采样之外的两个唤醒源；
                            会话选项（SessionOptions：明暗、⌥ 语义、kitty 图像介质、
@@ -284,45 +234,18 @@ agent_hook_install.rs      Agent hook 显式安装/卸载（ADR-069 修订）：
 record_file.rs             编号记录文件的公共读写：命名契约、BOM 容忍、私有原子写与删除
 program_resume.rs          OSC 7577 程序恢复报告：接线扫描骨架，MAC/时间/argv/cwd 校验（ADR-069）
 osc.rs                     OSC 增量扫描骨架：按前缀剥序列、跨分片保留半截前缀、超长丢弃（7577 与 7 共用）
-osc7.rs                    OSC 7 cwd 上报：接线扫描骨架，只装给 alacritty 本地会话
+osc7.rs                    OSC 7 cwd 上报：接线扫描骨架，只装给 alacritty 会话
                            （受 PowerShell cwd 集成设置门控）；file URI 解析共用
                            zhimaterm_base::cwd_uri（ADR-070/078）
 scrollback.rs              本地格回滚持久化（ADR-039/040，ADR-078 后双格式并存）：alacritty
                            版本化 JSONL 与旧格式回退，ghostty 核心二进制快照（lib 版本
                            护栏读 GHOSTTY.lock 的 version，缺行 panic）；同编号两种文件
                            互斥、解析侧都认，文件命名契约单点
-sftp.rs                    SFTP 契约：SftpHandle 命令句柄、任务事件流、远端条目与远端路径（RemotePath）
-transport/                 传输后端：本地 PTY、SSH pump 线程、本地端口转发、远端监控
-transport/ssh/             SSH 传输（russh，ADR-004 修订拆分 / ADR-077）：连接装配与跨文件共享的
-                           连接原语（mod.rs）、russh 回调适配与客户端配置（auth/mod.rs）、
-                           known_hosts 比对与落盘（auth/host_trust.rs）、认证编排
-                           （auth/login.rs）、SFTP 子系统（sftp.rs）、pump 线程（pump.rs）
+transport/                 传输层：本地 PTY 传输（SSH/SFTP/转发/监控已随 ADR-079 移除）
 transport/local.rs         本地 PTY 传输（默认/用户指定 Shell 与 WSL 分发版的子进程命令）
-transport/sftp_task.rs     SFTP 任务引擎（单文件上传/下载状态机、驱动层与 RemoteFs 抽象，ADR-076/077）
-transport/sftp_temp.rs     传输临时文件策略（新文件上传/本地下载的提交与清理）
-transport/sftp_error.rs    SFTP 错误文案：协议状态码/io 错误 → 用户可读中文原因短语
-transport/forward.rs       本地端口转发：监听任务与双向搬运（ADR-011/076）
-transport/monitor.rs       远端监控采集：exec 通道脚本、计数器差值（CPU/内存/磁盘/网速）
-transport/test_stub.rs     传输层单测共用的内存远端桩与本地临时文件（仅测试）
 tests/support.rs           会话测试共享驱动层：spawn/wait/type_line 的唯一实现
-tests/session_e2e.rs       会话端到端：输入、选区、查询应答、SSH/SFTP 全链路（门控）
+tests/session_e2e.rs       会话端到端：输入、选区、查询应答等全链路（WSL 用例门控）
 tests/perf_acceptance.rs   阶段 4 性能与资源验收（门控，见 runbooks/perf-acceptance.md）
-```
-
-### SSH 连接管理域（`crates/connections/src/`）
-
-```
-connect/                   SSH 连接表单与列表弹窗（ADR-026/048），按变更轴拆子模块（ADR-007 修订四）：
-  mod.rs                   表单状态机与共享类型（ConnectForm、开关/段枚举、Field、FormError）
-  parse.rs                 文本解析：端口、目标串 `[user@]host[:port]`、字段合并、`~` 展开
-  target.rs                保存的连接 → 会话目标（列表直连路径）
-  auth.rs                  认证装配（form_auth）与保存计划 SavePlan
-  forward.rs               本地转发规则草稿、编辑动作与规则行渲染（ADR-011/076）
-  view.rs                  连接弹窗：列表模态与编辑模态（浮层栈两层、顶部 3 tab、标题行删除菜单）渲染与 ModalView 接入（ADR-073/076）
-  tests.rs                 单元测试与夹具
-connections.rs             保存的连接与每条连接的行为设置：按条目 id 读写与原子落盘（不含口令，ADR-048 修订/073）
-keychain.rs                OS 安全凭据存储：凭据按条目 id 挂钥匙串（ADR-018 修订）
-lib.rs                     crate 根：模块声明与对外 re-export
 ```
 
 ### 外壳与视图（`crates/app/src/`）
@@ -338,11 +261,9 @@ views/title_bar.rs         窗口顶栏的平台部分（ADR-057）：macOS/Linu
 views/grid.rs              渲染细节：实测格尺寸、命中测试、run 渲染、侧边栏与浮层
 views/terminal_view.rs     单会话视图：会话句柄、画面帧、输入与鼠标手势、IME、搜索条（ADR-015）
 views/panes.rs             标签内分屏（ADR-014）：二分嵌套布局树、比例与分割条、格区域渲染
-views/sftp_panel.rs        SFTP 段内容：目录浏览、操作与确认弹窗、进行中任务区与历史入口（ADR-005/067）
-views/run_panel.rs         左栏运行段：SSH 指标竖向排列、迷你曲线、转发摘要（ADR-067）
+views/run_panel.rs         左栏运行段：本地进程探针挂载点与空态（ADR-067）
 views/probe_panel.rs       本地进程探针面板（ADR-028/067）：运行段的进程树与 LISTEN 端口
-views/session_notice.rs    网格下方阻塞提示块：连接/信任/结束/Agent 恢复（ADR-067/069/076）
-views/history.rs           操作记录模态（ADR-044/066）：只读渲染 zhimaterm-recording 的模型
+views/session_notice.rs    网格下方阻塞提示块：启动中/启动失败/已结束/Agent 恢复（ADR-067/069）
 views/gallery.rs           调试构建的界面组件 gallery（ADR-072）：按钮/图标/状态集中展示
 views/wsl_page.rs          WSL 管理页与模态（ADR-056，仅 Windows）：分发版列表、行操作、
                            新增/分发版设置子模态、wsl.exe 编排；页面实体自持状态，
@@ -354,7 +275,7 @@ app/                       应用外壳（ADR-007 修订八按变更轴拆目录
   mod.rs                   状态结构、构造、Tab/拖拽类型、浮层薄转发与共享小工具
   sessions.rs              会话/标签/格的创建、分割、激活、关闭、回收与拖拽排序
   workspace_io.rs          工作区快照、恢复、防抖落盘与孤儿回滚/Agent 记录清理
-  modals.rs                连接/设置/快捷键/重命名/连接前口令对话框与动作回调装配
+  modals.rs                设置/快捷键/重命名模态与动作回调装配
   keys.rs                  裸键分发与侧栏菜单的捕获阶段按键
   render.rs                Render 实现、侧栏行/入口、格区域与锚定浮层渲染装配
 main.rs                    入口：开窗、应用菜单（⌘Q 退出）与退出策略
@@ -385,9 +306,6 @@ main.rs                    入口：开窗、应用菜单（⌘Q 退出）与退
 - 结构化事件用 `zhimaterm_base::event!(target, name, 字段…)`；需要「进出成对 + 嵌套上下文」的动作用
   `zhimaterm_base::span!(target, name, 字段…)`，守卫绑定到变量、不跨 `.await` 持有，只放在人的动作速率的路径上。
 - 外壳与界面层的编排动作走编排追踪通道 `diagnostics::TRACE_TARGET`（app 内经 `app::trace` 的宏）。
-- 不记终端输出、命令、标题、cwd、私钥路径与任何凭据——私钥路径任何级别不落盘，
-  密码与私钥内容同此；主机名、端口与用户名可以出现，
-  `session.spawn` 带它们做多会话归因（ADR-068 §5 修订、ADR-002 修订、
-  ADR-075 修订段）；周期性路径只在有事可做时打点。
+- 不记终端输出、命令、标题、cwd 与任何凭据；周期性路径只在有事可做时打点。
 
 后续实现必须以需求规格和已接受 ADR 为准；与实现不一致时，应先更新对应文档或新增 ADR，再修改行为。

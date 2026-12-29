@@ -475,3 +475,21 @@ ui → base`、`session → local`。
 
 `base` 随之去掉 `smol` 与 Unix `libc` 依赖（唯一使用者是 `wake`）。SSH 协议本体（russh
 会话、认证、pump）仍在 `zhimaterm-session` 的 `transport/ssh`；tokio 只出现在该 crate。
+
+## 修订（2026-12-28，十七）：移除 SSH/SFTP 域
+
+配合 [ADR-079](079-remove-ssh-sftp.md)：
+
+- `crates/connections` 整 crate 出仓（`connect`/`connections`/`keychain`/
+  `forward_draft`）；`app → connections → session` 依赖边消失，修订十四的
+  「connections 保留 gpui」记录例外随之失效——gpui 从此只在 `ui` 与 `app`
+  两个 crate。
+- `crates/recording` 整 crate 出仓（唯一写入方是 SFTP 操作历史，修订十三
+  退役输出日志后无第二个消费方）；`app → recording` 依赖边消失。
+- `session` 的 `transport/ssh`（pump/认证/受管 known_hosts）、`sftp.rs`
+  契约、`sftp_task`/`sftp_temp`/`sftp_error`、`forward.rs`、`monitor.rs`
+  删除；`SessionTarget` 收敛为 `Local` 单变体（WSL 仍是本地格语义）；
+  `session::transport` 只剩本地 PTY 传输。
+- 现行依赖图：`app → session → terminal → base`、`app → ui → base`、
+  `session → local`。crate 成员 8 → 6，结构不合并——各域关注点独立，
+  session（会话内核）与 local（PTY 机制）的分界仍有真实契约支撑。

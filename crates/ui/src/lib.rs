@@ -183,7 +183,7 @@ fn scaled_1024(mut value: f64, unit_count: usize) -> (f64, usize) {
 }
 
 /// 字节数的紧凑展示：按 1024 进位，B 以上保留一位小数。
-/// 底栏指标（`views::shell`）与探针面板（`views::probe_panel`，ADR-028）共用这一口径。
+/// 探针面板（`views::probe_panel`，ADR-028）与 WSL 管理页共用这一口径。
 pub fn human_bytes(bytes: u64) -> String {
   const UNITS: [&str; 6] = ["B", "KB", "MB", "GB", "TB", "PB"];
   let (value, unit) = scaled_1024(bytes as f64, UNITS.len());
@@ -194,20 +194,9 @@ pub fn human_bytes(bytes: u64) -> String {
   }
 }
 
-/// 速率的紧凑展示：口径与 [`human_bytes`] 一致，尾部带 /s。
-pub fn human_rate(bytes_per_sec: f64) -> String {
-  const UNITS: [&str; 6] = ["B/s", "KB/s", "MB/s", "GB/s", "TB/s", "PB/s"];
-  let (value, unit) = scaled_1024(bytes_per_sec.max(0.), UNITS.len());
-  if unit == 0 {
-    format!("{value:.0} B/s")
-  } else {
-    format!("{value:.1} {}", UNITS[unit])
-  }
-}
-
 #[cfg(test)]
 mod tests {
-  use super::{DEFAULT_UI_FONT_SIZE, human_bytes, human_rate, space, text, ui_rems};
+  use super::{DEFAULT_UI_FONT_SIZE, human_bytes, space, text, ui_rems};
 
   #[test]
   fn bytes_scale_by_1024_with_one_decimal() {
@@ -216,13 +205,6 @@ mod tests {
     assert_eq!(human_bytes(1024), "1.0 KB");
     assert_eq!(human_bytes(1536), "1.5 KB");
     assert_eq!(human_bytes(5 * 1024 * 1024 * 1024), "5.0 GB");
-  }
-
-  #[test]
-  fn rates_carry_the_per_second_suffix() {
-    assert_eq!(human_rate(0.), "0 B/s");
-    assert_eq!(human_rate(340. * 1024.), "340.0 KB/s");
-    assert_eq!(human_rate(-5.), "0 B/s");
   }
 
   /// 间距档位严格递增且互不相同（2/4/6/8/12/16/24）：档位之间必须可

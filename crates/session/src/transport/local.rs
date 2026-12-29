@@ -129,14 +129,13 @@ pub(super) fn open(
   // OSC 7577（ADR-069）：token 只进宿主 PTY 的首个进程，程序据此自报恢复
   // 命令。`ZHIMATERM_PANE_ID` 是该格的会话编号（与记录文件名同一个数），
   // 留给后续的 hook 契约把事件关联回格，终端自身不读取。WSL 的 Linux
-  // 进程看不到宿主环境，SSH 更不应该拿到 token；两处都不设置，避免跨边界
-  // 伪造恢复命令。
+  // 进程看不到宿主环境，不设置，避免跨边界伪造恢复命令。
   let osc7577_token = match shell {
     LocalShell::Default { .. } | LocalShell::Program { .. } => {
       let token = crate::program_resume::new_token();
       command.env("OSC7577_TOKEN", &token);
       command.env("ZHIMATERM_PANE_ID", number.to_string());
-      // hook 通道的环境门控：WSL/SSH 不注入，避免跨边界伪造恢复状态。
+      // hook 通道的环境门控：WSL 不注入，避免跨边界伪造恢复状态。
       // helper 仍会检查设置生成的总开关文件，运行中关掉设置后旧进程也写不进。
       command.env("ZHIMATERM_AGENT_HOOKS", "1");
       Some(token)
@@ -196,7 +195,6 @@ pub(super) fn open(
       shell_pid,
       boot_title,
       osc7577_token,
-      ..SessionExtras::default()
     },
   );
   if let Some(signal) = exit_signal {

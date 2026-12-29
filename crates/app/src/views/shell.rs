@@ -144,7 +144,7 @@ pub fn render_sidebar(
 }
 
 /// 会话段内容：搜索框 + 工作区错误行 + 可滚动会话列表。滚动与列表焦点
-/// 只在会话段存在，运行/SFTP 段各自管理内容。
+/// 只在会话段存在，运行段自行管理内容。
 pub fn render_session_list(
   tokens: &UiTokens,
   search: gpui::AnyElement,
@@ -363,7 +363,7 @@ pub(crate) enum CloseTarget {
 }
 
 /// 关闭会话的确认浮层（验收需求；ADR-044 起 Dialog 物种，可叠在业务模态上）：
-/// 用户显式关掉未结束的 SSH、备用屏全屏程序或本地前台子程序前先弹确认。
+/// 用户显式关掉备用屏全屏程序或本地前台子程序前先弹确认。
 /// `sources` 是目标格的来源标签（多格并排时逐个列出；纯本地Shell 不显示——原因
 /// 行已经说明是本地会话）。警示皮肤；确认走显式按钮、只接 Esc=取消——销毁性
 /// 确认的误触代价不对称。点遮罩等于取消。文案与目标是打开时刻的快照（挂起
@@ -393,7 +393,7 @@ impl ConfirmCloseModal {
 }
 
 /// 关闭确认的来源行：纯本地Shell 目标不显示（原因行已经说明是本地会话），
-/// 只要有一格是 SSH/WSL 就把全部来源列出来，含同标签里的本地Shell 格。
+/// 含 WSL 格时把全部来源列出来，含同标签里的本地Shell 格。
 fn close_sources_line(sources: &[String]) -> Option<String> {
   sources
     .iter()
@@ -506,7 +506,7 @@ mod tests {
     );
   }
 
-  /// 关闭确认来源行：纯本地Shell 目标没有身份可列，不显示；含 SSH/WSL 时
+  /// 关闭确认来源行：纯本地Shell 目标没有身份可列，不显示；含 WSL 时
   /// 逐个列出全部来源（包括同标签里的本地Shell 格）。
   #[test]
   fn close_sources_line_hides_pure_local_targets() {

@@ -62,7 +62,6 @@ actions!([
   OpenSettings,
   FocusSidebar,
   OpenRunPanel,
-  ToggleSftp,
   NextSession,
   PrevSession,
   CopySelection,
@@ -81,7 +80,7 @@ actions!([
 ]);
 
 /// 终端网格的 keymap 上下文：只有网格持有焦点时，会话视图才把标识挂到根元素上。
-/// 复制/粘贴绑定只在带这个标识的上下文里匹配，SFTP 面板与表单输入框获得焦点后
+/// 复制/粘贴绑定只在带这个标识的上下文里匹配，表单输入框获得焦点后
 /// 按键仍归它们自己处理。
 pub const TERMINAL_CONTEXT: &str = "Terminal";
 
@@ -183,14 +182,6 @@ static SHORTCUTS: &[ShortcutSpec] = &[
     description: "查看当前会话运行信息",
     scope: Scope::App,
     binding: |k, ctx| KeyBinding::new(k, OpenRunPanel, ctx),
-  },
-  ShortcutSpec {
-    mac: "cmd-shift-s",
-    other: "ctrl-shift-s",
-    other_display: AS_BOUND,
-    description: "切换左侧栏 SFTP 段",
-    scope: Scope::App,
-    binding: |k, ctx| KeyBinding::new(k, ToggleSftp, ctx),
   },
   ShortcutSpec {
     mac: "cmd-shift-]",
@@ -555,7 +546,7 @@ mod tests {
     assert_eq!(matched_actions(copy, &[TERMINAL_CONTEXT]), ["CopySelection"]);
     assert_eq!(matched_actions(paste, &[TERMINAL_CONTEXT]), ["PasteClipboard"]);
 
-    // 焦点在表单或 SFTP 输入框：上下文里没有 Terminal，按键归输入框自己处理
+    // 焦点在表单输入框：上下文里没有 Terminal，按键归输入框自己处理
     assert!(matched_actions(copy, &[]).is_empty());
     assert!(matched_actions(paste, &[]).is_empty());
 
@@ -623,7 +614,7 @@ mod tests {
     let (search, other) = ("ctrl-shift-f", "cmd-f");
 
     assert_eq!(matched_actions(search, &[TERMINAL_CONTEXT]), ["OpenSearch"]);
-    // 焦点在表单或 SFTP 输入框：没有 Terminal 上下文，不接
+    // 焦点在表单输入框：没有 Terminal 上下文，不接
     assert!(matched_actions(search, &[]).is_empty());
     // 另一平台的键位不生效；单独 Ctrl+F 是终端控制字符（^F），留给前台程序
     assert!(matched_actions(other, &[TERMINAL_CONTEXT]).is_empty());
@@ -640,7 +631,7 @@ mod tests {
 
     assert_eq!(matched_actions(right, &[TERMINAL_CONTEXT]), ["SplitRight"]);
     assert_eq!(matched_actions(down, &[TERMINAL_CONTEXT]), ["SplitDown"]);
-    // 焦点在表单或 SFTP 输入框：没有 Terminal 上下文，不接
+    // 焦点在表单输入框：没有 Terminal 上下文，不接
     assert!(matched_actions(right, &[]).is_empty());
     assert!(matched_actions(down, &[]).is_empty());
     // 单独 Ctrl+D 是终端控制字符（^D，EOF），任何上下文都不接

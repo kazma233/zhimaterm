@@ -22,6 +22,9 @@ ghostty 核心独有的三项能力接入：用 libghostty-vt 的二进制快照
 
 ## 范围与边界
 
+> 注记（2026-12-28）：SSH/SFTP 已随 [ADR-079](../decisions/079-remove-ssh-sftp.md) 整体移除，本文中 SSH 门控场景与「Windows 验收走 SSH 会话」的口径作废；Windows 本地 ConPTY 不转发 OSC 的平台事实不变，相关验收只能在 macOS/Linux 进行。其余场景映射仍有效。
+
+
 - 做：
   - ghostty 本地会话的回滚文件改为核心二进制快照；alacritty 会话维持现有
     JSONL 转录（ADR-040），两后端文件格式与扩展名不同。
@@ -33,7 +36,7 @@ ghostty 核心独有的三项能力接入：用 libghostty-vt 的二进制快照
   - ghostty 后端视口按脏行增量物化。
 - 不做：
   - alacritty 的回滚格式、恢复流程与上限口径不动。
-  - SSH 会话不保存回滚（不变）。
+  - 不再有 SSH 会话类型：全部本地会话（含 WSL）都记录回滚。
   - 快照里的 pwd 与标题不使用：新会话的工作目录仍来自 workspace.json
     （ADR-039），标题由新程序自己设置。
   - 把一个会话恢复成「同一进程继续」的崩溃续跑：本仓恢复的是新进程，流
@@ -76,7 +79,7 @@ ghostty 核心独有的三项能力接入：用 libghostty-vt 的二进制快照
 - Kitty 图像选项（仅 ghostty 后端）：`kitty_image_storage_limit` = 64 MiB；
   本地会话放开 `kitty_image_medium_file`、`kitty_image_medium_temp_file`
   （临时目录走系统临时目录）、`kitty_image_medium_shared_memory`（库在
-  Windows 上不支持该介质，选项照设、由核心如实应答）；SSH 会话只开直传。
+  Windows 上不支持该介质，选项照设、由核心如实应答）；全部会话都全开 file / temp / shared memory（ADR-079 后无会话类型差异）。
 - 无载荷探针由核心原样应答（2026-12-27 验收对账，ADR-065 修订段）：宿主不在
   字节流上观察或改写任何应答，原块直写核心。libghostty-vt 1.0.0 对无载荷
   `a=q` 探针的行为：尺寸合法时回 `EINVAL: invalid data`（完整加载后丢弃，
@@ -275,7 +278,7 @@ And 终端状态不变：没有新增图像，没有放置
 ```gherkin
 When 程序发出尺寸超限的无载荷探针
 Then 写回 "EINVAL: dimensions too large"（来自核心）
-Given SSH 会话（只开直传）
+Given 一个已放开的图像介质（file/temp/shared）
 When 程序发出 t=f 的无载荷探针
 Then 写回 "EINVAL: unsupported medium"（来自核心）
 ```
@@ -361,7 +364,7 @@ Then 物化耗时比全量物化低一半以上（release 构建的基准用例�
 
 #### Scenario: RN-03 性能验收不回归
 ```gherkin
-Given runbooks/perf-acceptance.md 的 7 项用例
+Given runbooks/perf-acceptance.md 的本地性能用例
 When 改动完成后复跑
 Then 全部通过，刷屏输入 P95 不高于改动前的记录值
 ```
@@ -372,7 +375,7 @@ RS 的自动化用例在 `crates/session/src/scrollback.rs`、`crates/session/sr
 与 `crates/session/src/tests/session_e2e.rs`，核心能力部分在
 `crates/terminal/src/backend/ghostty/` 的内联测试。落盘 / 恢复走真实文件与
 真实核心，不 mock。下表是**实际测试名**（验收时逐条核对过），括号里标出
-所在 crate；标「SSH 门控」的需要外部 sshd，跑法见 `runbooks/ssh-e2e.md`。
+所在 crate。SSH 门控场景已随 ADR-079 移除，下表不再含 SSH 门控用例。
 
 | 场景 | 测试 |
 |---|---|
@@ -395,11 +398,11 @@ RS 的自动化用例在 `crates/session/src/scrollback.rs`、`crates/session/sr
 | GX-01 – GX-03 | `kitty_dummy_probe_is_answered_by_the_core` / `kitty_probe_side_over_core_max_reports_too_large` / `kitty_probe_reports_size_and_medium_errors` / `kitty_probe_rewrite_leaves_other_commands_alone`（terminal；核心原样应答，宿主不代答） |
 | GX-03b | `kitty_probe_split_across_reads_is_answered_by_the_core`（terminal） |
 | GX-04 / GX-04b / GX-05 | `kitty_animation_advances_by_frame_delay` / `image_generation_change_invalidates_cached_frames` / `kitty_animation_stops_with_the_session`（terminal）；worker 半边 `animation_scheduler_wakes_at_frame_delays_and_stops` / `animation_scheduler_pauses_on_the_alt_screen`（session） |
-| GX-06 / GX-07 | `kitty_file_media_work_for_local_sessions` / `kitty_storage_limit_evicts_oldest`（terminal）；会话类型放开介质的半边由 session 的本地 / SSH e2e 覆盖 |
+| GX-06 / GX-07 | `kitty_file_media_work_for_local_sessions` / `kitty_storage_limit_evicts_oldest`（terminal）；会话类型放开介质的半边由 session 的本地用例覆盖（SSH e2e 已随 ADR-079 移除） |
 | GX-08 | 现有 ADR-065 用例守护 |
 | RN-01 | `incremental_viewport_matches_full_materialization`（terminal） |
 | RN-02 | `one_dirty_row_costs_less_than_full_rows`（terminal，benchmark，release） |
-| RN-03 | `perf-acceptance.md` 的 7 项，**两后端各一遍**（`ZHIMATERM_PERF_BACKEND`；验收修订 2026-12-27——此前 7 项固定在 alacritty 上，ghostty 路径不在覆盖内） |
+| RN-03 | `perf-acceptance.md` 的本地性能用例，**两后端各一遍**（`ZHIMATERM_PERF_BACKEND`；验收修订 2026-12-27——此前固定在 alacritty 上，ghostty 路径不在覆盖内；SSH 项已随 ADR-079 删除） |
 
 既有用例的去向：断言「备用屏期间不写」与 `<编号>.log` 文件名的 ghostty
 相关用例随行为改写；alacritty 的同名用例不动。

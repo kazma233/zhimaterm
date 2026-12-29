@@ -1,14 +1,14 @@
 # AGENTS.md
 
-ZhimaTerm 是面向开发者的 Rust 桌面终端（macOS/Linux/Windows）：本地 Shell、SSH 远程终端、多标签分屏与内置 SFTP。改代码前先读 [ADR 目录](docs/README.md) 与 [术语表](GLOSSARY.md)；行为口径以 [需求规格](docs/context/requirements.md) 与已接受 ADR 为准——与实现不一致时，先更新对应文档或新增 ADR，再修改行为。
+ZhimaTerm 是面向开发者的 Rust 桌面终端（macOS/Linux/Windows）：本地 Shell（Windows 含 WSL）与多标签分屏。SSH/SFTP 已移除（ADR-079）。改代码前先读 [ADR 目录](docs/README.md) 与 [术语表](GLOSSARY.md)；行为口径以 [需求规格](docs/context/requirements.md) 与已接受 ADR 为准——与实现不一致时，先更新对应文档或新增 ADR，再修改行为。
 
 ## 仓库布局
 
 根 Cargo.toml 是纯 workspace（无根级 src/）。强制的分层边界落在 workspace 的 crate 上，app crate 是外壳与视图。依赖只允许
-`app → connections → session → terminal → base`、`app/connections → ui → base`
+`app → session → terminal → base`、`app → ui → base`
 与 `session → local`
 自上而下，反向引用由 Cargo 依赖图直接拒绝（[ADR-007](docs/decisions/007-module-boundaries.md)，
-2026-12-24 修订十六）：
+2026-12-28 修订十七）：
 
 ```
 crates/base         zhimaterm-base         叶子与基础层：config_paths / diagnostics / input / theme
@@ -19,30 +19,22 @@ crates/terminal     zhimaterm-terminal     终端模型（VT 模型与颜色）�
 crates/local        zhimaterm-local        本地终端域：pty / shells / cwd / cwd_integration /
                                            editors / wsl / peb / probe + pty 探针二进制
                                            （探针面板视图在 app::views）
-crates/recording    zhimaterm-recording    会话留痕域：任务/操作历史（纯数据模型，
-                                           history 模态视图在 app::views）
-crates/session      zhimaterm-session      会话域：协议与内核（worker、scrollback）、传输
-                                           （SSH 协议本体 per-session pump 线程、本地传输、
-                                           SFTP 任务、转发/监控）、sftp 契约、重量级测试（tests/）
-crates/connections  zhimaterm-connections  SSH 连接管理域：connect / connections / keychain / forward_draft
-                                           （不实现 SSH 协议；协议在 zhimaterm-session::transport；
-                                           表单实体依赖 gpui——记录的例外，见 ADR-007 修订十四）
+crates/session      zhimaterm-session      会话域：协议与内核（worker、scrollback）、本地 PTY 传输、
+                                           Agent 恢复域、重量级测试（tests/）
 crates/app          zhimaterm-app          外壳与视图（workspace 唯一 bin，bin 名 zhimaterm）：
                     app/                    mod / sessions / workspace_io / modals / keys / render
-                    views/                  共享渲染件（grid、terminal_view、sftp_panel、panes、
-                                            session_state、terminal_keys、shell、icons、theme_picker、
-                                            title_bar、run_panel、session_notice）与业务专属视图
-                                            （wsl_page，ADR-056，仅 Windows；probe_panel、history、
+                    views/                  共享渲染件（grid、terminal_view、panes、session_state、
+                                            terminal_keys、shell、icons、theme_picker、title_bar、
+                                            run_panel、session_notice）与业务专属视图
+                                            （wsl_page，ADR-056，仅 Windows；probe_panel、
                                             gallery——ADR-007 修订十四自域上移 / ADR-072 调试入口）
                     settings/、workspace.rs  余留域（依赖图顶端或只被外壳消费）
                     main.rs                 入口
 ```
 
-`local`/`recording` 是独立的叶域 crate，均零 UI 框架依赖：`local` 的机制保持
-叶子地位（可被会话内核依赖），探针面板视图上移外壳；`recording` 只被 app
-消费（操作记录模型，模态视图上移外壳）。gpui 只允许出现在 `ui` 与 `app`
-两个 crate；`connections` 的表单状态机是 gpui 反应式实体（FocusHandle 等
-键盘焦点原语），渲染与实体同 crate 保留，是记录在案的例外。
+`local` 是独立的叶域 crate，零 UI 框架依赖：机制保持叶子地位（可被会话内核
+依赖），探针面板视图上移外壳。gpui 只允许出现在 `ui` 与 `app` 两个 crate
+（`connections` 的表单实体例外已随该 crate 移除而消失，ADR-079）。
 
 完整模块清单与逐文件职责见 [开发指南](docs/context/development.md)。
 
@@ -56,15 +48,12 @@ cargo clippy --workspace --all-targets   # 静态检查，对本仓代码要求 
 task install                       # 构建release + 按平台做桌面集成（task uninstall 卸载）
 ```
 
-重量级用例集中在 `crates/session/src/tests/`，全部 `#[ignore]` 门控，跑法见 [SSH e2e](docs/runbooks/ssh-e2e.md) 与 [性能验收](docs/runbooks/perf-acceptance.md) runbook。
+重量级用例集中在 `crates/session/src/tests/`，全部 `#[ignore]` 门控（本地 PTY 性能验收与 WSL 用例），跑法见 [性能验收](docs/runbooks/perf-acceptance.md) runbook。
 
 **构建依赖**：ghostty 终端后端（[ADR-051](docs/decisions/051-ghostty-vt-backend.md)）经仓内
 `ffi/ghostty-vt-sys`（workspace 成员，FFI 绑定预生成提交）用 Zig 编译 vendored 的 libghostty-vt，
 构建机需要 Zig 0.17.x（自行安装，在 PATH 或设 `ZIG` 环境变量）；
 首次构建联网下载固定源码包（sha256 校验），离线构建设 `GHOSTTY_SOURCE_DIR` 指向本地 Ghostty 源码树。
-SSH 栈的密码学由 vendored 的 aws-lc-sys 编译（[ADR-077](docs/decisions/077-ssh-stack-russh.md)）：
-Windows 上需要 MSVC C++ 生成工具，x64 还需要 NASM（或设 `AWS_LC_SYS_PREBUILT_NASM=1`
-用 crate 内的预编译汇编对象）；不再需要 Perl、OpenSSL 与 CMake。
 
 **收尾检查（改了代码就必须跑）**：`cargo fmt` → `cargo clippy --workspace --all-targets` → `cargo test --workspace`，三项全绿才算改完。
 
@@ -75,7 +64,7 @@ Windows 上需要 MSVC C++ 生成工具，x64 还需要 NASM（或设 `AWS_LC_SY
 
 ## 测试门控与凭据安全
 
-- 真实 PTY/sshd 的 e2e 用 `ZHIMATERM_*` 环境变量门控（HOST/PORT/USER/KEY/PASSWORD 等）；测试隔离真实用户环境（ZDOTDIR），不读取、不打印真实钥匙串与凭据。
+- 真实 PTY 与 WSL 的门控 e2e 用 `ZHIMATERM_*` 环境变量门控（PERF/PERF_BACKEND/WSL_DISTRO 等）；测试隔离真实用户环境（ZDOTDIR），不打印用户敏感信息。
 - 破坏性用例（删除、结束进程）只打门控环境里的测试目标。
 - 不把秘密信息或未确认是否敏感的明文放进模型上下文、命令、日志、diff 或新文件。
 

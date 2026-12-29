@@ -1,6 +1,6 @@
 # ADR-004：SSH 会话的传输层接缝与 libssh2 单线程 pump
 
-状态：已接受（2026-10）。
+状态：已接受（2026-10）；已随 [ADR-079](079-remove-ssh-sftp.md) 失效（2026-12-28，SSH 传输已移除）
 
 ## 背景
 
@@ -79,7 +79,7 @@
 ## 相关
 
 - [ADR-002](002-ssh-and-sftp-safety.md)：信任、凭据与 SFTP 规则
-- [runbooks/ssh-e2e.md](../runbooks/ssh-e2e.md)：临时 sshd 与门控测试的跑法
+- [runbooks/ssh-e2e.md](../runbooks/ssh-e2e.md)（已随 ADR-079 删除）：临时 sshd 与门控测试的跑法
 
 ## 修订（2026-10-18）
 

@@ -1,8 +1,8 @@
 //! 文本输入组件：单/多行一体的 `TextInput` 与共享编辑核心。
 //!
 //! `core` 模块保持私有：TextCore 的编辑方法只对组件内部可见，组件的公开
-//! 能力是构造（单行 `new`/多行 `new_multiline`）、setter 与键位表（bindings，
-//! 在 main 里随应用键位一起注册）。
+//! 能力是构造（`new` 单行；多行由核心构造参数开启，当前无生产构造方）、
+//! setter 与键位表（bindings，在 main 里随应用键位一起注册）。
 //! 视觉层：配色来自主题 token（`crate::theme::tokens`），尺寸按界面字号
 //! （rem）换算，单行与下拉框显式等高。
 

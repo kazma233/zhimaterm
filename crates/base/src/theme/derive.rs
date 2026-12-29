@@ -18,7 +18,7 @@ pub struct UiTokens {
   pub bg_root: u32,
   /// 终端网格底
   pub bg_terminal: u32,
-  /// 单行控件底（输入框、下拉收起态、SFTP 文件面板）
+  /// 单行控件底（输入框、下拉收起态）
   pub bg_input: u32,
   /// 只读输入底：内容是生成出来的，与可编辑态区分
   pub bg_read_only: u32,

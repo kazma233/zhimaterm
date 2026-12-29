@@ -38,7 +38,7 @@ impl ZhimaTermApp {
     );
   }
 
-  /// 新开那一刻焦点格的 cwd（ADR-054）：SSH/WSL 焦点与尚未上报的格为 None。
+  /// 新开那一刻焦点格的 cwd（ADR-054）：WSL 焦点与尚未上报的格为 None。
   fn focused_cwd(&self, cx: &App) -> Option<std::path::PathBuf> {
     self
       .tabs
@@ -106,7 +106,7 @@ impl ZhimaTermApp {
     );
   }
 
-  /// 新开一个会话标签并切过去；本地与 SSH 只差目标。达到上限时不再创建。
+  /// 新开一个会话标签并切过去。达到上限时不再创建。
   /// 标签初始名恒为自动标题（ADR-047 的用户名字只来自手动重命名）。
   pub(super) fn open_session_with(&mut self, target: SessionTarget, window: &mut Window, cx: &mut Context<Self>) {
     if self.tabs.len() >= MAX_SESSIONS {
@@ -115,10 +115,7 @@ impl ZhimaTermApp {
     // number 是会话编号：worker 那边的 session.spawn / 日志上下文用同一个值
     let _span = trace::span!(
       "open_session",
-      kind = match &target {
-        SessionTarget::Local { .. } => "local",
-        SessionTarget::Ssh(_) => "ssh",
-      },
+      kind = "local",
       number = self.created + 1,
       tabs = self.tabs.len()
     );
@@ -146,10 +143,10 @@ impl ZhimaTermApp {
     remembered_agent: Option<AgentOffer>,
     cx: &mut Context<Self>,
   ) -> Entity<TerminalView> {
-    // 本地格的回滚文件按会话编号命名（ADR-039），SSH 不持久化；命名
+    // 本地格的回滚文件按会话编号命名（ADR-039）；命名
     // 契约（构造/解析）单点在 zhimaterm-session 的 scrollback。路径与
     // 开关分开：开关关掉时路径仍记在视图上，运行中重新打开按它续写
-    let scrollback = scrollback_file_for(&target, number);
+    let scrollback = file_for(number);
     // Agent 记录同构（ADR-069）：只挂本地宿主格；路径恒存，开关态另记。
     let agent_record = agent_record_file_for(&target, number);
     let agent_hook = agent_hook_file_for(&target, number);
@@ -182,7 +179,6 @@ impl ZhimaTermApp {
 
     let app = cx.entity().downgrade();
     let close_app = app.clone();
-    let sftp_app = app.clone();
     let sidebar_app = app.clone();
     let hooks = crate::views::terminal_view::SessionHooks {
       state_changed: Rc::new(move |_view, cx| {
@@ -195,11 +191,6 @@ impl ZhimaTermApp {
       }),
       close_pane: Rc::new(move |view, window, cx| {
         let _ = close_app.update(cx, |app, cx| app.close_view(view, window, cx));
-      }),
-      close_sftp: Rc::new(move |window, cx| {
-        let _ = sftp_app.update(cx, |app, cx| {
-          app.set_sidebar_segment(SidebarSegment::Sessions, window, cx)
-        });
       }),
       sidebar_changed: sidebar_repaint_hook(sidebar_app),
     };
@@ -238,7 +229,7 @@ impl ZhimaTermApp {
     })
   }
 
-  /// 分割聚焦格（ADR-014）：新格的会话类型跟随原格（SSH 同目标新连接，
+  /// 分割聚焦格（ADR-014）：新格开同一 shell（WSL 同一发行版，
   /// 本地即本地 shell），新格自动获得焦点。
   pub(super) fn split_focused(&mut self, axis: SplitAxis, window: &mut Window, cx: &mut Context<Self>) {
     let Some(tab) = self.tabs.get_mut(self.active) else {
@@ -341,7 +332,7 @@ impl ZhimaTermApp {
     }
   }
 
-  /// 切换左侧栏段。进入 SFTP 时把焦点交给文件列表；离开时焦点回终端。
+  /// 切换左侧栏段。离开会话段时焦点回终端。
   /// 运行段不抢焦点——用户可能只是点开看一眼监控。
   pub(super) fn set_sidebar_segment(&mut self, segment: SidebarSegment, window: &mut Window, cx: &mut Context<Self>) {
     if self.sidebar_segment == segment {
@@ -350,40 +341,15 @@ impl ZhimaTermApp {
     let previous = self.sidebar_segment;
     self.sidebar_segment = segment;
     match segment {
-      SidebarSegment::Sftp => self.focus_sftp_panel(window, cx),
       // 离开会话段时焦点可能还在搜索框里；它一旦被隐藏，按键不能继续写进
-      // 看不见的输入框，统一交回终端。离开 SFTP 同理。
-      SidebarSegment::Sessions | SidebarSegment::Run
-        if previous == SidebarSegment::Sessions || previous == SidebarSegment::Sftp =>
-      {
+      // 看不见的输入框，统一交回终端。
+      SidebarSegment::Sessions | SidebarSegment::Run if previous == SidebarSegment::Sessions => {
         self.focus_terminal(window, cx);
       }
       _ => {}
     }
     self.sync_run_activation(cx);
     cx.notify();
-  }
-
-  /// ⌘⇧S：在会话与 SFTP 之间切换（再按一次收起）。SFTP 段始终显示当前
-  /// 聚焦格自己的面板实例；切走再切回不重建。
-  pub(super) fn toggle_sftp_segment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-    let segment = if self.sidebar_segment == SidebarSegment::Sftp {
-      SidebarSegment::Sessions
-    } else {
-      SidebarSegment::Sftp
-    };
-    self.set_sidebar_segment(segment, window, cx);
-  }
-
-  /// 把焦点交给聚焦格的 SFTP 文件列表；面板尚未就绪时留在终端。
-  fn focus_sftp_panel(&self, window: &mut Window, cx: &mut Context<Self>) {
-    if let Some(view) = self.tabs.get(self.active).and_then(Tab::focused_view)
-      && let Some(focus) = view.read(cx).sftp_focus_handle(cx)
-    {
-      window.focus(&focus, cx);
-      return;
-    }
-    self.focus_terminal(window, cx);
   }
 
   fn focus_terminal(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -411,7 +377,7 @@ impl ZhimaTermApp {
   }
 
   /// 只有「运行」段且聚焦格的探针需要采样：切段、切会话、切分屏焦点后
-  /// 统一同步。SSH 监控常驻，不在这里处理。
+  /// 统一同步。
   fn sync_run_activation(&mut self, cx: &mut Context<Self>) {
     let active_run = self.sidebar_segment == SidebarSegment::Run;
     let focused = self.tabs.get(self.active).map(|tab| tab.tree.focused());
@@ -751,31 +717,29 @@ fn active_after_cycle(active: usize, len: usize, delta: isize) -> Option<usize> 
   Some((active as isize + delta).rem_euclid(len as isize) as usize)
 }
 
-/// 新会话的回滚文件路径（ADR-039）：只有本地格持久化回滚。是否读写由
-/// 设置开关另行决定（见 [`ZhimaTermApp::scrollback_enabled`]）：路径先
-/// 定下来，关掉记录后重新打开仍按同一文件续写。
-fn scrollback_file_for(target: &SessionTarget, number: usize) -> Option<std::path::PathBuf> {
-  matches!(target, SessionTarget::Local { .. })
-    .then(|| file_for(number))
-    .flatten()
-}
-
 /// Agent 会话记录路径（ADR-069）：只挂本地宿主格；WSL 的进程/环境都在
 /// 子系统里，宿主侧拿不到 7577 报告，不建记录。
 pub(super) fn agent_record_file_for(target: &SessionTarget, number: usize) -> Option<std::path::PathBuf> {
-  match target {
-    SessionTarget::Local { shell } if !shell.is_wsl() => zhimaterm_session::agent::record_file(number).ok(),
-    _ => None,
-  }
+  host_pane_file_for(target, number, zhimaterm_session::agent::record_file)
 }
 
 /// Agent hook 状态文件（ADR-069 修订）：与 7577 记录同一宿主格边界；WSL 的
 /// 进程与环境在子系统里，拿不到 hook 事件，不建文件。
 pub(super) fn agent_hook_file_for(target: &SessionTarget, number: usize) -> Option<std::path::PathBuf> {
-  match target {
-    SessionTarget::Local { shell } if !shell.is_wsl() => zhimaterm_session::agent_hook::hook_file(number).ok(),
-    _ => None,
+  host_pane_file_for(target, number, zhimaterm_session::agent_hook::hook_file)
+}
+
+/// 本地宿主格专属文件的共用守卫：WSL 不建文件，路径构造失败按 None。
+fn host_pane_file_for(
+  target: &SessionTarget,
+  number: usize,
+  path: impl FnOnce(usize) -> anyhow::Result<std::path::PathBuf>,
+) -> Option<std::path::PathBuf> {
+  let SessionTarget::Local { shell } = target;
+  if shell.is_wsl() {
+    return None;
   }
+  path(number).ok()
 }
 
 /// 检查"会话是否已结束"的节奏。只读几个布尔值，不需要更密。
@@ -829,25 +793,14 @@ mod tests {
     cx.run_until_parked();
   }
 
-  /// 回滚文件只挂本地格：SSH 格任何时候都不持久化（ADR-039 的边界）。
-  /// 开关态不改变路径本身（关掉后重新打开要按同一文件续写），只决定
-  /// worker 是否读写。
+  /// 回滚文件按会话编号命名（ADR-039 的边界）：开关态不改变路径本身
+  /// （关掉后重新打开要按同一文件续写），只决定 worker 是否读写。
   #[test]
-  fn scrollback_files_attach_only_to_local_sessions() {
-    let local = SessionTarget::Local {
-      shell: LocalShell::Default { cwd: None },
-    };
-    assert!(scrollback_file_for(&local, 7).is_some(), "本地格有回滚文件");
-
-    let ssh = SessionTarget::Ssh(zhimaterm_session::SshTarget {
-      host: "example.com".into(),
-      port: 22,
-      user: "tester".into(),
-      auth: zhimaterm_session::SshAuth::agent_only(),
-      forwards: Vec::new(),
-      behavior: Default::default(),
-    });
-    assert_eq!(scrollback_file_for(&ssh, 7), None, "SSH 永不持久化回滚");
+  fn scrollback_files_follow_the_session_number() {
+    let first = file_for(7);
+    let second = file_for(8);
+    assert!(first.is_some(), "本地格有回滚文件");
+    assert_ne!(first, second, "不同编号不同文件");
   }
 
   #[test]

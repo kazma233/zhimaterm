@@ -80,32 +80,19 @@ impl Dialog {
     font: gpui::Font,
     cx: &mut App,
   ) -> Self {
-    Self::prompt_with(title, message, placeholder, false, font, cx)
-  }
-
-  /// 确认 + 单行遮罩输入（口令这类）：与 [`Self::prompt`] 同形态，输入框按
-  /// 掩码显示。消费方是连接列表上直接连「仅密码」条目（ADR-048）。
-  pub fn secret(
-    title: impl Into<String>,
-    message: impl Into<String>,
-    placeholder: &str,
-    font: gpui::Font,
-    cx: &mut App,
-  ) -> Self {
-    Self::prompt_with(title, message, placeholder, true, font, cx)
+    Self::prompt_with(title, message, placeholder, font, cx)
   }
 
   fn prompt_with(
     title: impl Into<String>,
     message: impl Into<String>,
     placeholder: &str,
-    masked: bool,
     font: gpui::Font,
     cx: &mut App,
   ) -> Self {
     let title = title.into();
     let label = title.clone();
-    let input = cx.new(|cx| TextInput::new(cx, placeholder, masked, font).with_accessible_label(label));
+    let input = cx.new(|cx| TextInput::new(cx, placeholder, font).with_accessible_label(label));
     Self {
       input: Some(input),
       ..Self::confirm(title, message)
@@ -295,7 +282,7 @@ mod tests {
   #[gpui::test]
   fn answers_map_confirm_and_cancel_to_the_input_state(cx: &mut gpui::TestAppContext) {
     cx.update(|cx| {
-      let input = cx.new(|cx| TextInput::new(cx, "占位", false, font()));
+      let input = cx.new(|cx| TextInput::new(cx, "占位", font()));
       input.update(cx, |input, cx| input.set_text("新建目录", cx));
       assert_eq!(
         answer_of(true, Some(&input), cx),

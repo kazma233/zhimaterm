@@ -4,9 +4,7 @@ members = [
     "crates/base",
     "crates/terminal",
     "crates/local",
-    "crates/recording",
     "crates/session",
-    "crates/connections",
     "crates/ui",
     "crates/app",
 ]

@@ -51,7 +51,7 @@ impl Detail {
   }
 }
 
-/// 详情弹层里「结束进程」的状态：确认是面板内的二次弹层（SFTP 确认弹窗
+/// 详情弹层里「结束进程」的状态：确认是面板内的二次弹层（确认弹窗
 /// 同款，叠在详情弹层之上）。不走全局浮层栈——那是窗口级居中大卡片的空间，
 /// 与面板级详情卡脱节（实机否决）；不走详情卡内就地切换——丢掉「正在确认
 /// 什么」的上下文。发送后的反馈就地显示；状态只属于当前打开的详情，切换或
@@ -350,7 +350,7 @@ impl ProbePanelView {
     list
   }
 
-  /// 详情弹层（进程或端口）：面板级遮罩（SFTP 对话框同口径，只盖面板区域）。
+  /// 详情弹层（进程或端口）：面板级遮罩（只盖面板区域）。
   /// 行内文本必须裁剪，完整命令行与可执行路径只有这里放得下——按词自然换行
   /// 不设省略。
   fn render_detail(&self, palette: &UiTokens, cx: &Context<Self>) -> Option<gpui::Div> {
@@ -476,7 +476,7 @@ impl ProbePanelView {
     }))
   }
 
-  /// 结束进程的二次确认弹层：面板级遮罩叠在详情弹层之上（SFTP 确认弹窗同款
+  /// 结束进程的二次确认弹层：面板级遮罩叠在详情弹层之上（同款
   /// 的正文 + 危险按钮），确认即执行，取消/点遮罩回到详情弹层。
   fn render_kill_confirm(&self, palette: &UiTokens, cx: &Context<Self>) -> Option<gpui::Div> {
     if !matches!(self.kill, Some(KillState::Confirm)) {
@@ -493,7 +493,7 @@ impl ProbePanelView {
       .map(|node| node.process.name.clone())
       .unwrap_or_else(|| "已退出".to_owned());
 
-    // 正文与不可恢复警示分两行，警示行 danger 色（SFTP 确认正文同构）
+    // 正文与不可恢复警示分两行，警示行 danger 色
     let content = div()
       .flex()
       .flex_col()

@@ -1,51 +1,35 @@
 //! 会话传输层：worker 只认「读、写、改尺寸、判断远端是否结束」这四件事。
 //!
-//! 本地 Shell 与 SSH 的差别全部收在这里：worker 的循环、终端模型、帧节流与协议
-//! 对两种后端完全一致，因此新增后端不需要动终端语义。
+//! 当前只有本地 PTY 一种实现（SSH 已移除，ADR-079）；worker 的循环、终端
+//! 模型、帧节流与协议对传输层完全无感，将来新增后端不需要动终端语义。
 
 use std::io::{Read, Write};
 
 use anyhow::Result;
 
-pub(super) mod forward;
 pub(super) mod local;
-pub(super) mod monitor;
-pub(super) mod sftp_task;
-pub(super) mod sftp_temp;
-pub(super) mod ssh;
 
-mod sftp_error;
-
-#[cfg(test)]
-pub(crate) mod test_stub;
-
-/// 连接建立时就绪的附带产物（SSH 会话才有；本地会话各槽为 None）：worker 经
-/// 控制事件一次性交给 UI。`exit_signal` 不在这里——它是本地传输的中断信号源，
-/// 不是事件，由 [`Transport::set_exit_signal`] 单独挂载。
+/// 连接建立时就绪的附带产物：worker 经控制事件一次性交给 UI。`exit_signal`
+/// 不在这里——它是本地传输的中断信号源，不是事件，由
+/// [`Transport::set_exit_signal`] 单独挂载。
 #[derive(Default)]
 pub(super) struct SessionExtras {
-  /// SSH 会话的 SFTP 句柄与任务事件流。
-  pub sftp: Option<(crate::sftp::SftpHandle, crate::sftp::SftpEvents)>,
-  /// SSH 会话的远端监控事件流。
-  pub monitor: Option<super::MonitorEvents>,
   /// 本地默认 Shell 会话的进程探针句柄（ADR-028）；其余会话为 None。
   pub probe: Option<zhimaterm_local::probe::ProbeHandle>,
   /// 本地会话的前台进程探针（关闭二次确认）：UI 点击关闭那一刻用它查询
-  /// shell 前台是否有子程序。SSH 与 Windows 会话为 None。
+  /// shell 前台是否有子程序。Windows 会话为 None。
   pub foreground_probe: Option<zhimaterm_local::pty::ForegroundProbe>,
   /// 本地 shell 的 PID（ADR-039）：worker 定时读它的工作目录并持久化。
-  /// WSL 与 SSH 为 None（目录在子系统/远端，宿主侧读不到）。
+  /// WSL 为 None（目录在子系统里，宿主侧读不到）。
   pub shell_pid: Option<u32>,
   /// Windows 宿主 shell 的 ConPTY 开机标题（spawn 的 exe 绝对路径）：conhost
   /// 把控制台标题初始化为该值并经 OSC 0 上报，它是终端基础设施的默认值而
   /// 非前台程序设置的标题，worker 对等值标题按重置处理（ADR-053）。程序显式
-  /// 设回同一串（vim 还原进入前标题）同样回落默认。WSL 未观察到遮蔽、SSH
-  /// 不走 ConPTY，均为 None。
+  /// 设回同一串（vim 还原进入前标题）同样回落默认。WSL 未观察到遮蔽，
+  /// 为 None。
   pub boot_title: Option<String>,
-  /// SSH 会话的转发状态事件流（ADR-011）。
-  pub forward: Option<super::ForwardEvents>,
   /// 本地宿主格的 OSC 7577 token（ADR-069）：与 PTY 首个进程环境里的
-  /// `OSC7577_TOKEN` 同值，worker 用它验报告 MAC。WSL/SSH 为 None。
+  /// `OSC7577_TOKEN` 同值，worker 用它验报告 MAC。WSL 为 None。
   pub osc7577_token: Option<String>,
 }
 
@@ -54,7 +38,7 @@ pub(super) struct SessionExtras {
 pub(super) struct Transport {
   /// 阻塞读；读到 0 表示流结束
   pub reader: Box<dyn Read + Send>,
-  /// 所有发往远端的字节都写这里
+  /// 所有发往子进程的字节都写这里
   pub writer: Box<dyn Write + Send>,
   control: Box<dyn Control + Send>,
   /// 连接建立时就绪的附带产物，由 worker 取出后经控制事件交给 UI。
@@ -66,11 +50,10 @@ pub(super) struct Transport {
 
 /// 尺寸与生命周期控制。
 pub(super) trait Control: Send {
-  /// 终端尺寸变化。像素尺寸来自 UI 实测的格尺寸，远端程序会用它算图片与字体比例。
+  /// 终端尺寸变化。像素尺寸来自 UI 实测的格尺寸，程序会用它算图片与字体比例。
   fn resize(&mut self, columns: usize, lines: usize, cell_size: (u16, u16)) -> Result<()>;
 
-  /// 底层会话是否已结束（shell 终态与连接终态合一，见 ADR-005 阶段 5）。
-  /// 此后 shell 与 SFTP 都不再可用。
+  /// 子进程是否已结束（shell 终态）。
   fn poll_exit(&mut self) -> Result<Option<super::SessionExit>>;
 
   /// 终止并回收底层资源。调用后不再有读写。
@@ -126,18 +109,10 @@ impl Transport {
     self.control.poll_exit()
   }
 
-  /// 拿走控制端做收尾：关闭会话时用它终止进程或断开连接。
+  /// 拿走控制端做收尾：关闭会话时用它终止子进程。
   pub(super) fn control(self) -> Box<dyn Control + Send> {
     self.control
   }
-}
-
-/// 连接期向 UI 的询问（ADR-002 信任确认）：实现方在等待答复期间要继续
-/// 消化会话命令（尺寸留给连接完成后用、关闭即中止），见 worker 的 `UiAsks`。
-/// 密码不再在连接期询问（ADR-076）。
-pub(crate) trait ConnectAsks {
-  /// 未知/变更的主机密钥：用户是否信任。
-  fn trust(&mut self, request: ssh::TrustRequest) -> Result<bool>;
 }
 
 /// 打开一个会话的传输层。
@@ -147,11 +122,7 @@ pub(super) fn open(
   lines: usize,
   number: usize,
   cwd_integration: bool,
-  asks: &mut dyn ConnectAsks,
 ) -> Result<Transport> {
-  match target {
-    super::SessionTarget::Local { shell } => local::open(columns, lines, shell, number, cwd_integration),
-    // 会话编号随装配传进 SSH：pump 线程靠它挂会话根 span（ADR-075 §8）
-    super::SessionTarget::Ssh(target) => ssh::open(target, columns, lines, number, asks),
-  }
+  let super::SessionTarget::Local { shell } = target;
+  local::open(columns, lines, shell, number, cwd_integration)
 }

@@ -75,7 +75,6 @@ pub enum TermRequest {
   /// 行号是「屏幕 + 滚动历史」坐标：0 = 历史最老一行，越大越新。
   CommandMarks(Arc<[CommandMark]>),
   /// 前台程序自报的工作目录（OSC 7 经 ghostty 核心 PWD 回调；CORE-21）。
-  /// SSH 会话的远端路径只用于标题，worker 不转发为 CwdChanged。
   Cwd(PathBuf),
 }
 
@@ -827,7 +826,7 @@ pub struct TerminalModel {
   /// 当前主题的配色方案：网格存的是语义色，每帧快照时才按它解析成 RGB。
   scheme: Arc<ColorScheme>,
   /// 相对路径识别的目录（UX-10–17）：最近一次 `Cwd(PathBuf)` 请求的值；
-  /// None = 尚未上报（SSH 会话恒 None）。存在性判定只在悬停时做。
+  /// None = 尚未上报（WSL 会话恒 None）。存在性判定只在悬停时做。
   link_directory: Option<std::path::PathBuf>,
   /// （目录, 原文）→ 悬停解析缓存（UX-15/16）：存在时是折算出的路径与
   /// `:行[:列]` 定位；不存在为 None。目录变化时清空。
@@ -1115,8 +1114,8 @@ impl TerminalModel {
     self.core.set_color_scheme_dark(dark);
   }
 
-  /// kitty 图像介质放开（GX-06）：本地会话 file/temp/shared 全开，SSH
-  /// 会话保持只开直传。worker 按会话类型在启动时调用一次。
+  /// kitty 图像介质放开（GX-06）：本地会话 file/temp/shared 全开，
+  /// worker 启动时调用一次。
   pub fn set_kitty_image_media(&mut self, file: bool, temp_file: bool, shared_memory: bool) {
     self.core.set_kitty_image_media(file, temp_file, shared_memory);
   }

@@ -2,11 +2,11 @@
 Type=Application
 Name=ZhimaTerm
 GenericName=Terminal
-Comment=Developer-focused desktop terminal with local and SSH shells, multi-tab sessions, and integrated SFTP
+Comment=Developer-focused desktop terminal with local shells, multi-tab sessions, and split panes
 Exec=zhimaterm
 Icon=me.kazma.zhimaterm
 Categories=System;TerminalEmulator;
-Keywords=terminal;ssh;sftp;shell;
+Keywords=terminal;shell;
 StartupWMClass=zhimaterm
 StartupNotify=true
 Terminal=false

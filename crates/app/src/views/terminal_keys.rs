@@ -1,9 +1,8 @@
 //! 会话视图的按键裁决（纯决策，GLOSSARY「按键优先级」的视图段）：
 //! keydown 守卫链与死会话裸键都从这里出结论，视图只执行动作。
 //!
-//! 死会话裸键的判定被三条管道共用：视图 keydown（比应用层根节点更早，
-//! 是 IME 可能吃掉按键时的双保险）、IME 文本提交管道（只看得到文本）、
-//! 应用层根节点（无浮层时接管）。语义只有这一份。
+//! 死会话裸键的判定被两条管道共用：视图 keydown（比应用层根节点更早）
+//! 与应用层根节点（无浮层时接管）。语义只有这一份。
 
 use gpui::Keystroke;
 
@@ -17,30 +16,17 @@ use zhimaterm_ui::overlay::bare_key;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DeadSessionKey {
   None,
-  Reconnect,
   CloseFocusedPane,
 }
 
-/// 裸键 → 死会话动作。`can_reconnect` 是不满足资格时 R 不路由的原因。
-pub(crate) fn dead_session_key(can_reconnect: bool, keystroke: &Keystroke) -> DeadSessionKey {
+/// 裸键 → 死会话动作。
+pub(crate) fn dead_session_key(keystroke: &Keystroke) -> DeadSessionKey {
   if !bare_key(keystroke) {
     return DeadSessionKey::None;
   }
-  let key = keystroke.key.to_lowercase();
-  match (can_reconnect, key.as_str()) {
-    (true, "r") => DeadSessionKey::Reconnect,
-    (_, "enter") => DeadSessionKey::CloseFocusedPane,
+  match keystroke.key.to_lowercase().as_str() {
+    "enter" => DeadSessionKey::CloseFocusedPane,
     _ => DeadSessionKey::None,
-  }
-}
-
-/// IME 文本管道只能看到提交的文本：只有 R 重连在这里有意义——关格的
-/// 动作需要应用层的上下文，由根节点接。判定与 keydown 同一策略。
-pub(crate) fn dead_session_text(can_reconnect: bool, text: &str) -> DeadSessionKey {
-  if can_reconnect && text == "r" {
-    DeadSessionKey::Reconnect
-  } else {
-    DeadSessionKey::None
   }
 }
 
@@ -53,8 +39,6 @@ pub(crate) enum KeyRoute {
   CloseSearch,
   /// 搜索条展开：回车/⇧回车前进/后退。
   NavigateSearch(SearchDirection),
-  /// 已结束但可重连：R 重连（其余键由 `Consumed` 吞掉）。
-  Reconnect,
   /// 已结束会话（或连接中）的键不进 PTY；不消费，留给应用层根节点。
   Consumed,
   /// 焦点在别处：不消费，让平台继续把字符送进聚焦的输入框。
@@ -81,7 +65,7 @@ pub(crate) fn route_key(
   }
 
   // 搜索条展开时先接搜索键：Esc 关闭（含清高亮）、回车/⇧回车前进/后退。
-  // 输入框不消费这三个键，事件冒泡到这里（与连接表单同一模式）
+  // 输入框不消费这三个键，事件冒泡到这里
   if search_open {
     match keystroke.key.as_str() {
       "escape" => return KeyRoute::CloseSearch,
@@ -97,13 +81,9 @@ pub(crate) fn route_key(
     }
   }
 
-  // 会话已结束：普通键不再写进死会话。R 在本视图接住（比应用层根节点
-  // 更早，双保险：按键可能从 keydown 或平台文本管道任一条到达）
+  // 会话已结束：普通键不再写进死会话，留给应用层根节点（Enter 关格）
   if state.exited {
-    return match dead_session_key(state.reconnect_target.is_some(), keystroke) {
-      DeadSessionKey::Reconnect => KeyRoute::Reconnect,
-      _ => KeyRoute::Consumed,
-    };
+    return KeyRoute::Consumed;
   }
 
   // 终端未聚焦：按键不属于 PTY。放行不消费，Windows 平台才会继续
@@ -142,34 +122,18 @@ mod tests {
   }
 
   fn live_state() -> SessionViewState {
-    SessionViewState::new(None, true)
+    SessionViewState::new()
   }
 
-  fn dead_state(can_reconnect: bool) -> SessionViewState {
-    SessionViewState::test_ended(can_reconnect.then(|| zhimaterm_session::SshTarget {
-      host: "example.com".into(),
-      port: 22,
-      user: "deploy".into(),
-      auth: zhimaterm_session::SshAuth::agent_only(),
-      forwards: Vec::new(),
-      behavior: Default::default(),
-    }))
-  }
-
-  #[test]
-  fn dead_session_keys_follow_reconnect_eligibility() {
-    use DeadSessionKey as K;
-    assert_eq!(dead_session_key(true, &plain("r")), K::Reconnect);
-    assert_eq!(dead_session_key(true, &plain("enter")), K::CloseFocusedPane);
-    assert_eq!(dead_session_key(false, &plain("r")), K::None);
-    assert_eq!(dead_session_key(false, &plain("escape")), K::None);
+  fn dead_state() -> SessionViewState {
+    SessionViewState::test_ended()
   }
 
   /// 裸键动作不与 platform/function/control/alt 修饰组合；shift 放行。
   #[test]
   fn dead_session_keys_with_modifiers_do_not_route() {
     use DeadSessionKey as K;
-    for key in ["enter", "escape", "r"] {
+    for key in ["enter", "escape"] {
       for modifiers in [
         Modifiers {
           platform: true,
@@ -189,40 +153,29 @@ mod tests {
         },
       ] {
         assert_eq!(
-          dead_session_key(true, &keystroke(key, modifiers)),
+          dead_session_key(&keystroke(key, modifiers)),
           K::None,
           "{key} 带修饰键不得触发裸键动作"
         );
       }
     }
     assert_eq!(
-      dead_session_key(
-        true,
-        &keystroke(
-          "R",
-          Modifiers {
-            shift: true,
-            ..Default::default()
-          },
-        ),
-      ),
-      DeadSessionKey::Reconnect
+      dead_session_key(&keystroke(
+        "enter",
+        Modifiers {
+          shift: true,
+          ..Default::default()
+        },
+      )),
+      DeadSessionKey::CloseFocusedPane
     );
   }
 
   /// 与死会话无关的裸键不接管，仍走正常路径。
   #[test]
   fn ordinary_keys_do_not_route_on_dead_sessions() {
-    assert_eq!(dead_session_key(true, &plain("a")), DeadSessionKey::None);
-  }
-
-  /// 文本管道与 keydown 判定同源：只有 R 重连会在提交文本里被捞出。
-  #[test]
-  fn ime_text_pipeline_only_reconnects_on_r() {
-    assert_eq!(dead_session_text(true, "r"), DeadSessionKey::Reconnect);
-    assert_eq!(dead_session_text(false, "r"), DeadSessionKey::None);
-    assert_eq!(dead_session_text(true, "R"), DeadSessionKey::None);
-    assert_eq!(dead_session_text(true, "esc"), DeadSessionKey::None);
+    assert_eq!(dead_session_key(&plain("a")), DeadSessionKey::None);
+    assert_eq!(dead_session_key(&plain("r")), DeadSessionKey::None);
   }
 
   /// 守卫顺序即语义：确认浮层的 Esc 优先于搜索，搜索优先于死会话，
@@ -230,7 +183,7 @@ mod tests {
   #[test]
   fn key_route_order_is_the_semantics() {
     let live = live_state();
-    let dead = dead_state(true);
+    let dead = dead_state();
 
     // 确认浮层（ADR-055）最前：Esc 先收浮层
     assert_eq!(
@@ -259,17 +212,13 @@ mod tests {
       ),
       KeyRoute::NavigateSearch(SearchDirection::Backward)
     );
-    // 死会话：可重连的 R 走重连，其余键被吞
+    // 死会话：任何键都不进 PTY
     assert_eq!(
       route_key(dead.data(), false, false, true, false, &plain("r")),
-      KeyRoute::Reconnect
-    );
-    assert_eq!(
-      route_key(dead.data(), false, false, true, false, &plain("x")),
       KeyRoute::Consumed
     );
     assert_eq!(
-      route_key(dead_state(false).data(), false, false, true, false, &plain("r")),
+      route_key(dead.data(), false, false, true, false, &plain("x")),
       KeyRoute::Consumed
     );
     // 焦点在别处：不消费；连接中 Ctrl+C 取消，其余吞掉

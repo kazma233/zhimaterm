@@ -4,7 +4,7 @@
 
 ## 背景
 
-requirements §8 承诺「默认保留 10,000 行历史记录，并允许设置上限」，但
+requirements §6 承诺「默认保留 10,000 行历史记录，并允许设置上限」，但
 `TerminalModel` 构造 `Term` 时从未设置 `scrolling_history`，隐式用上游默认 10,000
 （alacritty_terminal 0.26 `Config::default`），「允许设置上限」一直没有兑现；
 终端完备性盘点（§3.3）也把它记为未暴露配置。2026-10-21 批次补齐。

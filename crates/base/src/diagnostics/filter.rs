@@ -233,10 +233,10 @@ mod tests {
       "多条命中取最长"
     );
     assert!(
-      nested.allows(Level::Warn, "zhimaterm_session::reconnect"),
+      nested.allows(Level::Warn, "zhimaterm_session::transport"),
       "短前缀继续管其余子路径"
     );
-    assert!(!nested.allows(Level::Info, "zhimaterm_session::reconnect"));
+    assert!(!nested.allows(Level::Info, "zhimaterm_session::transport"));
   }
 
   #[test]

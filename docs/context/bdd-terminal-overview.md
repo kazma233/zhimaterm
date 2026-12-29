@@ -23,6 +23,9 @@ cwd、通知类 OSC、状态导出。为此需要一份新 ADR 记录这次扩�
 
 ## 原则（仓库所有者 2026-12-26 决策）
 
+> 注记（2026-12-28）：SSH/SFTP 已随 [ADR-079](../decisions/079-remove-ssh-sftp.md) 整体移除，本文中 SSH 门控场景与「Windows 验收走 SSH 会话」的口径作废；Windows 本地 ConPTY 不转发 OSC 的平台事实不变，相关验收只能在 macOS/Linux 进行。其余场景映射仍有效。
+
+
 1. **不做双核心一致**。两个后端不再被要求表现一致，各自展示自己核心原有的
    行为。
 2. **胶水一律移除**。判定标准见下节。
@@ -195,9 +198,9 @@ OSC 7577 扫描器（ADR-069）；块元素几何绘制（ADR-034）；`option_a
   vim / tmux）、选区手感、搜索、命令标记导航、通知与进度。
 - 回滚恢复：正常重启、全屏程序中重启、文件损坏、Windows ConPTY 下重启。
 - 图像：`timg` / `chafa` / `kitty +kitten icat` 的探针与显示；macOS / Linux
-  动图；Windows 仅 SSH 会话。
+  本地会话（动图与静态图均在此验收；Windows 不支持，原 SSH 通道已随 ADR-079 移除）。
 - 视觉：留白延伸、最小对比度、字号缩放、OSC 22 指针形状。
-- 性能：`runbooks/perf-acceptance.md` 的 7 项复跑，记录数值。
+- 性能：`runbooks/perf-acceptance.md` 的本地性能用例复跑，记录数值。
 - macOS / Linux 上补验：`resize` 回拉、shared memory 介质、`option_as_alt`
   走库选项。
 
@@ -221,7 +224,7 @@ OSC 7577 扫描器（ADR-069）；块元素几何绘制（ADR-034）；`option_a
 | ADR-071 | 修订段：终端页新增 `minimum_contrast` 与 `padding_color` | `app` |
 | ADR-072 | 修订段：五条新键位（含非 macOS 到达形态拼写）、通知图标、OSC 22 → CursorStyle 映射（验收更正：键位约定在 ADR-072，与分屏的 ADR-014 无关） | `app` |
 | `context/features.md`、`key-encoding.md`、`vt-support-matrix.md`、`GLOSSARY.md`、`todo.md`、`manual-acceptance.md`、`platform-verification.md` | 按「场景 → 测试映射」末尾的去向说明改写 | 各按归属 |
-| `context/manual-acceptance.md`、`platform-verification.md`、`features.md`、ADR-078 | 登记 Windows 本地会话（ConPTY）不转发 OSC 的平台边界：通知 / 进度 / 命令标记 / OSC 22 只在 SSH 与 macOS / Linux 本地生效（验收实测） | `app` |
+| `context/manual-acceptance.md`、`platform-verification.md`、`features.md`、ADR-078 | 登记 Windows 本地会话（ConPTY）不转发 OSC 的平台边界：通知 / 进度 / 命令标记 / OSC 22 只在 macOS / Linux 本地生效（验收实测；原 SSH 通道已随 ADR-079 移除） | `app` |
 | `context/alt-arrow-word-motion.md` | 移入 `archive/` 并加归档注记（口径已被 ADR-078 取代） | `core-native` |
 | `docs/README.md` | 登记 ADR-078 | `core-native` |
 

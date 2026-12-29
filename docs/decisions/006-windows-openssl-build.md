@@ -1,6 +1,6 @@
 # ADR-006：Windows 构建的 OpenSSL 后端与 Strawberry Perl
 
-状态：已接受（2026-10）。
+状态：已接受（2026-10）；已随 [ADR-077](077-ssh-stack-russh.md) 退役（2026-12-24，Windows 不再需要 OpenSSL 构建链）。
 
 ## 背景
 
@@ -46,13 +46,13 @@ requirements.md 的「Ed25519/RSA 私钥认证」与 ed25519 主机密钥校验�
 ## 验证
 
 - Windows：`cargo build`（Strawberry Perl 就位后）通过，产物链接 vendored OpenSSL。
-- ed25519 路径由既有 SSH 端到端用例保护，跑法见 runbooks/ssh-e2e.md。
+- ed25519 路径由既有 SSH 端到端用例保护，跑法见 runbooks/ssh-e2e.md（已随 ADR-079 删除）。
 
 ## 相关
 
 - [ADR-004](004-ssh-session-transport.md)：SSH 传输层与 libssh2 路线
 - [ADR-002](002-ssh-and-sftp-safety.md)：主机密钥信任与 ed25519 相关安全规则
-- [runbooks/ssh-e2e.md](../runbooks/ssh-e2e.md)
+- [runbooks/ssh-e2e.md](../runbooks/ssh-e2e.md)（已随 ADR-079 删除）
 
 ## 退役（2026-12-24，[ADR-077](077-ssh-stack-russh.md)）
 

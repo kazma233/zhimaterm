@@ -14,7 +14,7 @@ resume 语义，不做进程常驻。
 
 - 不能常驻 PTY（ADR-037 的边界），也不能解析整个 Agent transcript（格式
   是各家内部实现，随版本变化）。
-- 恢复等于执行外部命令，requirements §7 明确「重启后不自动执行 Shell
+- 恢复等于执行外部命令，requirements §5 明确「重启后不自动执行 Shell
   命令」，所以默认必须由用户确认。
 
 2026-11-27 Pi 1.7.0 原生接入 **OSC 7577 Program Resume Protocol**：程序在

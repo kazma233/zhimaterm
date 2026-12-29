@@ -180,15 +180,9 @@ pub struct TextCore {
   /// 拖选中鼠标的最新位置;prepaint 按帧检查它是否贴边并持续滚动,
   /// 鼠标静止没有 mousemove 事件也能继续滚
   drag_pos: Option<Point<Pixels>>,
-  /// 是否接受换行。单行输入在粘贴时把换行折成空格;多行输入(SSH 配置、
-  /// 私钥内容等)必须原样保留,否则粘贴多行文本会破坏数据
+  /// 是否接受换行。单行输入在粘贴时把换行折成空格;多行输入必须原样
+  /// 保留,否则粘贴多行文本会破坏数据
   pub(crate) multiline: bool,
-  /// 掩码显示(口令字段):只用同字节长度的掩码字符渲染,内容与索引空间
-  /// 仍是明文,复制/剪切不写剪贴板
-  pub(crate) masked: bool,
-  /// 钥匙串这类外部存储里存有密文:内容为空且仍掩码时,以一串星号示意
-  /// 「有已存的密码、保存时空框不会清掉它」,区别于占位文案的填写提示
-  pub(crate) secret_stored: bool,
   /// 禁用态:灰化显示且不可点击/聚焦/输入(耗时操作进行中锁住输入用)
   pub(crate) disabled: bool,
   /// 只读态:可聚焦、可选中、可复制,但任何编辑路径都不生效。
@@ -207,12 +201,7 @@ pub struct TextCore {
 }
 
 impl TextCore {
-  pub(crate) fn new(
-    focus_handle: FocusHandle,
-    placeholder: impl Into<SharedString>,
-    multiline: bool,
-    masked: bool,
-  ) -> Self {
+  pub(crate) fn new(focus_handle: FocusHandle, placeholder: impl Into<SharedString>, multiline: bool) -> Self {
     Self {
       focus_handle,
       content: "".into(),
@@ -229,8 +218,6 @@ impl TextCore {
       drag_pos: None,
       last_scroll_at: None,
       multiline,
-      masked,
-      secret_stored: false,
       disabled: false,
       read_only: false,
       invalid: false,
@@ -239,14 +226,6 @@ impl TextCore {
       on_change: None,
       on_press: None,
     }
-  }
-
-  /// 传给整形的显示文本:掩码字段走 [`masked_display`],其余原样。
-  pub(crate) fn display_content(&self) -> SharedString {
-    if !self.masked {
-      return self.content.clone();
-    }
-    masked_display(&self.content).into()
   }
 
   /// 仅改 content 不触发 on_change(用于程序化回填)
@@ -539,10 +518,6 @@ impl TextCore {
   }
 
   pub fn copy(&self, cx: &mut App) {
-    // 掩码字段不进剪贴板:明文一旦落进系统剪贴板就不再受输入框控制
-    if self.masked {
-      return;
-    }
     if !self.selected_range.is_empty() {
       cx.write_to_clipboard(ClipboardItem::new_string(
         self.content[self.selected_range.clone()].to_string(),
@@ -553,7 +528,7 @@ impl TextCore {
   /// 剪切:只读态完全不可用(不写剪贴板也不删内容),与"结果区只出不进"一致。
   /// 这里的编辑闸门挡的是写剪贴板——删内容那半由 replace 的早退兜底
   pub fn cut(&mut self, window: &mut Window, cx: &mut App) {
-    if self.read_only || self.masked {
+    if self.read_only {
       return;
     }
     if !self.selected_range.is_empty() {
@@ -1049,12 +1024,11 @@ pub(crate) trait TextWidget: EntityInputHandler + Focusable + Render {
       (tokens.bg_input, tokens.fg)
     };
     // 无障碍：可见标签由 field 注入；没有注入时占位文案就是最接近的名称。
-    // 掩码框不暴露 value，避免把密码读进辅助技术。
     let aria_label = self
       .accessible_label()
       .unwrap_or_else(|| self.core().placeholder.clone());
     let aria_description = self.accessible_description();
-    let aria_value = (!self.core().masked).then(|| self.core().content.clone());
+    let aria_value = Some(self.core().content.clone());
     let mut base = div()
       .flex()
       .min_w(px(0.))
@@ -1499,25 +1473,6 @@ fn fold_single_line(text: &str) -> String {
     .collect()
 }
 
-/// 掩码显示:每个字符替换成同 UTF-8 字节长度的掩码字符(`*`/`·`/`•`/`🔒`
-/// 分别对应 1/2/3/4 字节),换行原样保留。字节偏移与真实内容一一对应,
-/// 选区、光标、鼠标命中与 IME 协议都不用做索引换算——这是掩码字段仍然
-/// 复用同一套编辑逻辑的全部前提。
-fn masked_display(content: &str) -> String {
-  content
-    .chars()
-    .map(|ch| match ch {
-      '\n' => '\n',
-      c => match c.len_utf8() {
-        1 => '*',
-        2 => '·',
-        3 => '•',
-        _ => '🔒',
-      },
-    })
-    .collect()
-}
-
 /// 字节偏移 → UTF-16 偏移(独立小函数,避免与 TextCore 方法耦合)
 fn utf16_offset_at(content: &str, offset: usize) -> usize {
   let mut utf16_offset = 0;
@@ -1752,7 +1707,7 @@ impl<E: TextWidget> Element for TextElement<E> {
   ) -> Self::PrepaintState {
     let tokens = crate::theme::tokens(cx);
     let core = self.entity.read(cx).core();
-    let content = core.display_content();
+    let content = core.content.clone();
     let selected_range = core.selected_range.clone();
     let marked_range = core.marked_range.clone();
     let multiline = core.multiline;
@@ -1762,12 +1717,7 @@ impl<E: TextWidget> Element for TextElement<E> {
     let line_height = window.line_height();
 
     let (display_text, text_color) = if content.is_empty() {
-      if core.secret_stored && core.masked {
-        // 星号示意「已存有密文」:与占位文案同一档灰,不与真内容混淆
-        (SharedString::from("********"), gpui::rgb(tokens.fg_muted).into())
-      } else {
-        (placeholder, gpui::rgb(tokens.fg_muted).into())
-      }
+      (placeholder, gpui::rgb(tokens.fg_muted).into())
     } else {
       (content, style.color)
     };
@@ -2104,7 +2054,7 @@ impl<E: TextWidget> Element for TextElement<E> {
     }
 
     // 滚动指示条:聚焦/拖选中/最近滚动过才显示,内容不超视口时组件内部直接跳过。
-    // 占位文案(空内容的 placeholder 与掩码星号示意)不是内容:超宽直接被
+    // 占位文案(空内容的 placeholder)不是内容:超宽直接被
     // 容器裁掉,不出滚动指示,否则填写提示看起来像有横向内容可滚
     if !disabled
       && has_content
@@ -2182,7 +2132,7 @@ mod tests {
       // 动作拦截,测不出「单行框把键消费掉」的问题
       cx.bind_keys(bindings());
     });
-    let input = cx.new(|cx| TextInput::new(cx, "占位", false, crate::font::terminal_font("monospace")));
+    let input = cx.new(|cx| TextInput::new(cx, "占位", crate::font::terminal_font("monospace")));
     let window = cx.add_window(|_, _| Harness {
       input: input.clone(),
       bubbled: bubbled.clone(),
@@ -2521,19 +2471,6 @@ mod tests {
     assert!(history.step_back(snap("x")).is_none());
   }
 
-  /// 掩码不变量:逐字符替换、字节长度相等、换行保留。字节偏移一一对应,
-  /// 是选区/光标/命中测试在掩码字段上仍然正确的全部前提。
-  #[test]
-  fn masked_display_preserves_byte_offsets() {
-    let content = "abc·汉字\n🔒x";
-    let masked = masked_display(content);
-    assert_eq!(masked.chars().count(), content.chars().count());
-    assert_eq!(masked.len(), content.len());
-    // a/b/c→*、·(2 字节)→·、汉/字(3 字节)→•、换行保留、🔒(4 字节)→🔒、x→*
-    assert_eq!(masked, "***·••\n🔒*");
-    assert!(!masked.contains('汉'));
-  }
-
   /// 单行框粘贴:换行丢掉(口令尾部不能多出空格)、制表符变空格、控制字符丢掉。
   #[test]
   fn single_line_paste_folds_newlines_and_control_characters() {
@@ -2550,7 +2487,7 @@ mod tests {
   #[gpui::test]
   fn ime_composition_marks_a_range_inside_the_buffer(cx: &mut gpui::TestAppContext) {
     cx.update(|cx| {
-      let mut core = TextCore::new(cx.focus_handle(), "", false, false);
+      let mut core = TextCore::new(cx.focus_handle(), "", false);
       // 组合第一步：marked_range 盖住新文本
       core.replace_and_mark_text_in_range(None, "nihao", Some(0..5));
       assert_eq!(core.content.as_ref(), "nihao");
@@ -2579,7 +2516,7 @@ mod tests {
   #[gpui::test]
   fn ime_composition_records_one_history_step_per_round(cx: &mut gpui::TestAppContext) {
     cx.update(|cx| {
-      let mut core = TextCore::new(cx.focus_handle(), "", false, false);
+      let mut core = TextCore::new(cx.focus_handle(), "", false);
       core.replace_and_mark_text_in_range(None, "ni", None);
       core.replace_and_mark_text_in_range(Some(0..2), "nihao", None);
       assert_eq!(core.history.undo.len(), 1, "组合只在起始记一步");
@@ -2594,7 +2531,7 @@ mod tests {
   #[gpui::test]
   fn read_only_blocks_even_ime_intermediate_states(cx: &mut gpui::TestAppContext) {
     cx.update(|cx| {
-      let mut core = TextCore::new(cx.focus_handle(), "", false, false);
+      let mut core = TextCore::new(cx.focus_handle(), "", false);
       core.set_read_only(true);
       core.replace_and_mark_text_in_range(None, "ni", None);
       assert_eq!(core.content.as_ref(), "");

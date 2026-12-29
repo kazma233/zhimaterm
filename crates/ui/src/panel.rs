@@ -82,10 +82,10 @@ pub fn row_action(
 
 /// 行卡片按钮的点击动作：目标在装配时绑死（按钮不携带事件细节）。具体类型
 /// 而不是泛型——闭包经 `Rc::new` 收敛成统一签名，跨 crate 装配（WSL 管理
-/// 列表与 SSH 连接列表）不用各自再声明别名。
+/// 列表等）不用各自再声明别名。
 pub type RowAction = Rc<dyn Fn(&mut Window, &mut gpui::App)>;
 
-/// 列表行卡片上的描边小按钮（WSL 管理列表与 SSH 连接列表共用）：比区块
+/// 列表行卡片上的描边小按钮（WSL 管理列表共用）：比区块
 /// 按钮小一号、与行卡片同款的描边控件语言。`enabled=false`（列表域有命令
 /// 在跑这类）只降视觉不触发动作——守卫在调用方的动作装配里也有，这里
 /// 拦一道是让禁用态诚实地无效。
@@ -442,9 +442,8 @@ pub fn key_badge(tokens: &UiTokens, text: &str) -> gpui::Div {
 }
 
 /// 分段开关：N 个选项连成一行，选中段高亮，点哪段选哪段（单选语义在
-/// 组件内，落值经回调交给调用方）。两档即常见开关，三档以上是档位选择
-/// （转发类型的本地/远程/SOCKS）。每段 id 由 `id_base` 与段下标组合，
-/// 调用方保证 `id_base` 在兄弟元素间唯一。
+/// 组件内，落值经回调交给调用方）。两档即常见开关，三档以上是档位选择。
+/// 每段 id 由 `id_base` 与段下标组合，调用方保证 `id_base` 在兄弟元素间唯一。
 pub fn segmented(
   tokens: &UiTokens,
   id_base: impl Into<ElementId> + Clone,

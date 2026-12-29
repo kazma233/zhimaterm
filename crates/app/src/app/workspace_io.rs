@@ -16,7 +16,7 @@ use super::{MAX_SESSIONS, Tab, ZhimaTermApp};
 
 impl ZhimaTermApp {
   /// 恢复工作区布局（ADR-037）：逐标签重建分屏树并为每个本地格启动**新**会话
-  /// （不恢复旧进程、历史或状态；SSH 格不存在于保存文件里）。
+  /// （不恢复旧进程、历史或状态）。
   /// 返回是否存在可恢复的标签。
   pub(super) fn restore_workspace(
     &mut self,
@@ -88,8 +88,8 @@ impl ZhimaTermApp {
     true
   }
 
-  // 当前布局与窗口几何的快照（ADR-037）：SSH 格映射为 None，被
-  /// `SavedNode::from_layout` 裁掉。
+  // 当前布局与窗口几何的快照（ADR-037）：本地格（含 WSL）都映射为 SavedNode；
+  // `SavedNode::from_layout` 的 None 裁剪作为结构防御保留。
   fn workspace_snapshot(&self, cx: &App) -> workspace::Workspace {
     let tabs = self
       .tabs
@@ -562,18 +562,6 @@ mod tests {
     assert_eq!(path.file_name().and_then(|name| name.to_str()), Some("7.json"));
     assert!(remembered_agent(&local, 7, false).is_none(), "开关关闭时不取记录");
 
-    let ssh = SessionTarget::Ssh(zhimaterm_session::SshTarget {
-      host: "tester.example".to_owned(),
-      port: 22,
-      user: "tester".to_owned(),
-      auth: zhimaterm_session::SshAuth::agent_only(),
-      forwards: Vec::new(),
-      behavior: Default::default(),
-    });
-    assert!(
-      super::super::sessions::agent_record_file_for(&ssh, 7).is_none(),
-      "SSH 格不建记录"
-    );
     #[cfg(windows)]
     {
       let wsl = SessionTarget::Local {

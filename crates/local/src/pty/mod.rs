@@ -265,7 +265,7 @@ impl Pty {
 /// 残留，pid 复用时被误判为活持有者）。ZDOTDIR 隔离用户 rc 与全局状态
 /// （compdump 等），放入该目录的 `.zshrc` 在 /etc/zshrc 之后加载、把
 /// SAVEHIST 归零——zsh 从此不读写历史文件，锁整条路径消失。与
-/// `isolated_config` 隔离 known_hosts 同一模式：测试不碰真实用户环境。
+/// `isolated_config` 隔离用户配置同一模式：测试不碰真实用户环境。
 ///
 /// 归 local 域常态公开（不 `#[cfg(test)]` 门控）：消费方在另一个 crate 的
 /// 测试里，依赖方按测试编译时不带对方的 cfg(test)（ADR-007 修订八同款）。

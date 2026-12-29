@@ -1,6 +1,6 @@
 # ADR-077：SSH 传输层迁移到 russh + russh-sftp
 
-状态：已接受（2026-12-24）。取代 [ADR-004](004-ssh-session-transport.md) 的 libssh2 路线与
+状态：已接受（2026-12-24）；已随 [ADR-079](079-remove-ssh-sftp.md) 失效（2026-12-28，russh 栈已整体移除）。取代 [ADR-004](004-ssh-session-transport.md) 的 libssh2 路线与
 [ADR-006](006-windows-openssl-build.md) 的 OpenSSL 构建决策；ADR-001/002/005/007/010/011/
 013/019 中与底层库绑定的机制在各自文内的修订段标注，不改写历史。
 
@@ -200,12 +200,12 @@ SSH/SFTP 范围时把「下一版底层栈选型」留作独立决策。迁移�
 - [ADR-005](005-sftp-subsystem-and-session-lifecycle.md)：SFTP 与会话生命周期
 - [ADR-006](006-windows-openssl-build.md)：被本决策取代
 - [ADR-076](076-downgrade-scope-and-connection-concessions.md)：迁移所依据的范围收缩
-- [runbooks/ssh-e2e.md](../runbooks/ssh-e2e.md)、[runbooks/perf-acceptance.md](../runbooks/perf-acceptance.md)
+- [runbooks/ssh-e2e.md](../runbooks/ssh-e2e.md)（已随 ADR-079 删除）、[runbooks/perf-acceptance.md](../runbooks/perf-acceptance.md)
 
 ## 验证记录
 
 迁移完成于 2026-12-24，全部在 Windows 11 + WSL 里的 sshd（`127.0.0.1:2222/2223`，见
-[runbooks/ssh-e2e.md](../runbooks/ssh-e2e.md)）上实跑。
+[runbooks/ssh-e2e.md](../runbooks/ssh-e2e.md)（已随 ADR-079 删除））上实跑。
 
 **单元测试**（`cargo test -p zhimaterm-session --lib`）：135 passed / 0 failed / 26 ignored。
 覆盖 SFTP 任务状态机（冲突、覆盖、提交、清理、10 秒超时、取消宽限）、驱动层（取消时
@@ -219,7 +219,7 @@ SSH/SFTP 范围时把「下一版底层栈选型」留作独立决策。迁移�
 shell 退出即结束会话（SFTP 随即失效）、丢弃 SFTP 句柄不关 shell。
 
 **性能验收**（`ZHIMATERM_PERF=1 --release`，见
-[runbooks/perf-acceptance.md](../runbooks/perf-acceptance.md) §3.7）：7 项全绿。
+[runbooks/perf-acceptance.md](../archive/ssh-era-perf-acceptance.md) §3.7）：7 项全绿。
 
 - 8 会话并发（4 SSH + 4 本地）：spawn 1.57ms、全部跑完标记命令 2.59s。
 - 1 GiB 上传期间另一个会话按键回显：最大 22.5ms（上限 50ms）、取消到终态 44.3ms

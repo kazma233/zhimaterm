@@ -5,6 +5,10 @@
 > 本轮 docker 形态 9/9 通过即 SOCKS5 与运行中增删 e2e 的验证证据（todo.md 原对应的
 > unverified 项已销）。
 >
+> 补充注记（2026-12-28）：SSH/SFTP 已随 [ADR-079](../decisions/079-remove-ssh-sftp.md)
+> 整体移除；文中引用的 `../runbooks/ssh-e2e.md` 与 `scripts/ssh-e2e-*` 脚本均已删除，
+> 仅作当时证据。
+>
 > 文中的具体机器路径与口令已脱敏：口令改为起环境时随机生成（见
 > `../runbooks/ssh-e2e.md` §1），仓库里不留明文口令。
 

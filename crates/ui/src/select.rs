@@ -663,7 +663,7 @@ mod tests {
 
     cx.update(|cx| crate::theme::init(None, cx));
     let window = cx.add_window(|_window, cx| Harness {
-      input: cx.new(|cx| TextInput::new(cx, "占位", false, crate::font::terminal_font("monospace"))),
+      input: cx.new(|cx| TextInput::new(cx, "占位", crate::font::terminal_font("monospace"))),
     });
     cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
       .unwrap();

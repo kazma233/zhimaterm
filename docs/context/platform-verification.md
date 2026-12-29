@@ -149,7 +149,7 @@
   3. shared memory 图像介质（GX-06 非 Windows 档）：库声明支持，实机
      `timg`/`chafa` 的 file / temp / shm 三介质显示验证。
   4. ghostty 后端的动画播放（GX-04）与动图帧率——Windows 上 conhost 不转发
-     APC，只能 SSH 会话验静态图；动图需 macOS / Linux。
+     APC，且 SSH 通道已随 ADR-079 移除，需在 macOS / Linux 本地会话验收。
   5. 终端字体簇宽度 / 表格对齐在 ghostty 后端的既有验证（ADR-060 步骤 2）
      继续积累。
 
@@ -175,8 +175,8 @@ Windows 本机已过 `cargo check --all-targets` 与三项门禁；以下留待�
   文字上屏但 Progress / CommandMarks / Pointer / Notify 四类控制事件一条
   都到不了应用（与 ADR-025 记录的 conhost 吞 DECSET/OSC 同源）。后果：
   通知、进度、命令标记导航、OSC 22 指针形状在 **Windows 本地会话不可用**，
-  不是应用缺陷；SSH 会话与 macOS / Linux 本地会话不受影响。
-- 验证方式：ghostty 后端 + SSH 会话里 `printf` 发对应序列逐条核对呈现；
+  不是应用缺陷；macOS / Linux 本地会话不受影响（原 SSH 通道已随 ADR-079 移除）。
+- 验证方式：ghostty 后端 + macOS / Linux 本地会话里 `printf` 发对应序列逐条核对呈现；
   Windows 本地会话同一序列确认「文字上屏、无事件、界面无变化」。
 - 待复核：ConPTY 未来版本若开始转发（对照 microsoft/terminal 上游），本条
   按新构建复验后删除。
@@ -189,4 +189,15 @@ Windows 本机已过 `cargo check --all-targets` 与三项门禁；以下留待�
 PowerShell 语法的裸测试（alacritty 跳标记、悬停相对路径）补了 bash 变体。
 Windows 上这些分支不编译，本机只能验证 `cargo check --all-targets`；
 macOS / Linux 需实跑这 6 条 e2e 确认探针可达（彩色输出、滚轮回看、悬停
-链接回报），跑法见 runbooks/ssh-e2e.md 的本地半边。
+链接回报），跑法见 `runbooks/perf-acceptance.md` 的本地口径（SSH 门控半边已随 ADR-079 删除）。
+
+
+### 2026-12-28（ADR-079：移除 SSH/SFTP 后的跨平台验证）
+
+SSH/SFTP 整体移除（ADR-079）。Windows 实机：`cargo fmt` / `cargo clippy
+--workspace --all-targets` 零警告、`cargo test --workspace` 全绿（671 通过）。
+待 macOS / Linux 复验：`cargo check --all-targets` 各一次（session 传输的
+cfg(unix) 分叉面已随 forward/socket2 删除，本地 PTY 分支未动）；本地 PTY 的
+e2e 与性能验收按 runbooks/perf-acceptance.md 的本地口径复跑。此前依赖 SSH
+通道的 Windows 验收项（kitty 图像、OSC 事件四类）口径已改为「Windows 不支持，
+只在 macOS/Linux 验收」，不再需要 SSH 通道。
