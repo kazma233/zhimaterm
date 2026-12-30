@@ -1,4 +1,4 @@
-//! 应用外壳的框架部件：左侧栏容器、会话行/列表、关闭确认模态
+//! 应用外壳的框架部件：左侧栏容器、右侧运行面板容器、会话行/列表、关闭确认模态
 //! （窗口顶栏在 `views::title_bar`，ADR-057；底栏已由 ADR-067 取消）。
 //!
 //! 这些部件画的是"围着终端内容转的外壳"——多会话切换、状态与提示，
@@ -114,8 +114,51 @@ pub const SIDEBAR_DEFAULT_WIDTH: f32 = 340.0;
 pub const SIDEBAR_MIN_WIDTH: f32 = 240.0;
 pub const SIDEBAR_MAX_WIDTH: f32 = 560.0;
 
-/// 左侧栏容器（ADR-057 修订）：宽度由调用方传入（可拖拽），顶部段切换行
-/// `header` 与当前段内容 `content` 由这里竖向排列。内容自己负责滚动；
+/// 右侧运行面板宽度：默认值与拖拽可调范围（手柄在左缘，ADR-080）。
+pub const RUN_PANEL_DEFAULT_WIDTH: f32 = 400.0;
+pub const RUN_PANEL_MIN_WIDTH: f32 = 240.0;
+pub const RUN_PANEL_MAX_WIDTH: f32 = 960.0;
+/// 窄窗口下优先给终端保留的最小宽度（ADR-080）：面板有效宽度被夹到
+/// 「视口 − 左侧栏 − 这个值」以内，避免把终端挤没。
+pub const MIN_TERMINAL_WIDTH: f32 = 240.0;
+
+/// 运行面板在给定视口与侧栏宽度下的最大有效宽度（ADR-080）：给终端保留
+/// `MIN_TERMINAL_WIDTH`，再与拖拽上限 `RUN_PANEL_MAX_WIDTH` 取小。
+pub fn max_run_panel_width(viewport_width: f32, sidebar_width: f32) -> f32 {
+  (viewport_width - sidebar_width - MIN_TERMINAL_WIDTH).clamp(0., RUN_PANEL_MAX_WIDTH)
+}
+
+/// 运行面板拖拽换算：手柄在左缘，指针向左偏移即变宽；上限取当前视口允许的
+/// 最大宽度（不留「状态涨到 960、画面被夹住」的死区），下限同时不高于上限。
+pub fn resize_run_panel_width(start_width: f32, start_x: f32, x: f32, max_width: f32) -> f32 {
+  let upper = max_width.clamp(0., RUN_PANEL_MAX_WIDTH);
+  let lower = RUN_PANEL_MIN_WIDTH.min(upper);
+  (start_width - (x - start_x)).clamp(lower, upper)
+}
+
+/// 运行面板的有效渲染宽度：期望宽度不超过「视口 − 左侧栏 − 终端最小宽度」。
+/// 期望宽度本身已在拖拽时夹在允许范围内；这里只处理窗口或侧栏变化后的让位。
+pub fn effective_run_panel_width(desired: f32, viewport_width: f32, sidebar_width: f32) -> f32 {
+  let available = (viewport_width - sidebar_width - MIN_TERMINAL_WIDTH).max(0.);
+  desired.min(available)
+}
+
+/// 左侧栏在当前视口下的可拖上限（ADR-080）：保证终端至少保留
+/// `MIN_TERMINAL_WIDTH`，面板展开时同时给面板留出可用的最小宽度
+/// （`RUN_PANEL_MIN_WIDTH`）；收起时只需给终端保底。窗口过窄导致上限低于
+/// `SIDEBAR_MIN_WIDTH` 时夹到最小值。
+pub fn max_sidebar_width(viewport_width: f32, run_panel_open: bool) -> f32 {
+  let reserved = MIN_TERMINAL_WIDTH + if run_panel_open { RUN_PANEL_MIN_WIDTH } else { 0. };
+  (viewport_width - reserved).clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH)
+}
+
+/// 侧栏拖拽换算：手柄在右缘，指针向右偏移即变宽，夹在当前允许范围内。
+pub fn resize_sidebar_width(start_width: f32, start_x: f32, x: f32, viewport_width: f32, run_panel_open: bool) -> f32 {
+  (start_width + x - start_x).clamp(SIDEBAR_MIN_WIDTH, max_sidebar_width(viewport_width, run_panel_open))
+}
+
+/// 左侧栏容器（ADR-057 修订，ADR-080）：宽度由调用方传入（可拖拽），顶部
+/// 动作行 `header` 与列表内容 `content` 由这里竖向排列。内容自己负责滚动；
 /// 右缘 5px 是拖宽手柄。全局入口（设置/快捷键/主题）在窗口顶栏。
 pub fn render_sidebar(
   tokens: &UiTokens,
@@ -143,12 +186,44 @@ pub fn render_sidebar(
     ))
 }
 
-/// 会话段内容：搜索框 + 工作区错误行 + 可滚动会话列表。滚动与列表焦点
-/// 只在会话段存在，运行段自行管理内容。
+/// 右侧运行面板容器（ADR-080）：贴终端区右缘的常规 flex 子元素，展开时
+/// 终端让宽、PTY 按新列数重排（停靠语义，不是浮层）。左缘 5px 是拖宽手柄；
+/// 内容自己负责滚动与面板级弹层。
+pub fn render_run_panel(
+  tokens: &UiTokens,
+  content: gpui::AnyElement,
+  width: f32,
+  on_resize_start: impl Fn(&gpui::MouseDownEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+) -> gpui::Div {
+  div()
+    .flex_none()
+    .relative()
+    .w(px(width))
+    .h_full()
+    .flex()
+    .flex_col()
+    .overflow_hidden()
+    .border_l_1()
+    .border_color(gpui::rgb(tokens.border_subtle))
+    .bg(gpui::rgb(tokens.bg_panel))
+    .child(
+      div()
+        .flex_1()
+        .min_h(px(0.))
+        .min_w(px(0.))
+        .flex()
+        .flex_col()
+        .child(content),
+    )
+    // 最后挂载：盖在内容之上，左缘 5px 是拖宽命中区
+    .child(zhimaterm_ui::resize_grip(zhimaterm_ui::GripSide::Left, on_resize_start))
+}
+
+/// 会话段内容：工作区错误行 + 可滚动会话列表。搜索框在侧栏顶部动作行
+/// （ADR-080），不再随列表滚动。滚动与列表焦点只在这里存在。
 pub fn render_session_list(
   tokens: &UiTokens,
-  search: gpui::AnyElement,
-  // 工作区读写失败提示（ADR-037）：显示在搜索行下方，不弹窗
+  // 工作区读写失败提示（ADR-037）：显示在列表上方，不弹窗
   error: Option<&str>,
   rows: Vec<gpui::AnyElement>,
   focus: &gpui::FocusHandle,
@@ -158,16 +233,10 @@ pub fn render_session_list(
     .min_h(px(0.))
     .flex()
     .flex_col()
-    .child(
-      div()
-        .px(ui_rems(space::SM))
-        .pt(ui_rems(space::SM))
-        .pb(ui_rems(space::SM))
-        .child(search),
-    )
     .children(error.map(|message| {
       div()
         .px(ui_rems(space::SM))
+        .pt(ui_rems(space::SM))
         .pb(ui_rems(space::SM))
         .child(panel::error_line(tokens, message))
     }))
@@ -472,7 +541,10 @@ impl zhimaterm_ui::overlay::ModalView for ConfirmCloseModal {
 
 #[cfg(test)]
 mod tests {
-  use super::{ProgressState, SessionRowNotice, close_sources_line, progress_badge};
+  use super::{
+    ProgressState, SessionRowNotice, close_sources_line, effective_run_panel_width, max_run_panel_width,
+    max_sidebar_width, progress_badge, resize_run_panel_width, resize_sidebar_width,
+  };
 
   /// 进度徽标的状态序列（UX-36）：37% → 不确定 → 暂停 → 错误 80% → 无。
   #[test]
@@ -491,6 +563,100 @@ mod tests {
     assert_eq!(error.label, "错误 80%");
     assert!(error.error);
     assert_eq!(progress_badge(ProgressState::Remove), None, "清除后不显示");
+  }
+
+  /// 运行面板宽度拖拽（ADR-080）：手柄在左缘，向左变宽、向右变窄，
+  /// 两端夹在 240–960 与当前视口允许的最大宽度内。
+  #[test]
+  fn run_panel_drag_widens_left_and_clamps_to_bounds() {
+    let max = 960.;
+    let width = resize_run_panel_width(400., 800., 700., max);
+    assert_eq!(width, 500., "向左 100 变宽 100");
+    assert_eq!(resize_run_panel_width(400., 800., 900., max), 300., "向右 100 变窄 100");
+    assert_eq!(
+      resize_run_panel_width(400., 800., -10_000., max),
+      960.,
+      "拖出上限夹在最大值"
+    );
+    assert_eq!(
+      resize_run_panel_width(400., 800., 10_000., max),
+      240.,
+      "拖出下限夹在最小值"
+    );
+  }
+
+  /// 拖拽上限随视口收紧（ADR-080 平滑性）：不会出现「指针继续走、画面被夹住」
+  /// 的死区，超窄窗口下限也不高于上限。
+  #[test]
+  fn run_panel_drag_clamps_to_the_viewport_max() {
+    assert_eq!(max_run_panel_width(1600., 340.), 960., "宽窗口夹在拖拽上限");
+    assert_eq!(max_run_panel_width(900., 340.), 320., "900 - 340 - 240 = 320");
+    assert_eq!(max_run_panel_width(640., 340.), 60., "最小窗口让位");
+    assert_eq!(max_run_panel_width(500., 340.), 0., "不够保留终端时夹到 0");
+    // 视口只允许 320：拖到 400 被夹在 320，不会记下 400 形成死区
+    assert_eq!(resize_run_panel_width(320., 800., 700., 320.), 320.);
+    // 视口允许 0（比最小宽还窄）：下限跟随上限到 0
+    assert_eq!(resize_run_panel_width(0., 800., 700., 0.), 0.);
+  }
+
+  /// 窄窗口下运行面板有效宽度让位给终端：不超过「视口 − 侧栏 − 终端最小宽」，
+  /// 极端窄窗口夹到 0 而不是负数。
+  #[test]
+  fn run_panel_effective_width_yields_to_the_terminal() {
+    assert_eq!(effective_run_panel_width(400., 1600., 340.), 400., "宽窗口保持期望宽度");
+    assert_eq!(
+      effective_run_panel_width(400., 900., 340.),
+      320.,
+      "900 - 340 - 240 = 320"
+    );
+    assert_eq!(effective_run_panel_width(400., 640., 340.), 60., "最小窗口下让位");
+    assert_eq!(
+      effective_run_panel_width(400., 500., 340.),
+      0.,
+      "不足以保留终端最小宽时夹到 0"
+    );
+    assert_eq!(
+      effective_run_panel_width(300., 1200., 340.),
+      300.,
+      "期望宽度小于可用空间时不变"
+    );
+  }
+
+  /// 侧栏可拖上限保终端（ADR-080）：展开面板时同时留出终端最小宽与面板最小宽；
+  /// 收起面板时只留终端；宽窗口夹在 560；极窄窗口夹到侧栏最小宽。
+  #[test]
+  fn sidebar_max_width_reserves_terminal_and_panel() {
+    assert_eq!(max_sidebar_width(1600., true), 560., "宽窗口夹在侧栏上限");
+    assert_eq!(max_sidebar_width(640., true), 240., "640 - 240 - 240 = 160 → 夹到 240");
+    assert_eq!(max_sidebar_width(900., true), 420., "900 - 240 - 240 = 420");
+    assert_eq!(max_sidebar_width(640., false), 400., "面板收起：640 - 240 = 400");
+    assert_eq!(max_sidebar_width(500., false), 260., "500 - 240 = 260");
+    assert_eq!(max_sidebar_width(300., true), 240., "极窄窗口不低于侧栏最小宽");
+  }
+
+  /// 侧栏拖拽换算：右移变宽、左移变窄，上限随视口与面板开合收紧。
+  #[test]
+  fn sidebar_drag_clamps_to_the_viewport_aware_max() {
+    assert_eq!(
+      resize_sidebar_width(340., 500., 600., 900., true),
+      420.,
+      "900 宽展开面板上限 420"
+    );
+    assert_eq!(
+      resize_sidebar_width(340., 500., 300., 900., true),
+      240.,
+      "左移夹在最小宽"
+    );
+    assert_eq!(
+      resize_sidebar_width(340., 500., 900., 900., true),
+      420.,
+      "右移夹在当前上限"
+    );
+    assert_eq!(
+      resize_sidebar_width(340., 500., 900., 900., false),
+      560.,
+      "面板收起后上限放宽到 560"
+    );
   }
 
   /// 行徽标结构默认无任何标记。

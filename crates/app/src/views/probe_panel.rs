@@ -1,9 +1,9 @@
-//! 本地探针面板（ADR-028）：本地默认 Shell 格的进程树与监听端口视图。
+//! 右侧运行面板（ADR-080）：本地默认 Shell 格的进程树与监听端口视图。
 //!
 //! 每个 `ProbeReady` 会话一个实例，由 `TerminalView` 创建。实体自己持有
-//! [`ProbeHandle`]：左侧栏「运行」段可见时起采样段并在自己的异步循环里收样本，
-//! 切走即停——空闲本地格不挂常驻轮询源。面板不再自带宽度的停靠外壳：宽度归
-//! 左侧栏统一持有（ADR-067），面板只画内容。
+//! [`ProbeHandle`]：运行面板展开且本格是活动标签的聚焦格时起采样段并在
+//! 自己的异步循环里收样本，切走即停——空闲本地格不挂常驻轮询源。面板不再
+//! 自带宽度的停靠外壳：宽度归外壳右侧停靠列统一持有（ADR-080），面板只画内容。
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -11,13 +11,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::prelude::*;
-use gpui::{Bounds, ClipboardItem, Context, ElementId, IntoElement, Render, div, px};
+use gpui::{
+  App, Bounds, ClipboardItem, Context, ElementId, IntoElement, ListAlignment, ListState, Render, Window, div, list, px,
+};
 
 use zhimaterm_local::probe::{ProbeEvent, ProbeHandle, ProbeSample};
 use zhimaterm_ui::human_bytes;
 use zhimaterm_ui::text;
 use zhimaterm_ui::theme::{UiTokens, tokens};
-use zhimaterm_ui::{card, panel, ui_rems};
+use zhimaterm_ui::{card, panel, space, ui_rems};
 
 /// 树导线每格宽度：树根是会话 shell 本身，后代沿真实父子链每层一格（谁拉起了谁
 /// 一眼可见）；格中点画竖线，相邻行对齐成连续线。
@@ -68,15 +70,22 @@ enum KillState {
 type DetailField = (&'static str, Option<String>, bool);
 
 pub struct ProbePanelView {
-  handle: ProbeHandle,
-  /// 采样是否在跑：左侧栏「运行」段可见时为真，切走即停。
+  handle: std::sync::Arc<ProbeHandle>,
+  /// 采样是否在跑：运行面板展开且本格是活动标签的聚焦格时为真，切走即停。
   active: bool,
   state: ProbeState,
+  /// 进程树 + 端口行的虚拟化列表状态（gpui `list`）：只渲染视口附近的行。
+  /// 拖宽面板时每帧重排整棵列表是「卡」的根源（几百个进程每帧全量布局 +
+  /// 全量文本截断）；列表元素只在可见区间内测量，宽度变化只重建可见项。
+  list_state: ListState,
+  /// 列表里每行对应的数据（进程树平铺 + 端口段），由样本派生；与
+  /// `list_state` 的 item 下标一一对应，渲染闭包按它取行。
+  rows: Rc<Vec<ProbeRow>>,
   /// 详情弹层的焦点作用域根：弹层打开时焦点可以落在它身上（ADR-043）
   detail_focus: gpui::FocusHandle,
   /// 二次确认弹层的焦点作用域根：叠在详情弹层之上，作用域独立
   kill_focus: gpui::FocusHandle,
-  /// 面板自身 bounds：详情/确认弹层的宽度按它出，窄侧栏里不溢出。
+  /// 面板自身 bounds：详情/确认弹层的宽度按它出，窄面板里不溢出。
   panel_bounds: Rc<Cell<Bounds<gpui::Pixels>>>,
   font: gpui::Font,
   /// 详情弹层正在展示的目标；进程退场/端口消失时由下一拍采样顺手关闭
@@ -90,12 +99,31 @@ pub struct ProbePanelView {
   copy_generation: u64,
 }
 
+/// 列表的一行：进程树平铺项，或端口段（小节标题 / 端口行 / 空态提示）。
+enum ProbeRow {
+  Process {
+    process: zhimaterm_local::probe::ProbeProcess,
+    depth: usize,
+    guides: RowGuides,
+  },
+  PortHeader(String),
+  Port {
+    port: u16,
+    pid: u32,
+    addrs: String,
+    process: String,
+  },
+  Hint(String),
+}
+
 impl ProbePanelView {
-  pub fn new(handle: ProbeHandle, font: gpui::Font, cx: &mut gpui::Context<Self>) -> Self {
+  pub fn new(handle: std::sync::Arc<ProbeHandle>, font: gpui::Font, cx: &mut gpui::Context<Self>) -> Self {
     Self {
       handle,
       active: false,
       state: ProbeState::Sampling,
+      list_state: ListState::new(1, ListAlignment::Top, px(240.)),
+      rows: Rc::new(vec![ProbeRow::Hint("采样中…".to_owned())]),
       detail_focus: cx.focus_handle(),
       kill_focus: cx.focus_handle(),
       panel_bounds: Rc::new(Cell::new(Bounds::default())),
@@ -107,7 +135,8 @@ impl ProbePanelView {
     }
   }
 
-  /// 采样启停：左侧栏「运行」段可见即开，切走即停。空闲本地格不挂常驻轮询。
+  /// 采样启停：运行面板展开且本格为活动标签聚焦格即开，切走即停。
+  /// 空闲本地格不挂常驻轮询。
   pub fn set_active(&mut self, active: bool, cx: &mut Context<Self>) {
     if self.active == active {
       return;
@@ -130,17 +159,95 @@ impl ProbePanelView {
       // 弹层只属于这一次展开：陈旧目标留到下次展开会在首拍后突然复活
       self.detail = None;
       self.kill = None;
+      self.rebuild_rows();
     }
     cx.notify();
   }
 
-  /// 详情/确认卡的宽度：按面板实宽收缩，窄侧栏里不横向溢出。
-  fn card_width(&self) -> gpui::Pixels {
-    let width = self.panel_bounds.get().size.width;
-    if width > px(0.) {
-      (width - px(24.)).max(px(240.))
+  /// 焦点是否落在面板的详情/确认弹层里（收起面板时据此把焦点交回终端）。
+  pub fn holds_focus(&self, window: &Window, cx: &App) -> bool {
+    self.detail_focus.contains_focused(window, cx) || self.kill_focus.contains_focused(window, cx)
+  }
+
+  /// 仅测试用：直接指定详情/确认弹层的焦点句柄，供 `holds_focus` 的行为测试
+  /// 在无真实弹层渲染的窗口里把焦点放到弹层作用域上。
+  #[cfg(test)]
+  pub(crate) fn set_overlay_focus_for_test(&mut self, detail_focus: gpui::FocusHandle, kill_focus: gpui::FocusHandle) {
+    self.detail_focus = detail_focus;
+    self.kill_focus = kill_focus;
+  }
+
+  /// 详情/确认卡的宽度：按面板实宽收缩，窄面板里不横向溢出。
+  /// 不再保留 240px 下限：窄窗口下面板有效宽度可能远小于 240（ADR-080）。
+  /// 宽度来自布局帧写下的面板 bounds，未测到时用默认卡宽；内边距与默认
+  /// 卡宽按界面字号缩放（ADR-072），不写裸像素。
+  fn card_width(&self, rem_size: gpui::Pixels) -> gpui::Pixels {
+    card_width_for(self.panel_bounds.get().size.width, rem_size)
+  }
+
+  /// 样本到达后重建虚拟列表的行模型：进程树按 `walk()` 先根序铺平，深度驱动
+  /// 缩进与导线；端口段紧随其后。行序不变时保留滚动位置，行数变化时用
+  /// `splice` 让列表状态跟上（不重置到顶部）。
+  fn rebuild_rows(&mut self) {
+    let mut rows = Vec::new();
+    match &self.state {
+      ProbeState::Live(sample) => {
+        let flat = sample.root.walk();
+        let depths: Vec<usize> = flat.iter().map(|(_, depth)| *depth).collect();
+        let metas = tree_guides(&depths);
+        for ((node, depth), guides) in flat.iter().zip(&metas) {
+          rows.push(ProbeRow::Process {
+            process: node.process.clone(),
+            depth: *depth,
+            guides: RowGuides {
+              ancestor_continues: guides.ancestor_continues.clone(),
+              is_last: guides.is_last,
+            },
+          });
+        }
+        if let Some(reason) = &sample.ports_unavailable {
+          rows.push(ProbeRow::PortHeader("监听端口".to_owned()));
+          rows.push(ProbeRow::Hint(format!("端口不可用：{reason}")));
+        } else if !sample.ports.is_empty() {
+          rows.push(ProbeRow::PortHeader(format!("监听端口 · {}", sample.ports.len())));
+          let names: std::collections::HashMap<u32, String> = flat
+            .iter()
+            .map(|(node, _)| (node.process.pid, node.process.name.clone()))
+            .collect();
+          for port in &sample.ports {
+            rows.push(ProbeRow::Port {
+              port: port.port,
+              pid: port.pid,
+              addrs: format_addrs(&port.addrs),
+              process: names.get(&port.pid).cloned().unwrap_or_else(|| "未知进程".to_owned()),
+            });
+          }
+        }
+      }
+      ProbeState::Sampling => rows.push(ProbeRow::Hint("采样中…".to_owned())),
+      ProbeState::Failed(reason) => rows.push(ProbeRow::Hint(reason.clone())),
+    }
+    let old = self.rows.len();
+    let new = rows.len();
+    if old == new {
+      // 行数不变：按新内容原地替换，行高变化由列表按需重测
+      self.rows = Rc::new(rows);
+      if old > 0 {
+        self.list_state.remeasure_items(0..old);
+      }
     } else {
-      px(300.)
+      // 行数变了：只把旧尾部到新尾部这一段交给列表重新测量，前面尽量保留
+      self.rows = Rc::new(rows);
+      let common = old.min(new);
+      if old > common {
+        self.list_state.splice(common..old, 0);
+      }
+      if new > common {
+        self.list_state.splice(common..common, new - common);
+      }
+      if common > 0 {
+        self.list_state.remeasure_items(0..common);
+      }
     }
   }
 
@@ -157,8 +264,12 @@ impl ProbePanelView {
           self.kill = None;
         }
         self.state = ProbeState::Live(sample);
+        self.rebuild_rows();
       }
-      ProbeEvent::Failed(reason) => self.state = ProbeState::Failed(reason),
+      ProbeEvent::Failed(reason) => {
+        self.state = ProbeState::Failed(reason);
+        self.rebuild_rows();
+      }
     }
   }
 
@@ -182,12 +293,12 @@ impl ProbePanelView {
 }
 
 impl Render for ProbePanelView {
-  fn render(&mut self, _window: &mut gpui::Window, cx: &mut Context<Self>) -> impl IntoElement {
+  fn render(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) -> impl IntoElement {
     let palette = tokens(cx);
 
-    // 左侧栏「运行」段的内容：宽度由侧栏外壳决定，不再自带宽度的停靠列。
+    // 右侧运行面板（ADR-080）的内容：宽度由外壳右侧停靠列决定。
     // relative 是详情弹层的定位基准；overflow_hidden 是最后一道边界——行内容
-    // 是外部进程数据，任何一处宽度失手都不能画出侧栏。
+    // 是外部进程数据，任何一处宽度失手都不能画出面板。
     let mut column = div()
       .relative()
       .size_full()
@@ -199,10 +310,10 @@ impl Render for ProbePanelView {
       .child(self.render_header(&palette))
       .child(self.render_body(&palette, cx));
 
-    if let Some(overlay) = self.render_detail(&palette, cx) {
+    if let Some(overlay) = self.render_detail(&palette, window.rem_size(), cx) {
       column = column.child(overlay);
     }
-    if let Some(overlay) = self.render_kill_confirm(&palette, cx) {
+    if let Some(overlay) = self.render_kill_confirm(&palette, window.rem_size(), cx) {
       column = column.child(overlay);
     }
 
@@ -255,105 +366,104 @@ impl ProbePanelView {
   /// 面板主体：单列滚动区——进程树在前、端口段紧随其后，合并内容超出面板
   /// 高度时整体滚动（用户口径：端口不钉底、中间不留空）。无监听端口时端口
   /// 段整个不渲染；端口区不可用只显示原因。
+  ///
+  /// 用 gpui 的虚拟化 `list` 渲染：只测量与绘制视口附近的行。之前把所有行
+  /// 一次性建成 div 子元素，拖宽面板时每帧重排几百个进程行 + 全量文本截断，
+  /// 比左侧会话栏的几行列表慢得多。
   fn render_body(&self, palette: &UiTokens, cx: &Context<Self>) -> impl IntoElement {
-    // 滚动需要一个稳定的元素 id（滚动位置挂在元素状态上），行序稳定时
-    // 刷新不清位（ADR-028）
-    let mut list = div()
-      .id("probe-body")
-      .flex_1()
-      .min_h(px(0.))
-      .overflow_y_scroll()
-      .py(px(4.))
-      .flex()
-      .flex_col();
-    match &self.state {
-      ProbeState::Live(sample) => {
-        // 先根序铺平（walk 的单一遍历出口）：行序即父子顺序，深度驱动
-        // 缩进与导线，导线元数据从这同一个平铺序推导
-        let flat = sample.root.walk();
-        let depths: Vec<usize> = flat.iter().map(|(_, depth)| *depth).collect();
-        let metas = tree_guides(&depths);
-        list = list.children(flat.iter().zip(&metas).map(|((node, depth), guides)| {
-          let selected = matches!(self.detail, Some(Detail::Process(p)) if p == node.process.pid);
-          render_process_row(palette, &node.process, *depth, guides, &self.font, selected, cx)
-        }));
-
-        if let Some(reason) = &sample.ports_unavailable {
-          list = list
-            .child(section_header(palette, "监听端口"))
-            .child(empty_hint(palette, &format!("端口不可用：{reason}")));
-        } else if !sample.ports.is_empty() {
-          let names: std::collections::HashMap<u32, String> = sample
-            .root
-            .walk()
-            .iter()
-            .map(|(node, _)| (node.process.pid, node.process.name.clone()))
-            .collect();
-          let rows = sample.ports.iter().map(|port| {
-            let process = names.get(&port.pid).map(String::as_str).unwrap_or("未知进程");
-            let port_no = port.port;
-            let pid = port.pid;
-            let selected = matches!(self.detail, Some(Detail::Port { port: p, pid: q })
-                                if p == port_no && q == pid);
-            // 整行可点开端口详情，交互与进程行同款
-            div()
-              .id(format!("probe-port-row-{port_no}-{pid}"))
-              .hover(move |style| style.bg(gpui::rgb(palette.bg_row_hover)))
-              .when(selected, |row| row.bg(gpui::rgb(palette.bg_hover)))
-              .on_click(cx.listener(move |panel, _, _, cx| {
+    let rows = self.rows.clone();
+    let font = self.font.clone();
+    let detail = self.detail;
+    let palette = palette.clone();
+    let entity = cx.entity();
+    list(self.list_state.clone(), move |ix, _window, _cx| {
+      let palette = &palette;
+      let Some(row) = rows.get(ix) else {
+        return div().into_any_element();
+      };
+      match row {
+        ProbeRow::Process { process, depth, guides } => {
+          let pid = process.pid;
+          let selected = matches!(detail, Some(Detail::Process(p)) if p == pid);
+          let entity = entity.clone();
+          render_process_row(palette, process, *depth, guides, &font, selected, move |_, _, cx| {
+            entity.update(cx, |panel, cx| {
+              panel.detail = Some(Detail::Process(pid));
+              panel.kill = None;
+              panel.copied = None;
+              cx.notify();
+            });
+          })
+          .into_any_element()
+        }
+        ProbeRow::PortHeader(title) => section_header(palette, title).into_any_element(),
+        ProbeRow::Port {
+          port,
+          pid,
+          addrs,
+          process,
+        } => {
+          let port_no = *port;
+          let pid = *pid;
+          let selected = matches!(detail, Some(Detail::Port { port: p, pid: q }) if p == port_no && q == pid);
+          let entity = entity.clone();
+          // 整行可点开端口详情，交互与进程行同款
+          div()
+            .id(format!("probe-port-row-{port_no}-{pid}"))
+            .hover(move |style| style.bg(gpui::rgb(palette.bg_row_hover)))
+            .when(selected, |row| row.bg(gpui::rgb(palette.bg_hover)))
+            .on_click(move |_, _, cx| {
+              entity.update(cx, |panel, cx| {
                 panel.detail = Some(Detail::Port { port: port_no, pid });
                 panel.kill = None;
                 panel.copied = None;
                 cx.notify();
-              }))
-              .px(px(10.))
-              .py(px(3.))
-              .flex()
-              .items_center()
-              .gap(px(8.))
-              .font(self.font.clone())
-              .child(
-                div()
-                  .flex_none()
-                  .text_color(gpui::rgb(palette.fg_value))
-                  .child(port.port.to_string()),
-              )
-              .child(
-                div()
-                  .flex_1()
-                  .min_w(px(0.))
-                  .overflow_hidden()
-                  .text_ellipsis()
-                  .text_size(ui_rems(text::META))
-                  .text_color(gpui::rgb(palette.fg_muted))
-                  .child(format_addrs(&port.addrs)),
-              )
-              .child(
-                div()
-                  .flex_none()
-                  .text_size(ui_rems(text::META))
-                  .text_color(gpui::rgb(palette.fg_muted))
-                  .child(format!("{process} · {}", port.pid)),
-              )
-          });
-          let title = format!("监听端口 · {}", sample.ports.len());
-          list = list.child(section_header(palette, &title)).children(rows);
+              });
+            })
+            .px(px(10.))
+            .py(px(3.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .font(font.clone())
+            .child(
+              div()
+                .flex_none()
+                .text_color(gpui::rgb(palette.fg_value))
+                .child(port_no.to_string()),
+            )
+            .child(
+              div()
+                .flex_1()
+                .min_w(px(0.))
+                .overflow_hidden()
+                .text_ellipsis()
+                .text_size(ui_rems(text::META))
+                .text_color(gpui::rgb(palette.fg_muted))
+                .child(addrs.clone()),
+            )
+            .child(
+              div()
+                .flex_none()
+                .text_size(ui_rems(text::META))
+                .text_color(gpui::rgb(palette.fg_muted))
+                .child(format!("{process} · {pid}")),
+            )
+            .into_any_element()
         }
+        ProbeRow::Hint(text) => empty_hint(palette, text).into_any_element(),
       }
-      ProbeState::Sampling => {
-        list = list.child(empty_hint(palette, "采样中…"));
-      }
-      ProbeState::Failed(reason) => {
-        list = list.child(empty_hint(palette, reason));
-      }
-    }
-    list
+    })
+    .flex_1()
+    .min_h(px(0.))
+    .w_full()
+    .py(px(4.))
   }
 
   /// 详情弹层（进程或端口）：面板级遮罩（只盖面板区域）。
   /// 行内文本必须裁剪，完整命令行与可执行路径只有这里放得下——按词自然换行
   /// 不设省略。
-  fn render_detail(&self, palette: &UiTokens, cx: &Context<Self>) -> Option<gpui::Div> {
+  fn render_detail(&self, palette: &UiTokens, rem_size: gpui::Pixels, cx: &Context<Self>) -> Option<gpui::Div> {
     let detail = self.detail?;
     let ProbeState::Live(sample) = &self.state else {
       return None;
@@ -439,7 +549,7 @@ impl ProbePanelView {
     }
 
     let card = card::Card::new(palette)
-      .width(self.card_width())
+      .width(self.card_width(rem_size))
       .header(card::title(palette, &title))
       .content(content)
       .footer(
@@ -478,7 +588,7 @@ impl ProbePanelView {
 
   /// 结束进程的二次确认弹层：面板级遮罩叠在详情弹层之上（同款
   /// 的正文 + 危险按钮），确认即执行，取消/点遮罩回到详情弹层。
-  fn render_kill_confirm(&self, palette: &UiTokens, cx: &Context<Self>) -> Option<gpui::Div> {
+  fn render_kill_confirm(&self, palette: &UiTokens, rem_size: gpui::Pixels, cx: &Context<Self>) -> Option<gpui::Div> {
     if !matches!(self.kill, Some(KillState::Confirm)) {
       return None;
     }
@@ -512,7 +622,7 @@ impl ProbePanelView {
       );
 
     let card = card::Card::new(palette)
-      .width(self.card_width())
+      .width(self.card_width(rem_size))
       .header(card::title(palette, "结束进程"))
       .content(content)
       .actions(panel::dialog_actions(
@@ -565,6 +675,18 @@ fn section_header(palette: &UiTokens, title: &str) -> gpui::Div {
     .child(title.to_owned())
 }
 
+/// 详情/确认卡的宽度：面板实宽减左右各 `space::LG` 内边距，不低于 0；
+/// 面板尚未布局（宽为 0）时用默认卡宽。去掉 240px 下限（ADR-080）：窄窗口
+/// 下面板有效宽度可能远小于 240，卡必须跟着面板收缩。内边距与默认卡宽
+/// 按界面字号缩放（ADR-072）：`rem_size` 是窗口当前根字号。
+fn card_width_for(panel_width: gpui::Pixels, rem_size: gpui::Pixels) -> gpui::Pixels {
+  if panel_width > px(0.) {
+    (panel_width - ui_rems(space::LG).to_pixels(rem_size) * 2.).max(px(0.))
+  } else {
+    ui_rems(300.).to_pixels(rem_size)
+  }
+}
+
 /// 弹层目标在最新拍里是否仍然成立：进程在树内，或 (端口, 进程) 行还在——
 /// 同端口换了别的进程接管也算过期（详情绑定的是那个进程，不是端口本身）。
 fn detail_alive(detail: &Detail, sample: &zhimaterm_local::probe::ProbeSample) -> bool {
@@ -585,7 +707,7 @@ fn render_process_row(
   guides: &RowGuides,
   font: &gpui::Font,
   selected: bool,
-  cx: &Context<ProbePanelView>,
+  on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
   let pid = process.pid;
   let rss = process.rss_bytes.map(human_bytes).unwrap_or_else(|| "—".to_owned());
@@ -593,12 +715,7 @@ fn render_process_row(
     .id(("probe-process-row", pid))
     .hover(move |style| style.bg(gpui::rgb(palette.bg_row_hover)))
     .when(selected, |row| row.bg(gpui::rgb(palette.bg_hover)))
-    .on_click(cx.listener(move |panel, _, _, cx| {
-      panel.detail = Some(Detail::Process(pid));
-      panel.kill = None;
-      panel.copied = None;
-      cx.notify();
-    }))
+    .on_click(on_click)
     .flex()
     .pr(px(10.))
     .py(px(2.));
@@ -857,8 +974,99 @@ fn empty_hint(palette: &UiTokens, text: &str) -> gpui::Div {
 
 #[cfg(test)]
 mod tests {
-  use super::{Detail, detail_alive, tree_guides};
+  use super::{Detail, card_width_for, detail_alive, tree_guides};
+  use gpui::px;
   use zhimaterm_local::probe::{ProbePort, ProbeProcess, ProbeSample, ProcessNode};
+
+  /// 详情/确认弹层的焦点作用域是否持焦：真实窗口里弹层根节点 `track_focus`
+  /// 了这两个句柄之一（ADR-043）。`holds_focus` 的契约是「焦点落在弹层内」，
+  /// 测试用 `set_overlay_focus_for_test` 把窗口焦点指到句柄上验证。
+  #[gpui::test]
+  fn holds_focus_follows_the_detail_or_kill_overlay_scope(cx: &mut gpui::TestAppContext) {
+    use gpui::prelude::*;
+    use gpui::{Entity, FocusHandle, Render, Window};
+    use std::sync::Arc;
+
+    cx.update(|cx| zhimaterm_ui::theme::init(None, cx));
+
+    struct Harness {
+      panel: Entity<super::ProbePanelView>,
+      outside: FocusHandle,
+    }
+    impl Render for Harness {
+      fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        gpui::div()
+          .size_full()
+          .child(self.panel.clone())
+          .child(gpui::div().track_focus(&self.outside))
+      }
+    }
+
+    let handle = Arc::new(zhimaterm_local::probe::ProbeHandle::new(std::process::id()));
+    let panel = cx.new(|cx| super::ProbePanelView::new(handle, gpui::font("monospace"), cx));
+    let outside = cx.update(|cx| cx.focus_handle());
+    let window = cx.add_window(|_, _| Harness {
+      panel: panel.clone(),
+      outside: outside.clone(),
+    });
+    let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+
+    let (detail_focus, kill_focus) = vcx.update(|_, cx| (cx.focus_handle(), cx.focus_handle()));
+    panel.update(&mut vcx, |panel, _| {
+      panel.set_overlay_focus_for_test(detail_focus.clone(), kill_focus.clone());
+    });
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+
+    // 焦点在面板外：不持焦，收起面板不应把焦点交给终端
+    vcx.update(|window, cx| window.focus(&outside, cx));
+    assert!(
+      !vcx.update(|window, cx| panel.read(cx).holds_focus(window, cx)),
+      "焦点在面板外时不持焦"
+    );
+
+    // 焦点落在详情弹层作用域上：持焦，收起面板要把焦点交回终端
+    vcx.update(|window, cx| window.focus(&detail_focus, cx));
+    assert!(
+      vcx.update(|window, cx| panel.read(cx).holds_focus(window, cx)),
+      "焦点在详情弹层上时持焦"
+    );
+
+    // 焦点落在结束进程确认弹层作用域上：同样持焦
+    vcx.update(|window, cx| window.focus(&kill_focus, cx));
+    assert!(
+      vcx.update(|window, cx| panel.read(cx).holds_focus(window, cx)),
+      "焦点在确认弹层上时持焦"
+    );
+
+    // 回到面板外：再次不持焦
+    vcx.update(|window, cx| window.focus(&outside, cx));
+    assert!(
+      !vcx.update(|window, cx| panel.read(cx).holds_focus(window, cx)),
+      "焦点离开弹层后不持焦"
+    );
+  }
+  /// 窄面板里详情/确认卡按面板实宽收缩（ADR-080 去掉 240px 下限）：宽度
+  /// 低于 240 时卡跟着变小，不为 0 或负；面板尚未布局（宽 0）时用默认卡宽。
+  /// 内边距与默认卡宽按根字号缩放（ADR-072）：默认 12px 根字号下内边距
+  /// 左右各 12、默认卡宽 300；根字号放大到 24 时同比例放大。
+  #[test]
+  fn card_width_shrinks_with_the_panel_and_has_no_floor() {
+    let rem = px(12.);
+    assert_eq!(card_width_for(px(400.), rem), px(376.), "常规面板：左右各留 12px");
+    assert_eq!(card_width_for(px(264.), rem), px(240.), "刚好 240 不触发下限");
+    assert_eq!(card_width_for(px(160.), rem), px(136.), "窄面板低于 240 时跟着收缩");
+    assert_eq!(card_width_for(px(24.), rem), px(0.), "面板极窄时夹到 0 而不是负数");
+    assert_eq!(card_width_for(px(10.), rem), px(0.), "小于内边距时同样夹到 0");
+    assert_eq!(card_width_for(px(0.), rem), px(300.), "未布局时用默认卡宽");
+    // 根字号放大一倍：内边距与默认卡宽同比例放大，不写死像素
+    let big = px(24.);
+    assert_eq!(card_width_for(px(0.), big), px(600.), "默认卡宽随字号缩放");
+    assert_eq!(
+      card_width_for(px(400.), big),
+      px(352.),
+      "内边距随字号缩放（400 − 24×2）"
+    );
+  }
 
   fn node(pid: u32, children: Vec<ProcessNode>) -> ProcessNode {
     ProcessNode {

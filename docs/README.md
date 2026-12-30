@@ -47,7 +47,7 @@
 - [ADR-013：keepalive 心跳与断线自动重连](decisions/013-keepalive-and-reconnect.md)：（keepalive 与重连已随 ADR-079 移除，决策面失效）。
 - [ADR-014：终端分屏](decisions/014-split-panes.md)：标签内的二分嵌套、新格会话类型、比例与键位（布局持久化见 ADR-037）。
 - [ADR-015：终端内搜索](decisions/015-terminal-search.md)：worker 侧搜索、单行匹配边界、搜索条与高亮。2026-12-26 修订：大小写与匹配边界随后端核心（ghostty 字面量走核心 Search、alacritty 走上游 RegexSearch），按逻辑行匹配、软折行可跨（ADR-078）。
-- [ADR-016：本地格不设底栏](decisions/016-local-pane-without-status-bar.md)：启动与故障信息进网格下方内联提示块；本地探针见 ADR-028（ADR-067 已迁至左侧栏运行段）。
+- [ADR-016：本地格不设底栏](decisions/016-local-pane-without-status-bar.md)：启动与故障信息进网格下方内联提示块；本地探针见 ADR-028（ADR-067 已迁至左侧栏运行段，ADR-080 再迁回终端区右侧运行面板）。
 - [ADR-017：会话输出日志](decisions/017-session-output-log.md)：（已废止，见 ADR-066）只记输出、会话内运行时开关（底栏「记录」模态）、行转录与失败语义。
 - [ADR-018：记住密码](decisions/018-remember-password.md)：OS 安全凭据存储、按条目 id 的条目键与删除时机。2026-12-23 修订：连接期临时密码询问退役，仅保留连接前密码框/读取（ADR-076）。（已随 ADR-079 整体失效：SSH 连接与钥匙串已移除。）
 - [ADR-019：SSH 会话向远端发送 LANG](decisions/019-send-client-locale-env.md)：（随 SSH 移除失效，ADR-079）。
@@ -59,7 +59,7 @@
 - [ADR-025：自研本地 PTY 替换 portable-pty](decisions/025-selfhost-pty.md)：`crates/local/src/pty` 的语义基线、与 portable-pty 0.9.0 的差异和验证记录。
 - [ADR-026：连接表单深化](decisions/026-connect-form-deepening.md)：自持建造与类型化出口（编辑态基线已按 ADR-048 移除）。（已随 ADR-079 整体失效：连接表单与 SSH 已移除。）
 - [ADR-027：侧栏浮层与选择器类 UI 的归属](decisions/027-popover-species-ownership.md)：锚定浮层、主题选择器与实体化边界。
-- [ADR-028：本地进程探针与侧栏运行段](decisions/028-local-probe-sidebar.md)：本地默认 Shell 格的进程树与 LISTEN 端口采集、三平台口径与面板生命周期；ADR-067 起从右侧停靠列迁到左侧栏运行段。
+- [ADR-028：本地进程探针与侧栏运行段](decisions/028-local-probe-sidebar.md)：本地默认 Shell 格的进程树与 LISTEN 端口采集、三平台口径与面板生命周期；ADR-067 起从右侧停靠列迁到左侧栏运行段；ADR-080 起迁回终端区右侧运行面板。
 - [ADR-029：跨平台代码的模式档位与抽象时机](decisions/029-cross-platform-code-conventions.md)：cfg 分叉、平台抽象与验证要求。2026-12-24 修订：档 3 的 `poll.rs` 例子随 SSH 栈迁移删除；2026-12-28：SSH 相关分叉面随 ADR-079 消失。
 - [ADR-030：macOS 打包](decisions/030-macos-local-network-and-codesign.md)：本地网络权限声明与稳定签名身份（权限声明保留：探针等本地功能仍可触网）。2026-12-28：SSH 直连前提已随 ADR-079 移除。
 - [ADR-031：按键修饰键编码](decisions/031-kitty-keyboard-and-modifier-encoding.md)：xterm 修饰参数与 kitty 键盘协议。2026-12-26 修订：共享编码层、kitty 协议模拟与 Alt+方向键 meta 翻译退役，ghostty 走核心 KeyEncoder、alacritty 留最小编码（ADR-078）。2026-12-28：「ZhimaTerm 是 SSH 客户端」口径句随 ADR-079 失效。
@@ -98,7 +98,7 @@
 - [ADR-064：终端网格留白与分屏焦点标识](decisions/064-terminal-grid-padding-and-pane-focus.md)：网格四周 6px 内边距（绘制/命中/PTY/IME 同源）、多格时焦点格 2px 强调色描边（纯渲染覆盖，不触发 resize）。2026-12-26 修订：留白底色三档 `padding_color`（默认 `extend`；ADR-078）。
 - [ADR-065：kitty 图像协议接入（静态图闭环）](decisions/065-kitty-image-protocol.md)：仅 ghostty 后端；渲染态图像迭代器为放置权威源、(image_id, generation, source_rect) 纹理缓存键、快照携带放置 + Arc 位图；三层 z 序分层绘制、光标压在最上层；2026-12-26 修订：动画 tick、本地 file / temp / shared memory 介质放开、存储上限 64 MiB（ADR-078）；2026-12-27 验收对账：无载荷探针由核心原样应答、宿主不代答。澄清 ADR-051「关 glyph 协议」的两协议混淆。2026-11-30 实机验收修订：启动格像素缺口与 PNG 解码钩子两处当日修复；2026-12-01 收尾修正绘制裁剪、失败重试与绑定生成标准。Windows 本地/WSL 会话不发图，根因是系统自带 conhost 不转发 APC（OpenConsole 会转发，本仓未采用）。
 - [ADR-066：退役 SSH 会话输出日志（「记录」）](decisions/066-retire-session-output-log.md)：整条「记录」链删除（UI、记录模态、recorder 门面、output_log 文件机制、SessionConfig.pane 与 LoggingStopped）；保留本地回滚；既有 logs/ 文件不主动清理（SFTP 操作历史已随 ADR-079 连同 recording crate 一并移除）。
-- [ADR-067：控制台布局收敛——左栏三段、网格下阻塞提示与 toast 回执](decisions/067-sidebar-segments-and-inline-notices.md)：删除底栏与右侧停靠面板；阻塞态改为网格下方内联提示块，回执走窗口级 toast。2026-12-23 修订：运行段去 LANG、转发摘要不开详情浮层；提示块去等待密码与自动重连（ADR-076）。2026-12-26 修订：通知 toast / 侧栏通知标记与会话行进度（ADR-078）。2026-12-28（ADR-079）：左侧栏收为会话/运行两段 + 新建入口，SSH 监控与 SFTP 段移除。
+- [ADR-067：控制台布局收敛——左栏三段、网格下阻塞提示与 toast 回执](decisions/067-sidebar-segments-and-inline-notices.md)：删除底栏与右侧停靠面板；阻塞态改为网格下方内联提示块，回执走窗口级 toast。2026-12-23 修订：运行段去 LANG、转发摘要不开详情浮层；提示块去等待密码与自动重连（ADR-076）。2026-12-26 修订：通知 toast / 侧栏通知标记与会话行进度（ADR-078）。2026-12-28（ADR-079）：左侧栏收为会话/运行两段 + 新建入口，SSH 监控与 SFTP 段移除。2026-12-29（ADR-080）：左栏去段收为纯会话列表，运行信息迁回右侧停靠面板。
 - [ADR-068：进程诊断日志与 panic 报告](decisions/068-crash-diagnostics.md)：`<config>/diagnostics/` 下每次运行独立 app 日志与 panic 报告；hook 直接落盘、带 location/backtrace/日志尾部；libghostty-vt 核心日志经 `SysOption::LOG` 进入同一日志；与 ADR-066 退役的会话输出日志分离；原生崩溃仍由 OS 工件覆盖。2026-12-18 修订：级别控制与行格式以 ADR-075 为准。
 - [ADR-069：Agent 会话恢复与 OSC 7577](decisions/069-agent-session-restore.md)：本地宿主格接入程序自报恢复命令；token/MAC/pid 校验、按会话编号私有落盘、重启后提示确认（默认不自动执行）；Claude/Codex/Grok/OpenCode 的 hook 过渡通道独立落盘、逐工具显式安装，7577 与 hook 按 `captured_at` 取新（时间相同 7577 优先），hook 恢复用基础模板；仅恢复 Agent CLI 自己的 resume 会话，WSL/tmux 后置（2026-12-05 修订：hooks 安装区独立成「Agent hooks」页并按状态先行，见 ADR-071）。
 - [ADR-070：PowerShell 工作目录同步（OSC 7）](decisions/070-powershell-cwd-integration.md)：可选会话级 prompt 包装上报 cwd，不修改 `$PROFILE`；OSC 7 仅在本地会话且设置开启时接收，收到后以它代替 PEB 采样。2026-12-26 修订：ghostty 走核心原生 PWD 回调、与设置无关；设置语义收窄为是否注入提示符包装（ADR-078）。
@@ -111,6 +111,7 @@
 - [ADR-077：SSH 栈迁移到 russh + russh-sftp](decisions/077-ssh-stack-russh.md)：（russh 栈随 ADR-079 整体移除，决策面失效）。
 - [ADR-078：终端核心能力全面原生化](decisions/078-core-native-terminal-capabilities.md)：把 ADR-060 的「原样接入」扩展到输入编码 / 选区 / 搜索 / cwd / 通知类 OSC / 状态导出；胶水判定标准、13 条移除清单与保留清单；ghostty 走 libghostty-vt 原生（KeyEncoder/MouseEncoder/Selection/Search/快照/压缩/动画/无载荷探针由核心原样应答），alacritty 只留最小编码，两后端不再要求一致。修订 ADR-031/050/051/015/039/040/046/049/065/070；应用层同批修订 ADR-022/055/064/067/071/072；进度注记 ADR-060。2026-12-28：Windows OSC 事件的「验收走 SSH 会话」口径随 ADR-079 失效（Windows 本地 ConPTY 不转发 OSC 的平台事实不变）。
 - [ADR-079：移除 SSH/SFTP，聚焦本地终端](decisions/079-remove-ssh-sftp.md)：connections 与 recording crate 出仓、session 的 SSH/SFTP 传输面与全部 SSH/SFTP UI 删除；russh/russh-sftp/tokio/keyring 等依赖出仓（Windows 构建不再需要 NASM 与 MSVC C++）；左侧栏收为两段、死会话直接关闭、Windows 不支持 kitty 图像（原 SSH 通道移除）；遗留 connections.json / known_hosts / 钥匙串条目不迁移、由用户自行清理。
+- [ADR-080：左栏纯会话列表与右侧运行面板](decisions/080-sidebar-sessions-and-right-run-panel.md)：左侧栏去掉「会话 / 运行」段切换、搜索上移；运行面板回到终端区右侧停靠列（默认展开、不持久化、左缘拖宽、窄窗口动态夹取），内容跟随活动标签聚焦格采样，唯一入口 `Ctrl + /`。修订 ADR-028/057/061/067/079。
 
 ## 背景与调研（`context/`）
 

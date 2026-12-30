@@ -61,7 +61,7 @@ actions!([
   CloseSession,
   OpenSettings,
   FocusSidebar,
-  OpenRunPanel,
+  ToggleRunPanel,
   NextSession,
   PrevSession,
   CopySelection,
@@ -176,12 +176,14 @@ static SHORTCUTS: &[ShortcutSpec] = &[
     binding: |k, ctx| KeyBinding::new(k, FocusSidebar, ctx),
   },
   ShortcutSpec {
-    mac: "cmd-shift-m",
-    other: "ctrl-shift-m",
+    // ADR-080：运行面板唯一开合入口，三平台统一 Ctrl+/（macOS 也用 Ctrl，
+    // 不用 Cmd）；应用级，任何非模态焦点可用。
+    mac: "ctrl-/",
+    other: "ctrl-/",
     other_display: AS_BOUND,
-    description: "查看当前会话运行信息",
+    description: "展开/收起运行信息",
     scope: Scope::App,
-    binding: |k, ctx| KeyBinding::new(k, OpenRunPanel, ctx),
+    binding: |k, ctx| KeyBinding::new(k, ToggleRunPanel, ctx),
   },
   ShortcutSpec {
     mac: "cmd-shift-]",
@@ -649,6 +651,22 @@ mod tests {
     descriptions.sort_unstable();
     descriptions.dedup();
     assert_eq!(descriptions.len(), reference.len());
+  }
+
+  /// 运行面板唯一入口 Ctrl+/（ADR-080）：应用级、三平台同一键位；
+  /// 与终端控制键/既有绑定不冲突。
+  #[test]
+  fn run_panel_toggle_binds_ctrl_slash_on_every_platform() {
+    assert_eq!(matched_actions("ctrl-/", &[]), ["ToggleRunPanel"]);
+    assert_eq!(matched_actions("ctrl-/", &[TERMINAL_CONTEXT]), ["ToggleRunPanel"]);
+    assert!(matched_actions("cmd-shift-m", &[]).is_empty(), "旧入口已移除");
+    assert!(matched_actions("ctrl-shift-m", &[]).is_empty(), "旧入口已移除");
+    let row = shortcut_reference()
+      .into_iter()
+      .find(|row| row.description == "展开/收起运行信息")
+      .expect("参考表有运行面板开合");
+    assert_eq!(row.scope, Scope::App);
+    assert_eq!(row.keys, if cfg!(target_os = "macos") { "⌃/" } else { "Ctrl+/" });
   }
 
   /// 临时字号缩放与命令标记导航的五条键位（UX-05）：进参考表、绑在终端

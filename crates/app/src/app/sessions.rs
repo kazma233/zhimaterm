@@ -16,7 +16,7 @@ use zhimaterm_terminal::DEFAULT_SCROLLING_HISTORY;
 
 use super::modals::modal_action;
 use super::trace;
-use super::{MAX_SESSIONS, SidebarSegment, Tab, ZhimaTermApp};
+use super::{MAX_SESSIONS, Tab, ZhimaTermApp};
 
 impl ZhimaTermApp {
   /// 新开一个本地会话标签并切过去：目录继承新开那一刻焦点格的 cwd
@@ -332,21 +332,22 @@ impl ZhimaTermApp {
     }
   }
 
-  /// 切换左侧栏段。离开会话段时焦点回终端。
-  /// 运行段不抢焦点——用户可能只是点开看一眼监控。
-  pub(super) fn set_sidebar_segment(&mut self, segment: SidebarSegment, window: &mut Window, cx: &mut Context<Self>) {
-    if self.sidebar_segment == segment {
-      return;
-    }
-    let previous = self.sidebar_segment;
-    self.sidebar_segment = segment;
-    match segment {
-      // 离开会话段时焦点可能还在搜索框里；它一旦被隐藏，按键不能继续写进
-      // 看不见的输入框，统一交回终端。
-      SidebarSegment::Sessions | SidebarSegment::Run if previous == SidebarSegment::Sessions => {
+  /// 展开/收起右侧运行面板（ADR-080，唯一入口 Ctrl+/）。展开/收起都重新
+  /// 同步采样激活；收起时若焦点落在面板内（探针详情/确认弹层），交回终端，
+  /// 避免焦点落到已卸载的节点。收起同时清掉进行中的拖宽状态——拖宽监听挂在
+  /// 面板子树里，收起后松开事件收不到，残留状态会让再次展开时鼠标移动就改宽度。
+  pub(super) fn toggle_run_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    self.run_panel_open = !self.run_panel_open;
+    if !self.run_panel_open {
+      self.run_panel_resizing = None;
+      let focus_in_panel = self
+        .tabs
+        .get(self.active)
+        .and_then(Tab::focused_view)
+        .is_some_and(|view| view.read(cx).run_panel_holds_focus(window, cx));
+      if focus_in_panel {
         self.focus_terminal(window, cx);
       }
-      _ => {}
     }
     self.sync_run_activation(cx);
     cx.notify();
@@ -376,14 +377,14 @@ impl ZhimaTermApp {
     window.on_next_frame(move |window, cx| window.focus(&focus, cx));
   }
 
-  /// 只有「运行」段且聚焦格的探针需要采样：切段、切会话、切分屏焦点后
-  /// 统一同步。
+  /// 运行面板只对「展开 + 活动标签的聚焦格」起探针采样（ADR-028/080）：
+  /// 切面板开合、切会话、切分屏焦点后统一同步。
   fn sync_run_activation(&mut self, cx: &mut Context<Self>) {
-    let active_run = self.sidebar_segment == SidebarSegment::Run;
     let focused = self.tabs.get(self.active).map(|tab| tab.tree.focused());
     for (tab_index, tab) in self.tabs.iter().enumerate() {
       for (pane, view) in &tab.views {
-        let active = active_run && tab_index == self.active && Some(*pane) == focused;
+        let active =
+          focused.is_some_and(|focused| run_panel_active(self.run_panel_open, tab_index, self.active, *pane, focused));
         view.update(cx, |view, cx| view.set_run_active(active, cx));
       }
     }
@@ -695,6 +696,12 @@ pub(super) fn pane_grid_geometries(
     .collect()
 }
 
+/// 运行面板的采样激活谓词（ADR-080）：面板展开、且该格是活动标签的聚焦格。
+/// 分屏时只有焦点格为真；纯函数便于单测守住「跟随焦点格」口径。
+fn run_panel_active(open: bool, tab_index: usize, active_tab: usize, pane: PaneId, focused_pane: PaneId) -> bool {
+  open && tab_index == active_tab && pane == focused_pane
+}
+
 /// 排序后当前会话的新下标：被拖的会话跟着自己走，跨过它的会话整体偏移一格。
 fn active_after_move(active: usize, from: usize, to: usize) -> usize {
   if active == from {
@@ -833,6 +840,17 @@ mod tests {
     assert_eq!(active_after_cycle(2, 3, 1), Some(0), "末尾向前绕回第一个");
     assert_eq!(active_after_cycle(0, 3, -1), Some(2), "第一个向后绕回末尾");
     assert_eq!(active_after_cycle(1, 3, -1), Some(0));
+  }
+
+  /// 运行面板采样激活（ADR-080）：展开 + 活动标签 + 聚焦格三者同时成立才为真；
+  /// 分屏里焦点换到另一格，旧格立刻停、新格起。
+  #[test]
+  fn run_panel_samples_only_the_focused_pane_of_the_active_tab() {
+    assert!(run_panel_active(true, 0, 0, 1, 1), "展开且活动标签聚焦格");
+    assert!(!run_panel_active(false, 0, 0, 1, 1), "收起不采样");
+    assert!(!run_panel_active(true, 1, 0, 1, 1), "非活动标签不采样");
+    assert!(!run_panel_active(true, 0, 0, 2, 1), "分屏非焦点格不采样");
+    assert!(run_panel_active(true, 0, 0, 2, 2), "分屏焦点换格后新格采样");
   }
 
   /// 非活动标签的格几何由布局纯函数换算（ADR-049 修订）：格区域减侧栏

@@ -32,8 +32,8 @@ use zhimaterm_ui::input::{
 };
 #[cfg(target_os = "macos")]
 use zhimaterm_ui::keys::{
-  CloseSession, FocusSidebar, JumpNextMark, JumpPreviousMark, NewSession, NextSession, OpenRunPanel, OpenSearch,
-  OpenSettings, OpenShortcuts, PrevSession, ShowAbout, SplitDown, SplitRight, ZoomFontIn, ZoomFontOut, ZoomFontReset,
+  CloseSession, FocusSidebar, JumpNextMark, JumpPreviousMark, NewSession, NextSession, OpenSearch, OpenSettings,
+  OpenShortcuts, PrevSession, ShowAbout, SplitDown, SplitRight, ZoomFontIn, ZoomFontOut, ZoomFontReset,
 };
 
 use app::ZhimaTermApp;
@@ -175,7 +175,6 @@ fn set_app_menu(cx: &mut App) {
     ]),
     Menu::new("显示").items([
       MenuItem::action("聚焦会话列表", FocusSidebar),
-      MenuItem::action("运行信息", OpenRunPanel),
       MenuItem::separator(),
       MenuItem::action("下一个会话", NextSession),
       MenuItem::action("上一个会话", PrevSession),

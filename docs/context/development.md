@@ -261,8 +261,8 @@ views/title_bar.rs         窗口顶栏的平台部分（ADR-057）：macOS/Linu
 views/grid.rs              渲染细节：实测格尺寸、命中测试、run 渲染、侧边栏与浮层
 views/terminal_view.rs     单会话视图：会话句柄、画面帧、输入与鼠标手势、IME、搜索条（ADR-015）
 views/panes.rs             标签内分屏（ADR-014）：二分嵌套布局树、比例与分割条、格区域渲染
-views/run_panel.rs         左栏运行段：本地进程探针挂载点与空态（ADR-067）
-views/probe_panel.rs       本地进程探针面板（ADR-028/067）：运行段的进程树与 LISTEN 端口
+views/run_panel.rs         右侧运行面板的空态（不支持探针/未就绪）；面板实体与挂载在 views/probe_panel.rs（ADR-080）
+views/probe_panel.rs       本地进程探针面板（ADR-028/080）：运行面板的进程树与 LISTEN 端口
 views/session_notice.rs    网格下方阻塞提示块：启动中/启动失败/已结束/Agent 恢复（ADR-067/069）
 views/gallery.rs           调试构建的界面组件 gallery（ADR-072）：按钮/图标/状态集中展示
 views/wsl_page.rs          WSL 管理页与模态（ADR-056，仅 Windows）：分发版列表、行操作、
@@ -270,7 +270,7 @@ views/wsl_page.rs          WSL 管理页与模态（ADR-056，仅 Windows）：�
                            外壳只注入「开会话」回调
 views/session_state.rs     会话视图归约：控制事件 × 视图状态 → 效果清单（纯数据与纯决策）
 views/terminal_keys.rs     会话视图的按键裁决：keydown 守卫链与死会话裸键的纯决策
-views/shell.rs             外壳框架部件：侧栏容器、会话行/列表、关闭确认模态（ADR-067 后无底栏）
+views/shell.rs             外壳框架部件：侧栏容器、右侧运行面板容器、会话行/列表、关闭确认模态（ADR-067 后无底栏，ADR-080 右侧面板）
 app/                       应用外壳（ADR-007 修订八按变更轴拆目录）：
   mod.rs                   状态结构、构造、Tab/拖拽类型、浮层薄转发与共享小工具
   sessions.rs              会话/标签/格的创建、分割、激活、关闭、回收与拖拽排序

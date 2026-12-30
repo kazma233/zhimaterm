@@ -204,12 +204,16 @@ pub struct TerminalView {
   editor: EditorChoice,
   /// 本地格的 shell 目标副本：分屏新格跟随本格类型（ADR-021，WSL 即同发行版）
   local_shell: LocalShell,
-  /// 本地进程探针面板（ADR-028）：收到 ProbeReady 时创建；探针句柄在面板实体里
+  /// 本地进程探针句柄（ADR-028）：收到 `ProbeReady` 时存下；运行面板展开
+  /// 且本格是聚焦格时用它在 `probe_panel` 建面板实体（采样起），收起或
+  /// 失焦即销毁面板实体并停采样——探针随面板开合整体销毁与重建。
+  probe_handle: Option<std::sync::Arc<zhimaterm_local::probe::ProbeHandle>>,
+  /// 当前运行面板内容实体：只在 `run_active` 期间存在，见 `set_run_active`。
   probe_panel: Option<gpui::Entity<crate::views::probe_panel::ProbePanelView>>,
   /// 本地默认 Shell 格才有探针：按钮列从首帧就渲染（布局恒定，PTY 列数不因
   /// 事件到达的先后抖动）；WSL 的进程树在 Linux 子系统里，宿主枚举不到
   probe_capable: bool,
-  /// 左侧栏「运行」段当前是否在展示本格：只在宿主格驱动探针采样启停。
+  /// 运行面板（ADR-080）当前是否在展示本格：只在宿主格驱动探针采样启停。
   run_active: bool,
   /// 前台进程探针（关闭二次确认）：收到 ForegroundProbeReady 时存下，点击
   /// 关闭那一刻同步查询 shell 前台是否有子程序——无轮询、不占 worker
@@ -372,6 +376,7 @@ impl TerminalView {
       confirm_open: None,
       editor: EditorChoice::System,
       local_shell,
+      probe_handle: None,
       probe_panel: None,
       probe_capable,
       run_active: false,
@@ -546,17 +551,35 @@ impl TerminalView {
     }
   }
 
-  /// 左侧栏「运行」段是否正在展示本格：本地探针按它起停采样
-  /// （ADR-028 的空闲零唤醒约束不变）。
+  /// 运行面板是否正在展示本格：只在宿主格驱动探针采样启停。
+  /// 展开且聚焦时按需创建面板实体并起采样；收起或失焦即销毁面板实体
+  /// （ADR-080 修订：收起等于关闭探针——不采样，界面状态整体销毁），
+  /// 再次展开从 `probe_handle` 重新建一个干净的面板。
   pub(crate) fn set_run_active(&mut self, active: bool, cx: &mut Context<Self>) {
     if self.run_active == active {
       return;
     }
     self.run_active = active;
-    if let Some(panel) = self.probe_panel.clone() {
-      panel.update(cx, |panel, cx| panel.set_active(active, cx));
+    if active {
+      self.ensure_probe_panel(cx);
+    } else if let Some(panel) = self.probe_panel.take() {
+      panel.update(cx, |panel, cx| panel.set_active(false, cx));
     }
     cx.notify();
+  }
+
+  /// 按需创建探针面板实体：句柄未到（ProbeReady 未发生）时不建。
+  fn ensure_probe_panel(&mut self, cx: &mut Context<Self>) {
+    if !self.run_active || self.probe_panel.is_some() {
+      return;
+    }
+    let Some(handle) = self.probe_handle.clone() else {
+      return;
+    };
+    let font = font::terminal_font(&self.font.family);
+    let panel = cx.new(|cx| crate::views::probe_panel::ProbePanelView::new(handle, font, cx));
+    panel.update(cx, |panel, cx| panel.set_active(true, cx));
+    self.probe_panel = Some(panel);
   }
 
   /// 会话事件循环：帧与控制事件到达即更新视图。
@@ -953,14 +976,12 @@ impl TerminalView {
       }
       SessionEvent::Control(control) => match control {
         ControlEvent::ProbeReady(handle) => {
-          // 探针面板实体自己持有句柄：开面板起采样、收面板停采样，
-          // 会话关闭时实体随格销毁，采样线程随之回收
-          let font = font::terminal_font(&self.font.family);
-          let panel = cx.new(|cx| crate::views::probe_panel::ProbePanelView::new(handle, font, cx));
+          // 句柄由视图存着；面板实体按需创建（运行面板展开且本格聚焦时才建），
+          // 收起即销毁并停采样，采样线程随之回收
+          self.probe_handle = Some(std::sync::Arc::new(handle));
           if self.run_active {
-            panel.update(cx, |panel, cx| panel.set_active(true, cx));
+            self.ensure_probe_panel(cx);
           }
-          self.probe_panel = Some(panel);
         }
         ControlEvent::ForegroundProbeReady(probe) => {
           // 只存句柄不渲染：关闭确认在用户点击那一刻才查询它
@@ -2118,7 +2139,15 @@ impl TerminalView {
     None
   }
 
-  /// 左侧栏「运行」段：本地进程探针与空态。
+  /// 运行面板内的探针详情/确认弹层是否持焦（收起面板时据此归还焦点）。
+  pub(crate) fn run_panel_holds_focus(&self, window: &Window, cx: &App) -> bool {
+    self
+      .probe_panel
+      .as_ref()
+      .is_some_and(|panel| panel.read(cx).holds_focus(window, cx))
+  }
+
+  /// 右侧运行面板（ADR-080）：本地进程探针与空态。
   pub(crate) fn render_run_panel(
     &self,
     tokens: &zhimaterm_ui::theme::UiTokens,
@@ -2139,7 +2168,7 @@ impl TerminalView {
   }
 
   /// 主区容器：终端网格面与全部浮层（搜索条、文件路径确认）的宿主。
-  /// 进程探针面板在左侧栏，不占用终端宽度。
+  /// 运行面板在终端区右侧停靠列（ADR-080），不占用网格。
   fn render_main_area(&self, tokens: &zhimaterm_ui::theme::UiTokens, cx: &mut Context<Self>) -> gpui::Div {
     div()
       .flex_1()

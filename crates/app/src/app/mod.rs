@@ -1,4 +1,4 @@
-//! 应用外壳：窗口顶栏（ADR-057）+ 左侧会话栏 + 当前标签的终端区域。
+//! 应用外壳：窗口顶栏（ADR-057）+ 左侧会话栏 + 当前标签的终端区域 + 右侧运行面板（ADR-080）。
 //!
 //! 每个标签持有若干分屏格（ADR-014），每格是独立的 `TerminalView` 实体
 //! （各自持有 worker 与画面帧）；这里只负责标签与格的创建、分割、切换、
@@ -42,15 +42,6 @@ use self::sessions::REAP_INTERVAL_MS;
 /// 一次最多保留的标签数：侧边栏是多会话入口，这里只防住失控增长。
 /// 每标签的格数上限在 `panes`（ADR-014）。
 pub(super) const MAX_SESSIONS: usize = 32;
-
-/// 左侧栏的两个段：会话列表、当前会话的运行信息（本地进程）。
-/// 两个段共用同一条宽度，切换不改变终端列数。
-#[derive(Clone, Copy, PartialEq, Eq, Default)]
-pub(super) enum SidebarSegment {
-  #[default]
-  Sessions,
-  Run,
-}
 
 /// 一个标签：分屏布局树 + 格到会话视图的映射。
 struct Tab {
@@ -120,8 +111,12 @@ pub struct ZhimaTermApp {
   initial_focus_pending: bool,
   /// 会话栏当前宽度（拖右缘手柄调整，范围见 shell::SIDEBAR_*）
   sidebar_width: f32,
-  /// 左侧栏当前段（会话 / 运行）
-  sidebar_segment: SidebarSegment,
+  /// 右侧运行面板是否展开（ADR-080）：默认展开、不持久化；只由 Ctrl+/ 开合
+  run_panel_open: bool,
+  /// 右侧运行面板期望宽度（拖左缘手柄调整，范围见 shell::RUN_PANEL_*）
+  run_panel_width: f32,
+  /// 运行面板宽度拖拽中：（按下时指针 x，按下时宽度）
+  run_panel_resizing: Option<(f32, f32)>,
   /// 会话栏宽度拖拽中：（按下时指针 x，按下时宽度）
   sidebar_resizing: Option<(f32, f32)>,
   /// 侧栏会话列表的键盘焦点：⌘⇧E 聚焦，↑↓ 切换会话，Enter/Esc 回终端
@@ -247,7 +242,9 @@ impl ZhimaTermApp {
       created: 0,
       initial_focus_pending: true,
       sidebar_width: shell::SIDEBAR_DEFAULT_WIDTH,
-      sidebar_segment: SidebarSegment::Sessions,
+      run_panel_open: true,
+      run_panel_width: shell::RUN_PANEL_DEFAULT_WIDTH,
+      run_panel_resizing: None,
       sidebar_resizing: None,
       sidebar_focus: cx.focus_handle(),
       sidebar_menu: None,

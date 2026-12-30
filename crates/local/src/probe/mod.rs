@@ -4,8 +4,9 @@
 //! 「全量进程表 + LISTEN socket 表 + 结束进程」，树构建、树内过滤与端口合并在
 //! 这一处装配——口径只在一处维护。WSL 会话不在覆盖范围（V1 决策，见 ADR-028）。
 //!
-//! 生命周期是「开即采、关即停」：采样线程由 [`ProbeHandle::start`] 按运行段创建、
-//! 收起即退出，空闲本地格不挂常驻轮询源（worker 的零唤醒原则不被破坏）。失败语义：
+//! 生命周期是「开即采、关即停」：采样线程由 [`ProbeHandle::start`] 按运行面板
+//! 展开且本格为活动标签聚焦格时创建、收起或切走即退出，空闲本地格不挂常驻轮询源
+//! （worker 的零唤醒原则不被破坏）。失败语义：
 //! 连续多次采集失败才判终态，单次失败重试，终端会话不受影响。
 
 use std::collections::HashSet;
@@ -223,7 +224,7 @@ fn merge_ports(mut sockets: Vec<ListeningSocket>) -> Vec<ProbePort> {
   ports
 }
 
-/// pump -> UI 的探针事件。通道按运行段创建：收起面板即关闭。
+/// pump -> UI 的探针事件。通道按采样运行段创建：收起面板即关闭。
 pub enum ProbeEvent {
   Sample(ProbeSample),
   Failed(String),
@@ -242,7 +243,7 @@ impl ProbeEvents {
 /// （先停旧段再起新段），Drop 时停掉在跑的段——会话关闭后线程不应残留。
 pub struct ProbeHandle {
   root_pid: u32,
-  /// 当前运行段的继续旗标：置 false 请求线程退出；None = 没有线程在跑
+  /// 当前采样运行段的继续旗标：置 false 请求线程退出；None = 没有线程在跑
   running: Mutex<Option<Arc<AtomicBool>>>,
 }
 
@@ -254,7 +255,7 @@ impl ProbeHandle {
     }
   }
 
-  /// 起一个采样运行段，返回这段的事件流。旧段（若有）就地停止。
+  /// 起一个采样采样运行段，返回这段的事件流。旧段（若有）就地停止。
   pub fn start(&self) -> ProbeEvents {
     self.stop();
     let running = Arc::new(AtomicBool::new(true));
@@ -268,7 +269,7 @@ impl ProbeHandle {
     ProbeEvents(receiver)
   }
 
-  /// 停当前运行段（若有）：线程在一个睡眠分片内自行退出。
+  /// 停当前采样运行段（若有）：线程在一个睡眠分片内自行退出。
   pub fn stop(&self) {
     if let Some(running) = self.running.lock().unwrap().take() {
       running.store(false, Ordering::Relaxed);
@@ -334,7 +335,7 @@ fn collect_sample(root_pid: u32) -> Result<ProbeSample> {
   })
 }
 
-/// 一个采样运行段：周期采集直到运行旗标落下或通道关闭。
+/// 一个采样采样运行段：周期采集直到运行旗标落下或通道关闭。
 fn run_segment(root_pid: u32, running: Arc<AtomicBool>, sender: smol::channel::Sender<ProbeEvent>) {
   let mut failures = 0;
   loop {
@@ -535,7 +536,7 @@ mod tests {
     assert_eq!(display_name("node.exe", &argv), "pi.js");
   }
 
-  /// 运行段启停：start 后一个周期内样本到达；stop 后线程在一个睡眠分片内
+  /// 采样运行段启停：start 后一个周期内样本到达；stop 后线程在一个睡眠分片内
   /// 退出并关闭通道——不再有样本，recv 返回 None 而非等到超时。
   /// 根用测试进程自身：树只含自己，三平台都采得到。
   #[test]

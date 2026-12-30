@@ -17,17 +17,25 @@ use crate::workspace::SplitAxis;
 use zhimaterm_ui::font;
 use zhimaterm_ui::icon;
 use zhimaterm_ui::keys::{
-  CloseSession, FocusSidebar, NewSession, NextSession, OpenGallery, OpenRunPanel, OpenSearch, OpenSettings,
-  OpenShortcuts, PrevSession, ShowAbout, SplitDown, SplitRight,
+  CloseSession, FocusSidebar, NewSession, NextSession, OpenGallery, OpenSearch, OpenSettings, OpenShortcuts,
+  PrevSession, ShowAbout, SplitDown, SplitRight, ToggleRunPanel,
 };
 use zhimaterm_ui::menu;
 use zhimaterm_ui::overlay::{KeyHandling, overlay_host};
 use zhimaterm_ui::text;
-use zhimaterm_ui::{panel, radius, space, ui_rems};
+use zhimaterm_ui::{panel, space, ui_rems};
 
 use super::modals::theme_picker_actions;
 use super::trace;
-use super::{SidebarSegment, Tab, ZhimaTermApp};
+use super::{Tab, ZhimaTermApp};
+
+/// 可拖宽手柄的两侧（ADR-080）：左侧栏右缘与右侧运行面板左缘共用一套
+/// 拖拽换算与全局监听装配，只有宽度状态与夹取规则不同。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ResizeHandle {
+  Sidebar,
+  RunPanel,
+}
 
 /// 会话行的拖拽载荷：落点行的 `on_drop` 从它读起点下标，幻影按它画一行快照。
 /// 换位本身不在这里——顺序归 `ZhimaTermApp::drop_session`。
@@ -91,12 +99,45 @@ impl ZhimaTermApp {
     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
   }
 
-  // 侧栏调宽：手柄在右缘，指针偏移即宽度偏移，夹在允许范围内。
-  fn resize_sidebar_to(&mut self, x: f32, cx: &mut Context<Self>) {
-    if let Some((start_x, start_width)) = self.sidebar_resizing {
-      self.sidebar_width = (start_width + x - start_x).clamp(shell::SIDEBAR_MIN_WIDTH, shell::SIDEBAR_MAX_WIDTH);
-      cx.notify();
+  /// 按下拖宽手柄：记录起点与当前宽度并立即请求重绘。拖拽监听只挂在
+  /// 「正在拖拽」时的元素树里、随下一帧 paint 才注册；按下不请求帧的话，
+  /// 要等到别的重绘（光标闪烁、探针采样）才挂上，表现为按住要等一下才跟手
+  /// （ADR-080）。
+  pub(super) fn begin_handle_drag(&mut self, handle: ResizeHandle, x: f32, cx: &mut Context<Self>) {
+    match handle {
+      ResizeHandle::Sidebar => self.sidebar_resizing = Some((x, self.sidebar_width)),
+      ResizeHandle::RunPanel => self.run_panel_resizing = Some((x, self.run_panel_width)),
     }
+    cx.notify();
+  }
+
+  /// 拖宽手柄移动：按手柄所属侧换算新宽度，上限随视口收紧（ADR-080）。
+  pub(super) fn drag_handle_to(&mut self, handle: ResizeHandle, x: f32, viewport_width: f32, cx: &mut Context<Self>) {
+    match handle {
+      ResizeHandle::Sidebar => {
+        if let Some((start_x, start_width)) = self.sidebar_resizing {
+          self.sidebar_width =
+            shell::resize_sidebar_width(start_width, start_x, x, viewport_width, self.run_panel_open);
+          cx.notify();
+        }
+      }
+      ResizeHandle::RunPanel => {
+        if let Some((start_x, start_width)) = self.run_panel_resizing {
+          let max_width = shell::max_run_panel_width(viewport_width, self.sidebar_width);
+          self.run_panel_width = shell::resize_run_panel_width(start_width, start_x, x, max_width);
+          cx.notify();
+        }
+      }
+    }
+  }
+
+  /// 松开手柄：结束对应侧的拖拽状态。
+  pub(super) fn finish_handle_drag(&mut self, handle: ResizeHandle, cx: &mut Context<Self>) {
+    match handle {
+      ResizeHandle::Sidebar => self.sidebar_resizing = None,
+      ResizeHandle::RunPanel => self.run_panel_resizing = None,
+    }
+    cx.notify();
   }
 
   // 侧栏会话行的右键（ADR-023/047）：在指针处弹菜单，不切换活动标签——
@@ -452,60 +493,9 @@ impl Render for ZhimaTermApp {
       window,
       cx,
     );
-    // 侧栏顶部：会话 / 运行两段切换 + 新建入口。段与入口
-    // 始终可见——进入工具段后会话列表被替换，新建入口不能跟着消失。
+    // 左侧栏顶部动作行（ADR-057 修订，ADR-080）：搜索框 + WSL/本地新建入口。
+    // 左栏已去掉「会话 / 运行」段切换，搜索框因此上移到侧栏最顶部。
     let focused_view = self.tabs.get(self.active).and_then(Tab::focused_view).cloned();
-    let selected = self.sidebar_segment;
-    let mut segments = div()
-      .flex_none()
-      .flex()
-      .items_center()
-      .p(ui_rems(space::XXS))
-      .gap(ui_rems(space::XXS))
-      .rounded(ui_rems(radius::CONTROL_LG))
-      .bg(gpui::rgb(tokens.bg_row));
-    for (value, label, badge) in [
-      (SidebarSegment::Sessions, "会话", false),
-      (SidebarSegment::Run, "运行", false),
-    ] {
-      let active = selected == value;
-      segments = segments.child(
-        panel::clickable(
-          &tokens,
-          label,
-          cx.listener(move |this, _, window, cx| this.set_sidebar_segment(value, window, cx)),
-        )
-        .role(Role::RadioButton)
-        .aria_label(label)
-        .aria_selected(active)
-        .px(ui_rems(space::MD))
-        .py(ui_rems(space::XXS))
-        .rounded(ui_rems(radius::CONTROL))
-        .text_size(ui_rems(text::META))
-        .flex()
-        .items_center()
-        .gap(ui_rems(space::XS))
-        .when(active, |segment| {
-          segment
-            .bg(gpui::rgb(tokens.bg_accent))
-            .text_color(gpui::rgb(tokens.fg_on_accent))
-        })
-        .when(!active, |segment| {
-          segment
-            .text_color(gpui::rgb(tokens.fg_secondary))
-            .hover(|style| style.bg(gpui::rgb(tokens.bg_hover)))
-        })
-        .child(label)
-        .children(badge.then(|| {
-          div()
-            .flex_none()
-            .w(px(6.))
-            .h(px(6.))
-            .rounded(px(3.))
-            .bg(gpui::rgb(tokens.warn))
-        })),
-      );
-    }
     let mut sidebar_header = div()
       .flex()
       .items_center()
@@ -514,8 +504,14 @@ impl Render for ZhimaTermApp {
       .py(ui_rems(space::XS))
       .border_b_1()
       .border_color(gpui::rgb(tokens.border_subtle))
-      .child(segments)
-      .child(div().flex_1());
+      .child(
+        div()
+          .flex_1()
+          .min_w(px(0.))
+          .flex()
+          .flex_col()
+          .child(self.session_search.clone()),
+      );
     #[cfg(windows)]
     {
       // WSL 与本地同形（同一控制台图形），以主题 accent 强调色区分
@@ -537,39 +533,62 @@ impl Render for ZhimaTermApp {
       cx,
     ));
 
+    let viewport_width = f32::from(window.viewport_size().width);
+    // 侧栏有效宽度：视口或运行面板开合变化后，已保存的宽度可能超出当前上限
+    // （如窄窗口下打开面板），渲染时同样按上限收紧（ADR-080）。
+    let sidebar_effective_width = self
+      .sidebar_width
+      .min(shell::max_sidebar_width(viewport_width, self.run_panel_open));
+    // 两侧调宽手柄共用同一条全局拖拽监听：侧栏与运行面板不会同时拖，抽出
+    // 一个工厂避免两份重复的监听装配（ADR-080）。
+    let resize_listeners = |resizing: bool, handle: ResizeHandle| -> Option<gpui::AnyElement> {
+      resizing.then(|| {
+        let app = cx.entity();
+        let app_on_up = app.clone();
+        zhimaterm_ui::canvas::mouse_listener_canvas(
+          move |event, window, cx| {
+            let x = f32::from(event.position.x);
+            let viewport_width = f32::from(window.viewport_size().width);
+            app.update(cx, |this, cx| this.drag_handle_to(handle, x, viewport_width, cx));
+          },
+          move |_, _, cx| {
+            app_on_up.update(cx, |this, cx| this.finish_handle_drag(handle, cx));
+          },
+        )
+      })
+    };
     // 侧栏调宽期间挂全局监听：松开才算结束
-    let sidebar_resize_listeners = self.sidebar_resizing.is_some().then(|| {
-      let app = cx.entity();
-      let app_on_up = app.clone();
-      zhimaterm_ui::canvas::mouse_listener_canvas(
-        move |event, _, cx| {
-          let x = f32::from(event.position.x);
-          app.update(cx, |this, cx| this.resize_sidebar_to(x, cx));
-        },
-        move |_, _, cx| {
-          app_on_up.update(cx, |this, cx| {
-            this.sidebar_resizing = None;
-            cx.notify();
-          });
-        },
+    let sidebar_resize_listeners = resize_listeners(self.sidebar_resizing.is_some(), ResizeHandle::Sidebar);
+
+    // 右侧运行面板（ADR-080）：展开时贴终端区右缘、终端让宽；内容跟随
+    // 活动标签的聚焦格（分屏时焦点在哪格就显示哪格）。宽度按窄窗口动态夹取，
+    // 拖拽期间挂全局监听（与侧栏调宽同一模式）。
+    let run_panel_resize_listeners = resize_listeners(self.run_panel_resizing.is_some(), ResizeHandle::RunPanel);
+    let run_panel_effective_width =
+      shell::effective_run_panel_width(self.run_panel_width, viewport_width, sidebar_effective_width);
+    let run_panel = self.run_panel_open.then(|| {
+      let content = match focused_view.as_ref() {
+        Some(view) => view.update(cx, |view, cx| view.render_run_panel(&tokens, cx)),
+        None => {
+          crate::views::run_panel::empty(&tokens, "没有活动会话", "打开或切换一个会话后再看运行信息").into_any_element()
+        }
+      };
+      shell::render_run_panel(
+        &tokens,
+        content,
+        run_panel_effective_width,
+        cx.listener(|this, event: &MouseDownEvent, _, cx| {
+          cx.stop_propagation();
+          this.begin_handle_drag(ResizeHandle::RunPanel, f32::from(event.position.x), cx);
+        }),
       )
+      .children(run_panel_resize_listeners)
     });
 
-    // 侧栏当前段的内容：会话列表 / 当前格运行信息。
-    let sidebar_content = match self.sidebar_segment {
-      SidebarSegment::Sessions => shell::render_session_list(
-        &tokens,
-        self.session_search.clone().into_any_element(),
-        self.workspace_error.as_deref(),
-        rows,
-        &self.sidebar_focus,
-      )
-      .into_any_element(),
-      SidebarSegment::Run => match focused_view.as_ref() {
-        Some(view) => view.update(cx, |view, cx| view.render_run_panel(&tokens, cx)),
-        None => sidebar_empty(&tokens, "没有活动会话", "打开或切换一个会话后再看运行信息").into_any_element(),
-      },
-    };
+    // 左侧栏内容：工作区错误 + 会话列表（搜索框已上移到动作行）。
+    let sidebar_content =
+      shell::render_session_list(&tokens, self.workspace_error.as_deref(), rows, &self.sidebar_focus)
+        .into_any_element();
 
     div()
       // relative：全窗覆盖件（边缘缩放命中带等）以根为定位基准
@@ -614,13 +633,12 @@ impl Render for ZhimaTermApp {
       }))
       .on_action(cx.listener(|this, _: &FocusSidebar, window, cx| {
         if overlay_host(cx).read(cx).is_empty() {
-          this.set_sidebar_segment(SidebarSegment::Sessions, window, cx);
           window.focus(&this.sidebar_focus, cx);
         }
       }))
-      .on_action(cx.listener(|this, _: &OpenRunPanel, window, cx| {
-        if overlay_host(cx).read(cx).is_empty() {
-          this.set_sidebar_segment(SidebarSegment::Run, window, cx);
+      .on_action(cx.listener(|this, _: &ToggleRunPanel, window, cx| {
+        if overlay_host(cx).read(cx).is_empty() && !this.theme_picker.is_open() && this.sidebar_menu.is_none() {
+          this.toggle_run_panel(window, cx);
         }
       }))
       .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
@@ -668,7 +686,7 @@ impl Render for ZhimaTermApp {
       .on_action(cx.listener(|this, _: &SplitDown, window, cx| {
         this.split_focused(SplitAxis::Stacked, window, cx);
       }))
-      // 纵向骨架（ADR-057）：顶栏常驻，下面是侧栏 + 终端区
+      // 纵向骨架（ADR-057，ADR-080）：顶栏常驻，下面是侧栏 + 终端区 + 右侧运行面板
       .child(title_bar)
       .child(
         div()
@@ -680,10 +698,10 @@ impl Render for ZhimaTermApp {
               &tokens,
               sidebar_header,
               sidebar_content,
-              self.sidebar_width,
+              sidebar_effective_width,
               cx.listener(|this, event: &MouseDownEvent, _, cx| {
                 cx.stop_propagation();
-                this.sidebar_resizing = Some((f32::from(event.position.x), this.sidebar_width));
+                this.begin_handle_drag(ResizeHandle::Sidebar, f32::from(event.position.x), cx);
               }),
             )
             .on_key_down(
@@ -691,7 +709,8 @@ impl Render for ZhimaTermApp {
             )
             .children(sidebar_resize_listeners)
           })
-          .child(div().flex_1().min_w(px(0.)).h_full().children(active_view)),
+          .child(div().flex_1().min_w(px(0.)).h_full().children(active_view))
+          .children(run_panel),
       )
       // 侧栏右键菜单的遮罩与浮层：在侧栏与终端区之上、浮层栈之下
       .children(sidebar_menu)
@@ -727,32 +746,6 @@ impl Render for ZhimaTermApp {
       // Server 装饰）内部短路为空壳
       .child(title_bar::render_resize_edges(window))
   }
-}
-
-/// 运行段在会话类型不支持或面板未就绪时的空态。
-fn sidebar_empty(tokens: &zhimaterm_ui::theme::UiTokens, title: &str, note: &str) -> gpui::Div {
-  div()
-    .flex_1()
-    .h_full()
-    .flex()
-    .flex_col()
-    .items_center()
-    .justify_center()
-    .gap(px(4.))
-    .px(px(16.))
-    .child(
-      div()
-        .text_size(ui_rems(text::BODY))
-        .text_color(gpui::rgb(tokens.fg_muted))
-        .child(title.to_owned()),
-    )
-    .child(
-      div()
-        .text_size(ui_rems(text::META))
-        .text_color(gpui::rgb(tokens.fg_faint))
-        .text_center()
-        .child(note.to_owned()),
-    )
 }
 
 /// 活动标签聚焦格的标题（窗口标题的默认来源）。
