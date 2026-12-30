@@ -2,7 +2,7 @@
 //!
 //! 测试用 `ZHIMATERM_CONFIG_DIR` 指到临时目录，避免碰真实配置。
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result};
 
@@ -33,6 +33,76 @@ pub fn home_dir() -> Option<PathBuf> {
   std::env::var_os("HOME")
     .or_else(|| std::env::var_os("USERPROFILE"))
     .map(PathBuf::from)
+}
+
+/// 文本开头的 home 前缀按组件边界缩写为 `~`（ADR-053）：侧栏工作目录与本地
+/// 进程探针的命令行/可执行路径共用这一种写法。home 是 `/Users/tester` 时，
+/// `/Users/tester`、`/Users/tester/owner` 缩写为 `~`、`~/owner`；`/Users/tester2`
+/// 不是 home 子路径，原样返回。Windows 路径大小写不敏感且两种分隔符等价，
+/// 缩写后保留原文的分隔符形态（`~\owner` 或 `~/owner`）。home 缺失或为根
+/// 目录（`/`、`C:\`）时不缩写。
+pub fn abbreviate_home_prefix(text: &str, home: Option<&Path>) -> String {
+  let Some(home) = home else {
+    return text.to_owned();
+  };
+  if !home
+    .components()
+    .any(|component| matches!(component, Component::Normal(_)))
+  {
+    return text.to_owned();
+  }
+  let home_text = home.to_string_lossy();
+  let home_text = home_text.trim_end_matches(std::path::is_separator);
+  if home_text.is_empty() {
+    return text.to_owned();
+  }
+  let home_chars = home_text.chars().count();
+  let split = match text.char_indices().nth(home_chars) {
+    Some((index, _)) => index,
+    None if text.chars().count() == home_chars => text.len(),
+    None => return text.to_owned(),
+  };
+  let prefix = &text[..split];
+  let prefix_matches = if cfg!(windows) {
+    prefix_matches_home(prefix, home_text)
+  } else {
+    prefix == home_text
+  };
+  if !prefix_matches {
+    return text.to_owned();
+  }
+  let rest = &text[split..];
+  if rest.is_empty() {
+    "~".to_owned()
+  } else if rest.chars().next().is_some_and(std::path::is_separator) {
+    format!("~{rest}")
+  } else {
+    text.to_owned()
+  }
+}
+
+/// Windows 路径前缀比较：大小写不敏感，两种分隔符视作同一种（`C:\Users`
+/// 与 `c:/users` 是同一目录）。
+#[cfg(windows)]
+fn prefix_matches_home(prefix: &str, home: &str) -> bool {
+  let normalize = |text: &str| {
+    text
+      .chars()
+      .map(|character| {
+        if std::path::is_separator(character) {
+          '/'
+        } else {
+          character
+        }
+      })
+      .collect::<String>()
+  };
+  normalize(prefix).eq_ignore_ascii_case(&normalize(home))
+}
+
+#[cfg(not(windows))]
+fn prefix_matches_home(prefix: &str, home: &str) -> bool {
+  prefix == home
 }
 
 /// 本地格滚动回滚的持久化目录（ADR-039）：每格一个 `<会话编号>.log`。
@@ -258,6 +328,61 @@ mod tests {
     let path = temp_dir("parents").join("nested/deeper/connections.json");
     write_atomic(&path, b"items").expect("父目录自动创建");
     assert_eq!(std::fs::read(&path).unwrap(), b"items");
+  }
+
+  /// home 前缀缩写（ADR-053）：侧栏工作目录与探针命令行/路径共用；只按组件
+  /// 边界缩写，前缀相同但不是 home 子路径的（`/Users/tester2`）原样；home
+  /// 缺失或为根目录时不缩写。
+  #[test]
+  fn abbreviate_home_prefix_respects_component_boundaries() {
+    let (home, sub, foreign, other) = if cfg!(windows) {
+      (
+        Path::new(r"C:\Users\tester"),
+        Path::new(r"C:\Users\tester\owner\zhimaterm"),
+        Path::new(r"C:\Users\tester2"),
+        Path::new(r"C:\tmp"),
+      )
+    } else {
+      (
+        Path::new("/Users/tester"),
+        Path::new("/Users/tester/owner/zhimaterm"),
+        Path::new("/Users/tester2"),
+        Path::new("/tmp"),
+      )
+    };
+    let sep = std::path::MAIN_SEPARATOR;
+    assert_eq!(
+      super::abbreviate_home_prefix(&home.display().to_string(), Some(home)),
+      "~"
+    );
+    assert_eq!(
+      super::abbreviate_home_prefix(&sub.display().to_string(), Some(home)),
+      format!("~{sep}owner{sep}zhimaterm")
+    );
+    assert_eq!(
+      super::abbreviate_home_prefix(&foreign.display().to_string(), Some(home)),
+      foreign.display().to_string()
+    );
+    assert_eq!(
+      super::abbreviate_home_prefix(&other.display().to_string(), Some(home)),
+      other.display().to_string()
+    );
+    assert_eq!(
+      super::abbreviate_home_prefix("/Users/tester/proj", None),
+      "/Users/tester/proj",
+      "home 未知时原样"
+    );
+    assert_eq!(
+      super::abbreviate_home_prefix("/tmp/x", Some(Path::new("/"))),
+      "/tmp/x",
+      "根目录作 home 不缩写"
+    );
+    #[cfg(windows)]
+    assert_eq!(
+      super::abbreviate_home_prefix(r"c:/users/TESTER/owner", Some(home)),
+      r"~/owner",
+      "Windows 分隔符与大小写不敏感"
+    );
   }
 
   /// 带 BOM 的手编文件（记事本/PowerShell 5.1 的 UTF-8 产物）要能解析。

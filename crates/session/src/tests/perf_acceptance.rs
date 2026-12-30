@@ -184,7 +184,7 @@ fn child_process_count() -> usize {
 /// 当前进程打开的文件描述符数。Linux 读 /proc/self/fd，macOS 的 /dev/fd 等价。
 #[cfg(unix)]
 fn open_fd_count() -> usize {
-  let dir = if Path::new("/proc/self/fd").is_dir() {
+  let dir = if std::path::Path::new("/proc/self/fd").is_dir() {
     "/proc/self/fd"
   } else {
     "/dev/fd"

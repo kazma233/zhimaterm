@@ -274,9 +274,14 @@ fn close_random_fds() {
       })
       .collect();
     for fd in fds {
-      // SAFETY: fd 来自 /dev/fd 枚举，是本进程持有的大于 2 的描述符；
-      // exec 会让未关闭的描述符按 CLOEXEC 决定去留，此处关闭失败无害。
-      unsafe { libc::close(fd) };
+      // 只关闭「会被继承」的描述符（未设 FD_CLOEXEC）：std 的 exec 错误回报
+      // 管道本身是 CLOEXEC 的，误关会让 spawn 误报成功、exec 失败静默成
+      // 子进程立刻退出。
+      // SAFETY: fd 来自 /dev/fd 枚举，是本进程持有的大于 2 的描述符。
+      let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+      if flags >= 0 && flags & libc::FD_CLOEXEC == 0 {
+        unsafe { libc::close(fd) };
+      }
     }
   }
 }

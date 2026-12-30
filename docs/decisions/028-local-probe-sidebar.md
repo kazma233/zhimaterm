@@ -183,3 +183,24 @@ WSLENV 注入会话标记定位 shell),实现成本约等于再加半个平台�
 时随焦点格切换；开合入口只有 `Ctrl + /`。右侧面板仍是常规 flex 子元素、终端让宽。
 实施细化：收起面板即销毁面板实体并停采样，展开时从 `ProbeHandle` 重建；面板
 宽度上限取当前视口允许值，进程列表用 gpui 虚拟化 `list`。
+
+## 修订注记（2026-12-30，长路径与端口行布局修复）
+
+未改数据采集口径，只修渲染层两处表现：
+
+- **虚拟列表项根必须写满宽度**：gpui `list` 以 MaxContent 语义测量每项的根元素，
+  flex 根（进程行、端口行、端口小节标题）不写 `w_full` 会缩成内容宽，后果是
+  hover / 选中背景只盖住文字、分隔线只到文字右侧、行右半空白处点不到，长命令
+  行也拿不到可用宽度做省略。三项根统一 `w_full`。
+- **端口小节标题的上下间距用 padding**：根上的 `margin` 不计入列表项高度，
+  下方端口行会压掉标题下半截（截图里「监听端口 · 1」被切掉一半）；改为 padding
+  后由同一项高度包住。端口行的绑定地址加 `whitespace_nowrap`，不再随宽度折行。
+- **长命令行/可执行路径展示**：home 前缀按词缩写为 `~`（与侧栏工作目录同一
+  实现 `zhimaterm_base::config_paths::abbreviate_home_prefix`，侧栏、设置页与
+  探针共用一种写法），超宽用 `text_ellipsis_middle` 保留首尾、省略中段；副行
+  挂限宽 tooltip 读完整原文（详情弹层仍可复制整段）。
+- **进程行与端口行右侧空白可点**：整行都是点击目标。
+- **回归测试**：`rows_fill_the_panel_width_and_click_anywhere_on_the_row`
+  （真实窗口断言进程行/端口行/小节标题宽 400、标题与端口行不重叠、点右侧空白
+  打开详情）与 `command_abbreviates_home_prefixes_per_word`、
+  `abbreviate_home_prefix_respects_component_boundaries`。

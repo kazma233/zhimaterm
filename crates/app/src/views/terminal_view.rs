@@ -2404,45 +2404,11 @@ fn top_row_is_prompt(marks: &[session::CommandMark], snapshot: &TerminalSnapshot
 /// （home 本身就是 `~`，其余段用平台分隔符接上——Unix `~/x`、Windows
 /// `~\x`，避免混排）；非 home 路径原样（Windows 自然带 `C:\` 盘符）；
 /// home 拿不到（`HOME`/`USERPROFILE` 都未设）时同样原样。
-/// 设置模态 Agent hooks 页的配置文件路径用同一显示（ADR-071），全应用只有
-/// 这一种「把 home 缩写成 `~`」的写法。
+/// 设置模态 Agent hooks 页的配置文件路径与探针面板的命令行/路径用同一
+/// 写法（[`zhimaterm_base::config_paths::abbreviate_home_prefix`]），全应用
+/// 只有这一种「把 home 缩写成 `~`」的写法。
 pub(crate) fn sidebar_cwd(cwd: &std::path::Path, home: Option<&std::path::Path>) -> String {
-  match home.and_then(|home| home_abbrev(cwd, home)) {
-    Some(abbrev) => abbrev,
-    None => cwd.display().to_string(),
-  }
-}
-
-/// cwd 在 home 子树内的 `~` 缩写；None = 不在（调用方原样显示）。
-/// 逐组件比较保证边界（`/Users/tester2` 不是 `/Users/tester` 的子目录）。
-fn home_abbrev(cwd: &std::path::Path, home: &std::path::Path) -> Option<String> {
-  let mut rest = cwd.iter();
-  for part in home.iter() {
-    match rest.next() {
-      Some(cwd_part) if path_parts_equal(cwd_part, part) => {}
-      _ => return None,
-    }
-  }
-  let mut abbreviated = String::from("~");
-  for part in rest {
-    abbreviated.push(std::path::MAIN_SEPARATOR);
-    abbreviated.push_str(&part.to_string_lossy());
-  }
-  Some(abbreviated)
-}
-
-/// 路径组件相等：Windows 路径大小写不敏感（`C:\Users` 与 `c:\users` 是同一
-/// 目录，cmd 的 cd 保留手打大小写而 PEB 如实上报），逐组件小写比较；其余
-/// 平台路径大小写敏感，按字节比较。
-fn path_parts_equal(a: &std::ffi::OsStr, b: &std::ffi::OsStr) -> bool {
-  #[cfg(windows)]
-  {
-    a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
-  }
-  #[cfg(not(windows))]
-  {
-    a == b
-  }
+  zhimaterm_base::config_paths::abbreviate_home_prefix(&cwd.display().to_string(), home)
 }
 
 #[cfg(test)]

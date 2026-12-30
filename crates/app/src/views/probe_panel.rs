@@ -15,11 +15,12 @@ use gpui::{
   App, Bounds, ClipboardItem, Context, ElementId, IntoElement, ListAlignment, ListState, Render, Window, div, list, px,
 };
 
+use zhimaterm_base::config_paths::{abbreviate_home_prefix, home_dir};
 use zhimaterm_local::probe::{ProbeEvent, ProbeHandle, ProbeSample};
 use zhimaterm_ui::human_bytes;
 use zhimaterm_ui::text;
 use zhimaterm_ui::theme::{UiTokens, tokens};
-use zhimaterm_ui::{card, panel, space, ui_rems};
+use zhimaterm_ui::{card, panel, space, tooltip, ui_rems};
 
 /// 树导线每格宽度：树根是会话 shell 本身，后代沿真实父子链每层一格（谁拉起了谁
 /// 一眼可见）；格中点画竖线，相邻行对齐成连续线。
@@ -376,6 +377,7 @@ impl ProbePanelView {
     let detail = self.detail;
     let palette = palette.clone();
     let entity = cx.entity();
+    let home = home_dir();
     list(self.list_state.clone(), move |ix, _window, _cx| {
       let palette = &palette;
       let Some(row) = rows.get(ix) else {
@@ -386,7 +388,13 @@ impl ProbePanelView {
           let pid = process.pid;
           let selected = matches!(detail, Some(Detail::Process(p)) if p == pid);
           let entity = entity.clone();
-          render_process_row(palette, process, *depth, guides, &font, selected, move |_, _, cx| {
+          let style = ProcessRowStyle {
+            palette,
+            font: &font,
+            selected,
+            home: home.as_deref(),
+          };
+          render_process_row(&style, process, *depth, guides, move |_, _, cx| {
             entity.update(cx, |panel, cx| {
               panel.detail = Some(Detail::Process(pid));
               panel.kill = None;
@@ -407,9 +415,13 @@ impl ProbePanelView {
           let pid = *pid;
           let selected = matches!(detail, Some(Detail::Port { port: p, pid: q }) if p == port_no && q == pid);
           let entity = entity.clone();
-          // 整行可点开端口详情，交互与进程行同款
+          let tip = format!("端口 {port_no}\n绑定地址：{addrs}\n进程：{process} · {pid}");
+          // 整行可点开端口详情，交互与进程行同款。根必须 w_full：
+          // 列表项以 MaxContent 语义测量根元素，flex 根不写满会缩成内容宽，
+          // hover 背景只盖住文字、地址列也拿不到剩余宽度。
           div()
             .id(format!("probe-port-row-{port_no}-{pid}"))
+            .debug_selector(move || format!("probe-port-row-{port_no}-{pid}"))
             .hover(move |style| style.bg(gpui::rgb(palette.bg_row_hover)))
             .when(selected, |row| row.bg(gpui::rgb(palette.bg_hover)))
             .on_click(move |_, _, cx| {
@@ -420,6 +432,8 @@ impl ProbePanelView {
                 cx.notify();
               });
             })
+            .hoverable_tooltip(tooltip::note(tip))
+            .w_full()
             .px(px(10.))
             .py(px(3.))
             .flex()
@@ -437,6 +451,7 @@ impl ProbePanelView {
                 .flex_1()
                 .min_w(px(0.))
                 .overflow_hidden()
+                .whitespace_nowrap()
                 .text_ellipsis()
                 .text_size(ui_rems(text::META))
                 .text_color(gpui::rgb(palette.fg_muted))
@@ -661,18 +676,29 @@ impl ProbePanelView {
 
 /// 端口段小节标题：横线 + 左侧标题（字号层级与顶部「本地进程」标签呼应）。
 /// 端口行可点开后端口段有了自己的交互身份，纯细线不足以表达「另一类内容」。
+///
+/// 上下间距用 padding 不用 margin：这是虚拟列表的项根，gpui `list` 以项根
+/// 的 border-box 高度推进下一项，根上的 margin 不计入高度，内容会溢出到
+/// 下一项下面（悬停底色一盖就把标题下半截切掉）。横向同理要 `w_full`，
+/// 否则 flex 根按内容宽收缩，分隔线只剩文字那么长。
 fn section_header(palette: &UiTokens, title: &str) -> gpui::Div {
   div()
-    .mx(px(10.))
-    .mt(px(8.))
-    .mb(px(2.))
-    .pt(px(4.))
-    .border_t_1()
-    .border_color(gpui::rgb(palette.border_subtle))
-    .flex()
-    .text_size(ui_rems(text::META))
-    .text_color(gpui::rgb(palette.fg_value))
-    .child(title.to_owned())
+    .debug_selector(|| "probe-port-header".to_owned())
+    .w_full()
+    .pt(px(8.))
+    .pb(px(2.))
+    .px(px(10.))
+    .child(
+      div()
+        .w_full()
+        .pt(px(4.))
+        .border_t_1()
+        .border_color(gpui::rgb(palette.border_subtle))
+        .flex()
+        .text_size(ui_rems(text::META))
+        .text_color(gpui::rgb(palette.fg_value))
+        .child(title.to_owned()),
+    )
 }
 
 /// 详情/确认卡的宽度：面板实宽减左右各 `space::LG` 内边距，不低于 0；
@@ -696,26 +722,51 @@ fn detail_alive(detail: &Detail, sample: &zhimaterm_local::probe::ProbeSample) -
   }
 }
 
+/// 一行进程的样式与上下文（调用方随列表项构造一次）：收拢调色、字体、
+/// 选中态与 home 前缀，行渲染本身只关心进程数据与树的几何。
+struct ProcessRowStyle<'a> {
+  palette: &'a UiTokens,
+  font: &'a gpui::Font,
+  selected: bool,
+  home: Option<&'a std::path::Path>,
+}
+
 /// 一行进程：横向两段——树导线列（│├└，深度驱动）+ 内容列。内容列内部是
 /// flex_col：上行「名称 + PID + 驻留内存」，命令行（若有）作下行。内容两行都是
 /// 外部进程数据、长度不可控，全部 overflow_hidden 收敛，任何宽度失手都不能画出
 /// 面板。行可点击打开详情弹层——行内文本必须裁剪，完整内容只有弹层放得下。
+///
+/// 根必须 `w_full`：gpui `list` 以 MaxContent 语义测量每一项的根元素，
+/// flex 根不写满会缩成内容宽——hover 背景只盖住文字，命令行拿不到剩余宽度
+/// 就被祖先裁掉，既没有省略号也点不到整行。
+///
+/// 命令行与可执行路径的长文本显示：
+/// - home 前缀缩成 `~`（与侧栏标题同一写法，见 `abbreviate_home_prefix`），
+///   路径常见前缀 `/Users/<name>` 省掉后文件名与关键目录段仍能露出；
+/// - 超宽用 `text_ellipsis_middle`（首尾都留：路径开头的目录层级与末尾的
+///   文件名/扩展名都要能认出，中间省略）；比纯尾部省略更接近路径类 UI 的
+///   惯例（首部保留磁盘/主目录，尾部保留文件名）；
+/// - 副行挂限宽 tooltip，悬停可读完整原文（与进程名/路径的详情弹层互补）。
 fn render_process_row(
-  palette: &UiTokens,
+  style: &ProcessRowStyle<'_>,
   process: &zhimaterm_local::probe::ProbeProcess,
   depth: usize,
   guides: &RowGuides,
-  font: &gpui::Font,
-  selected: bool,
   on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
+  let palette = style.palette;
+  let font = style.font;
+  let home = style.home;
+  let selected = style.selected;
   let pid = process.pid;
   let rss = process.rss_bytes.map(human_bytes).unwrap_or_else(|| "—".to_owned());
   let mut row = div()
     .id(("probe-process-row", pid))
+    .debug_selector(move || format!("probe-process-row-{pid}"))
     .hover(move |style| style.bg(gpui::rgb(palette.bg_row_hover)))
     .when(selected, |row| row.bg(gpui::rgb(palette.bg_hover)))
     .on_click(on_click)
+    .w_full()
     .flex()
     .pr(px(10.))
     .py(px(2.));
@@ -770,6 +821,7 @@ fn render_process_row(
               div()
                 .min_w(px(0.))
                 .overflow_hidden()
+                .whitespace_nowrap()
                 .text_ellipsis()
                 .text_color(gpui::rgb(palette.fg_value))
                 .child(process.name.clone()),
@@ -792,19 +844,50 @@ fn render_process_row(
     );
   // 命令行副行只在零信息量时不显示：与进程名重复的 argv0（截图里「pi」下面
   // 又一行「pi」）观感是孤儿行；macOS 的命令行是完整 argv（sysctl），无参数
-  // 的路径也有信息量，照常占第二行
+  // 的路径也有信息量，照常占第二行。展示前把文本里的 home 前缀缩成 `~`
+  // （argv 串可能是路径开头也可能是参数，按空白分段处理），完整原文进 tooltip。
   if let Some(command) = process.command.as_deref().filter(|command| *command != process.name) {
+    let shown = abbreviate_command(command, home);
+    // tooltip 给完整原文：行内缩写成 `~` 只是省宽度，完整路径仍要可查
+    let tip = command.to_owned();
     content = content.child(
       div()
+        .id(("probe-process-command", pid))
+        .debug_selector(move || format!("probe-process-command-{pid}"))
+        .hoverable_tooltip(tooltip::note(tip))
+        .min_w(px(0.))
         .overflow_hidden()
-        .text_ellipsis()
+        .whitespace_nowrap()
+        .text_ellipsis_middle()
         .text_size(ui_rems(text::CAPTION))
         .text_color(gpui::rgb(palette.fg_muted))
         .font(font.clone())
-        .child(command.to_owned()),
+        .child(shown),
     );
   }
   row.child(content)
+}
+
+/// 命令行/路径展示文本：按空白切段，每段若以 home 目录开头就缩成 `~`；
+/// 其余原样。只做展示，详情弹层与复制仍保留完整原文。
+fn abbreviate_command(command: &str, home: Option<&std::path::Path>) -> String {
+  let Some(home) = home else {
+    return command.to_owned();
+  };
+  let mut out = String::with_capacity(command.len());
+  let mut rest = command;
+  while !rest.is_empty() {
+    let word_end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+    let (word, after_word) = rest.split_at(word_end);
+    let ws_end = after_word
+      .find(|character: char| !character.is_whitespace())
+      .unwrap_or(after_word.len());
+    let (whitespace, after) = after_word.split_at(ws_end);
+    out.push_str(&abbreviate_home_prefix(word, Some(home)));
+    out.push_str(whitespace);
+    rest = after;
+  }
+  out
 }
 
 /// 一行的树导线元数据，从先根序推导（[`tree_guides`]）。
@@ -974,7 +1057,7 @@ fn empty_hint(palette: &UiTokens, text: &str) -> gpui::Div {
 
 #[cfg(test)]
 mod tests {
-  use super::{Detail, card_width_for, detail_alive, tree_guides};
+  use super::{Detail, abbreviate_command, card_width_for, detail_alive, tree_guides};
   use gpui::px;
   use zhimaterm_local::probe::{ProbePort, ProbeProcess, ProbeSample, ProcessNode};
 
@@ -1149,5 +1232,134 @@ mod tests {
     let c = &metas[2];
     assert_eq!(c.ancestor_continues, vec![false], "A 是末子：C 行不延续竖线");
     assert!(c.is_last);
+  }
+
+  /// 行必须占满列表宽度：gpui 的 `list` 按 MaxContent 测量每项根元素，flex 根
+  /// 不写满会缩成内容宽——hover 背景只盖住文字、行右半空白处点不到，长命令行
+  /// 也拿不到可用宽度做省略。这里用真实窗口验证进程行与端口行都铺满面板宽度，
+  /// 且点行右侧空白仍能打开详情。
+  #[gpui::test]
+  fn rows_fill_the_panel_width_and_click_anywhere_on_the_row(cx: &mut gpui::TestAppContext) {
+    use gpui::prelude::*;
+    use gpui::{Entity, Modifiers, Render, Window, point, size};
+    use std::sync::Arc;
+
+    cx.update(|cx| zhimaterm_ui::theme::init(None, cx));
+
+    struct Harness {
+      panel: Entity<super::ProbePanelView>,
+    }
+    impl Render for Harness {
+      fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        gpui::div().size_full().child(self.panel.clone())
+      }
+    }
+
+    let root = node(
+      1,
+      vec![ProcessNode {
+        process: ProbeProcess {
+          pid: 2,
+          ppid: 1,
+          name: "dev-server".to_owned(),
+          command: Some(
+            "/Users/tester/Library/Caches/build-cache/93/931e8f2d0c4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a".to_owned(),
+          ),
+          exe_path: None,
+          rss_bytes: Some(1024 * 1024),
+        },
+        children: vec![],
+      }],
+    );
+    let sample = sample(
+      root,
+      vec![ProbePort {
+        port: 8080,
+        pid: 2,
+        addrs: vec!["0.0.0.0".parse().unwrap(), "::".parse().unwrap()],
+      }],
+    );
+
+    let handle = Arc::new(zhimaterm_local::probe::ProbeHandle::new(1));
+    let panel = cx.new(|cx| {
+      let mut panel = super::ProbePanelView::new(handle, gpui::font("monospace"), cx);
+      panel.state = super::ProbeState::Live(Arc::new(sample));
+      panel.rebuild_rows();
+      panel
+    });
+    let window = cx.add_window(|_, _| Harness { panel: panel.clone() });
+    let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+    vcx.simulate_resize(size(px(400.), px(300.)));
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+
+    let process = vcx.debug_bounds("probe-process-row-2").expect("进程行已渲染");
+    assert_eq!(
+      process.size.width,
+      px(400.),
+      "进程行铺满面板宽度（实测 {:?}）",
+      process.size
+    );
+    let port = vcx.debug_bounds("probe-port-row-8080-2").expect("端口行已渲染");
+    assert_eq!(port.size.width, px(400.), "端口行铺满面板宽度（实测 {:?}）", port.size);
+    let header = vcx.debug_bounds("probe-port-header").expect("端口小节标题已渲染");
+    assert_eq!(
+      header.size.width,
+      px(400.),
+      "小节标题铺满面板宽度（实测 {:?}）",
+      header.size
+    );
+    assert!(
+      header.bottom() <= port.top(),
+      "小节标题与端口行不重叠（标题底 {:?}，端口行顶 {:?}）",
+      header.bottom(),
+      port.top()
+    );
+    let command = vcx.debug_bounds("probe-process-command-2");
+    assert!(command.is_some(), "命令行副行已渲染");
+
+    // 点行右侧空白（文字之外）：命中整行，打开对应详情弹层
+    let right = point(px(380.), process.center().y);
+    vcx.simulate_click(right, Modifiers::default());
+    assert!(
+      vcx.update(|_, cx| matches!(panel.read(cx).detail, Some(super::Detail::Process(2)))),
+      "点进程行右侧空白也能打开详情"
+    );
+    panel.update(&mut vcx, |panel, _| {
+      panel.detail = None;
+      panel.kill = None;
+    });
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    let port = vcx.debug_bounds("probe-port-row-8080-2").expect("端口行已渲染");
+    let right = point(px(380.), port.center().y);
+    vcx.simulate_click(right, Modifiers::default());
+    assert!(
+      vcx.update(|_, cx| matches!(panel.read(cx).detail, Some(super::Detail::Port { port: 8080, pid: 2 }))),
+      "点端口行右侧空白也能打开端口详情"
+    );
+  }
+
+  /// 命令行展示文本的 home 缩写：整段路径开头缩成 `~`，命令行里夹在参数中的
+  /// 路径同样缩（空白切段），非 home 路径与相邻字符相同但非边界的路径不动。
+  #[test]
+  fn command_abbreviates_home_prefixes_per_word() {
+    let home = std::path::Path::new("/Users/tester");
+    assert_eq!(
+      abbreviate_command("/Users/tester/Library/Caches/go-build/93/931e8f2 -v", Some(home)),
+      "~/Library/Caches/go-build/93/931e8f2 -v"
+    );
+    assert_eq!(
+      abbreviate_command("go tool dev-server --dir /Users/tester/projects/demo", Some(home)),
+      "go tool dev-server --dir ~/projects/demo"
+    );
+    assert_eq!(
+      abbreviate_command("/Users/tester2/proj /tmp/x", Some(home)),
+      "/Users/tester2/proj /tmp/x",
+      "非 home 子路径（前缀相同但边界不同）原样"
+    );
+    assert_eq!(
+      abbreviate_command("go tool dev-server", None),
+      "go tool dev-server",
+      "home 未知时原样"
+    );
   }
 }

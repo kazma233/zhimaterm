@@ -403,6 +403,9 @@ impl Terminal {
     self.set_optional(Opt::SCROLLBACK_MAX_LINES, max.as_ref())
   }
 
+  // 调用方只在 Windows 关 resize 回拉（ConPTY 自带一屏回拉，核心再拉会重复）；
+  // 非 Windows 取核心默认。门控与调用点同在 `#[cfg(windows)]`。
+  #[cfg(windows)]
   pub(super) fn set_resize_pull_scrollback(&mut self, enabled: bool) -> VtResult<()> {
     self.set(Opt::RESIZE_PULL_SCROLLBACK, &enabled)
   }
