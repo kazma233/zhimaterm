@@ -65,7 +65,7 @@ Gherkin 场景与「场景 → 测试映射」，是开发与验收的清单。
 - [ADR-027：侧栏浮层与选择器类 UI 的归属](decisions/027-popover-species-ownership.md)：锚定浮层、主题选择器与实体化边界。 2027-01-01 ADR-081 修订：旧 ThemePicker 实体与 bounds 槽退役，主题面板状态归 `Modal::Theme`。
 - [ADR-028：本地进程探针与侧栏运行段](decisions/028-local-probe-sidebar.md)：本地默认 Shell 格的进程树与 LISTEN 端口采集、三平台口径与面板生命周期；ADR-067 起从右侧停靠列迁到左侧栏运行段；ADR-080 起迁回终端区右侧运行面板。
 - [ADR-029：跨平台代码的模式档位与抽象时机](decisions/029-cross-platform-code-conventions.md)：cfg 分叉、平台抽象与验证要求。2026-12-24 修订：档 3 的 `poll.rs` 例子随 SSH 栈迁移删除；2026-12-28：SSH 相关分叉面随 ADR-079 消失。
-- [ADR-030：macOS 打包](decisions/030-macos-local-network-and-codesign.md)：本地网络权限声明与稳定签名身份（权限声明保留：探针等本地功能仍可触网）。2026-12-28：SSH 直连前提已随 ADR-079 移除。
+- [ADR-030：macOS 打包](decisions/030-macos-local-network-and-codesign.md)：本地网络权限声明与稳定签名身份（权限声明保留：探针等本地功能仍可触网）。2026-12-28：SSH 直连前提已随 ADR-079 移除。2027-01-02：Info.plist 改由 `nsh.json` `macos.infoPlist` 声明、nsh package 生成，固定签名身份重签流程不变（ADR-082）。
 - [ADR-031：按键修饰键编码](decisions/031-kitty-keyboard-and-modifier-encoding.md)：xterm 修饰参数与 kitty 键盘协议。2026-12-26 修订：共享编码层、kitty 协议模拟与 Alt+方向键 meta 翻译退役，ghostty 走核心 KeyEncoder、alacritty 留最小编码（ADR-078）。2026-12-28：「ZhimaTerm 是 SSH 客户端」口径句随 ADR-079 失效。
 - [ADR-032：终端保真补齐](decisions/032-terminal-fidelity-gaps.md)：F 键编码、文字属性进快照与两条绘制路径、备用屏滚轮、同步输出超时、光标形状与闪烁、COLORTERM。
 - [ADR-033：⌥ 作为 Alt](decisions/033-option-as-alt.md)：option 修饰的语义与中文输入。
@@ -117,6 +117,7 @@ Gherkin 场景与「场景 → 测试映射」，是开发与验收的清单。
 - [ADR-079：移除 SSH/SFTP，聚焦本地终端](decisions/079-remove-ssh-sftp.md)：connections 与 recording crate 出仓、session 的 SSH/SFTP 传输面与全部 SSH/SFTP UI 删除；russh/russh-sftp/tokio/keyring 等依赖出仓（Windows 构建不再需要 NASM 与 MSVC C++）；左侧栏收为两段、死会话直接关闭、Windows 不支持 kitty 图像（原 SSH 通道移除）；遗留 connections.json / known_hosts / 钥匙串条目不迁移、由用户自行清理。
 - [ADR-080：左栏纯会话列表与右侧运行面板](decisions/080-sidebar-sessions-and-right-run-panel.md)：左侧栏去掉「会话 / 运行」段切换、搜索上移；运行面板回到终端区右侧停靠列（默认展开、不持久化、左缘拖宽、窄窗口动态夹取），内容跟随活动标签聚焦格采样，唯一入口 `Ctrl + /`。修订 ADR-028/057/061/067/079。 2027-01-02 修订：默认窗口 1280×720、左栏 280、运行面板 320；会话标题单行中间省略。
 - [ADR-081：以 nsh 0.12 重写界面层并移除 GPUI](decisions/081-nsh-ui-rewrite.md)：nsh-core/base/platform 0.12.0 精确 pin、nsh-ui `v0.3.0` tag；UI 框架只留 app/ui，领域 crate 零 nsh；接受 macOS 14+/Windows 10 1809+/GTK 4.14+；终端 worker 所有权不变，nsh 原样渲染文本/光标并由 app 保留快照、块元素、图像、搜索、链接等叠加；最小对比度/留白延伸 deferred。已删除 workspace 的 gpui 依赖与测试，剩余引用只作历史记录。 2027-01-01 实施修订：主题固定面板、Dialog Fade、受控菜单镜像与 WSL 控件摆放见文内。
+- [ADR-082：桌面打包统一由 nsh package 接管](decisions/082-nsh-package-desktop-distribution.md)：Taskfile 的 package/install 改为 `nsh package`；`nsh.json` 成为唯一打包清单（图标、macOS Info.plist 下限/分类/本地网络说明）；`packaging/Info.plist` 与 `.desktop`、`[package.metadata.packager]`、`build.rs` 图标嵌入退役；macOS 仍以固定开发身份重签，Windows 改名保留 `zhimaterm.exe` 进程名，Linux 用 nsh 桌面入口与双符号链接。
 
 ## 背景与调研（`context/`）
 

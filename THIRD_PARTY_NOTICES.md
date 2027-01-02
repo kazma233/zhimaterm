@@ -128,7 +128,6 @@ USE OR OTHER DEALINGS IN THE SOFTWARE.
 | objc2-foundation（仅 macOS） | 0.3.2 | MIT | NSGeometry |
 | windows-registry（仅 Windows） | =0.6.1 | MIT OR Apache-2.0 | WSL 发行版枚举 |
 | windows-sys（仅 Windows） | =0.61.2 | MIT OR Apache-2.0 | ConPTY、ToolHelp、IpHelper 等 |
-| winresource（仅 Windows，构建期） | 0.1 | MIT | PE 资源段嵌图标 |
 
 ### 2.4 构建期依赖
 
@@ -144,5 +143,5 @@ USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ## 3. 图标
 
-`crates/app/icons/` 下的图标（`icon.png`、`icon-1024.png`、`icon.icns`、`icon.ico`）为本项目
-自有资源，随源码以 MIT 许可发布。
+`crates/app/icons/icon-1024.png` 是 nsh package 使用的应用图标,为本项目自有资源,
+随源码以 MIT 许可发布。

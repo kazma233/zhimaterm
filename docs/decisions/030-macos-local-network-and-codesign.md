@@ -97,3 +97,11 @@ app → 访问一次局域网地址触发弹窗 → 允许 → **再发一次连
 
 「内置 SSH/SFTP（进程内 ssh2 直连）」改为进程内 russh 直连：发起网络连接的仍是
 ZhimaTerm 自身，本决策的适用前提不变。
+
+## 修订（2027-01-02，[ADR-082](082-nsh-package-desktop-distribution.md)）：打包改由 nsh package 接管
+
+- `.app` 改由 `nsh package --target macos --sign -` 生成;`install-darwin` 复制到
+  `~/Applications` 后再调用 `scripts/macos-signing.sh` 以固定开发身份重签。
+  稳定签名身份、授权恢复与排障口径不变。
+- `NSLocalNetworkUsageDescription` 从 `packaging/Info.plist` 移入 `nsh.json` 的
+  `macos.infoPlist`;Info.plist 由 nsh 生成,手工组装的 plist 退役。

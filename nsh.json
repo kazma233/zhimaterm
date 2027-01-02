@@ -3,6 +3,7 @@
   "id": "me.kazma.zhimaterm",
   "version": "0.1.0",
   "build": 1,
+  "icon": "crates/app/icons/icon-1024.png",
   "rust": "crates/app",
   "root": "App",
   "window": {
@@ -11,5 +12,12 @@
     "minSize": { "width": 640, "height": 320 },
     "titleBar": { "style": "hidden", "height": 34 }
   },
-  "application": { "quitMode": "lastWindowClosed" }
+  "application": { "quitMode": "lastWindowClosed" },
+  "macos": {
+    "infoPlist": {
+      "LSMinimumSystemVersion": "14.0",
+      "LSApplicationCategoryType": "public.app-category.developer-tools",
+      "NSLocalNetworkUsageDescription": "ZhimaTerm 访问本地网络资源时使用。"
+    }
+  }
 }

@@ -14,7 +14,8 @@
 ## 构建与运行
 
 - 开发运行：`cargo run --bin zhimaterm`——启动可交互的本地终端（左侧栏多会话，支持的全部交互见功能行为说明）。
-- 安装到当前用户：`task install`（先构建 release，再按平台做桌面集成：Linux 装进 `~/.local`、macOS 组装 .app 到 `~/Applications`、Windows 注册开始菜单）；卸载 `task uninstall`。
+- 安装到当前用户：`task install`（`nsh package` 按当前平台打包到 `.nsh/out`，再按平台安装：Linux 装进 `~/.local`、macOS 复制 `.app` 到 `~/Applications` 并重签、Windows 安装产物目录并注册开始菜单）；单独打包用 `task package`，卸载 `task uninstall`。
+- 打包依赖：nsh 0.12 CLI（`nsh package` 负责 cargo 构建与各平台产物；Taskfile 不再直接执行 `cargo build --release`）。
 - 构建依赖：ghostty 终端后端（[ADR-051](../decisions/051-ghostty-vt-backend.md)）经仓内
   `ffi/ghostty-vt-sys`（workspace 成员）用 Zig 编译 vendored 的 libghostty-vt，需要 Zig 0.17.x
   （PATH 或 `ZIG` 环境变量，自行安装）；首次构建联网下载 `GHOSTTY.lock` 固定的源码包
@@ -98,7 +99,6 @@ manifest 保持纯声明，不写选型说明；新增或更换依赖时同步�
     （ADR-065）。
   - macOS `objc2` 三件套：AppKit 窗口集成依赖；窗口几何仍以 nsh 平台为唯一
     所有者。WSL 安装位置的目录选择由 nsh 原生文件选择器承接（ADR-056）。
-  - build-dependency `winresource`：Windows 资源段（图标）。
   - dev `nsh-engine`/`nsh-testing`：无窗口的 headless 布局、焦点与交互测试。
 - `ffi/ghostty-vt-sys`
   - `links = "ghostty-vt"`：全仓唯一拥有 libghostty-vt 的构建与链接（ADR-051）。

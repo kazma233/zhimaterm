@@ -55,7 +55,7 @@ cargo run --bin zhimaterm          # 开发运行
 cargo test --workspace             # 单元测试（模块内联，无需外部环境；根是纯 workspace，不带 --workspace 会报错）
 cargo fmt                          # 每次改完代码执行，原样接受 rustfmt 输出
 cargo clippy --workspace --all-targets   # 静态检查，对本仓代码要求 0 warning
-task install                       # 构建release + 按平台做桌面集成（task uninstall 卸载）
+task install                       # nsh package 打包并安装到当前用户（task package 单独打包；task uninstall 卸载）
 ```
 
 重量级用例集中在 `crates/session/src/tests/`，全部 `#[ignore]` 门控（本地 PTY 性能验收与 WSL 用例），跑法见 [性能验收](docs/runbooks/perf-acceptance.md) runbook。
@@ -64,6 +64,7 @@ task install                       # 构建release + 按平台做桌面集成（
 `ffi/ghostty-vt-sys`（workspace 成员，FFI 绑定预生成提交）用 Zig 编译 vendored 的 libghostty-vt，
 构建机需要 Zig 0.17.x（自行安装，在 PATH 或设 `ZIG` 环境变量）；
 首次构建联网下载固定源码包（sha256 校验），离线构建设 `GHOSTTY_SOURCE_DIR` 指向本地 Ghostty 源码树。
+打包与安装需要 nsh 0.12 CLI（`task package`/`task install`，元数据来自 `nsh.json`，[ADR-082](docs/decisions/082-nsh-package-desktop-distribution.md)）。
 
 **收尾检查（改了代码就必须跑）**：`cargo fmt` → `cargo clippy --workspace --all-targets` → `cargo test --workspace`，三项全绿才算改完。
 

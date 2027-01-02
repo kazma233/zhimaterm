@@ -50,7 +50,7 @@
 
 | 平台 | 最低要求 | 备注 |
 |---|---|---|
-| macOS | 14+ | 替换 `Info.plist` 的 10.13 下限 |
+| macOS | 14+ | `nsh.json` `macos.infoPlist` 声明下限，nsh package 生成 Info.plist |
 | Windows | 10 1809+ | ConPTY 与现有本地终端能力不变 |
 | Linux | GTK 4.14+ | 构建机同时需要 GTK/Pango 开发包 |
 
@@ -471,7 +471,7 @@ nsh Terminal 自身不接收终端内容的 pointer/selection；否则会出现�
 ### 阶段 4：收尾
 
 - 删除 `gpui`/`gpui_platform` 依赖和全部 gpui 引用；更新 AGENTS、开发指南、
-  UI 指南、THIRD_PARTY_NOTICES、Info.plist 与平台验证记录。
+  UI 指南、THIRD_PARTY_NOTICES、`nsh.json` 打包元数据与平台验证记录。
 - 跑三项门禁、三平台 check 与人工验收，完成最终 diff 审查。
 
 ## 11. 删除清单

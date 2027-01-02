@@ -17,7 +17,7 @@
 
 ```sh
 cargo run --bin zhimaterm   # 开发运行（Rust ≥ 1.98）
-task install                # 构建 release 并安装到当前用户（需 Task）
+task install                # nsh package 打包并安装到当前用户（需 Task 与 nsh 0.12 CLI）
 ```
 
 首次构建需要 Zig 0.17.x（PATH 或 `ZIG`）编译 vendored 的 libghostty-vt。其余细节见[开发指南](docs/context/development.md)。

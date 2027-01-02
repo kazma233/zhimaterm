@@ -511,3 +511,15 @@ local -> base
 - 本修订十四中「gpui 只在 ui 与 app」的框架口径由 nsh 接续；crate 分层、
   依赖方向与各域所有权不变。迁移完成前现有 gpui 代码只允许被删除/替换，
   不新增 gpui 依赖。
+
+## 修订（2027-01-02，十九）：打包元数据与 Windows 图标嵌入归 nsh
+
+配合 [ADR-082](082-nsh-package-desktop-distribution.md)，打包机制统一到
+`nsh package`：
+
+- `[package.metadata.packager]` 退役，`nsh.json` 成为唯一打包清单。
+- `crates/app/build.rs` 的 winresource 图标嵌入与 `packaging/` 下的
+  `Info.plist`、`.desktop` 退役；Windows 图标由 nsh 嵌入 runner。
+- `crates/app/icons/` 只保留 nsh.json 引用的 `icon-1024.png`。
+- 本文件修订十一中「build.rs 与 icons/ 随 crate 走、packager 元数据随迁」
+  只保留历史记录；crate 分层与该修订的其余口径不变。

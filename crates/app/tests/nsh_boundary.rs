@@ -880,22 +880,15 @@ fn nsh_versions_are_pinned_as_one_set() {
 fn platform_minimums_are_declared() {
   let root = workspace_root();
   let mut problems = Vec::new();
-  let plist = read(&root.join("packaging/Info.plist"));
-  let lines = plist.lines().collect::<Vec<_>>();
-  let minimum = lines
-    .iter()
-    .position(|line| line.trim() == "<key>LSMinimumSystemVersion</key>")
-    .and_then(|index| lines.get(index + 1))
-    .and_then(|line| {
-      line
-        .trim()
-        .strip_prefix("<string>")
-        .and_then(|value| value.strip_suffix("</string>"))
-    });
+  let config = read(&root.join("nsh.json"));
+  let config: Value = serde_json::from_str(&config).expect("nsh.json must be valid JSON");
+  let minimum = config
+    .pointer("/macos/infoPlist/LSMinimumSystemVersion")
+    .and_then(Value::as_str);
 
   if minimum != Some("14.0") {
     problems.push(format!(
-      "packaging/Info.plist LSMinimumSystemVersion is {minimum:?}, expected Some(\"14.0\")"
+      "nsh.json macos.infoPlist LSMinimumSystemVersion is {minimum:?}, expected Some(\"14.0\")"
     ));
   }
 

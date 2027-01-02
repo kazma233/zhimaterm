@@ -189,3 +189,10 @@ base: 叶子，零 UI 框架依赖
   拥有，镜像不形成第二套菜单状态机。
 - WSL 管理的行/标题菜单/底栏与分发版设置控件摆放以 ADR-056 的 2027-01-01
   修订为准。
+
+## 实施修订（2027-01-02，[ADR-082](082-nsh-package-desktop-distribution.md)）：打包改由 nsh package 接管
+
+- Taskfile 不再 `cargo build` 后手工组装安装包:`task package` 改为
+  `nsh package`,产物落在 `.nsh/out`;`nsh.json` 成为唯一打包清单。
+- macOS 14.0 下限改由 `nsh.json` 的 `macos.infoPlist.LSMinimumSystemVersion`
+  声明,nsh 生成 Info.plist;`packaging/Info.plist` 退役。

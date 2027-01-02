@@ -2,12 +2,11 @@ version: '3'
 
 vars:
   APP: zhimaterm
-  PRODUCT: ZhimaTerm
+  # nsh package 的产物名（.app / 目录 / exe）取自 nsh.json 的 name
+  NAME: ZhimaTerm
   ID: me.kazma.zhimaterm
-  # 本机开发签名证书名(CN)：应用 ID 直接追加 dev 后缀（无空格，便于命令行/日志识别）；
-  # install 时若本机没有该证书,会自动创建自签名证书（见 scripts/macos-signing.sh）。
-  # 本地网络/TCC 授权按签名身份追踪,证书固定则重编后授权仍有效;
-  # ad-hoc 签名每次重编身份都变、授权即失效。留空则直接退回 ad-hoc 签名
+  # nsh package 以 ad hoc 出包；install-darwin 复制后再以固定开发身份重签。
+  # 本地网络/TCC 授权按签名身份追踪，证书固定则重编后授权仍有效（ADR-030）；留空退回 ad-hoc。
   SIGN_IDENTITY: "me.kazma.zhimatermdev"
 
 tasks:
@@ -16,19 +15,10 @@ tasks:
     cmds:
       - task --list
 
-  build:
-    desc: 构建 release 二进制
-    sources:
-      - crates/**/*.rs
-      - Cargo.toml
-    cmds:
-      # 不带 --target：cargo 按本机 host 架构构建（Intel Mac 即 x86_64，Apple Silicon 即 arm64）
-      - cargo build --release
-
   install:
-    desc: 安装到当前用户(构建 + 平台桌面集成)
+    desc: 打包并安装到当前用户(nsh package 自行跑 cargo 构建,元数据/图标来自 nsh.json)
     cmds:
-      - task: build
+      - task: package
       - task: install-{{OS}}
 
   uninstall:
@@ -36,58 +26,87 @@ tasks:
     cmds:
       - task: uninstall-{{OS}}
 
-  # ----- Linux: XDG 用户目录,发行版无关,无需 root -----
+  package:
+    desc: nsh package 打包当前平台到 .nsh/out
+    cmds:
+      - task: package-{{OS}}
+
+  package-windows:
+    platforms: [windows]
+    cmds:
+      - nsh package --target windows
+
+  # nsh 0.10 起不带 --sign 的 macOS 包不签名;--sign - 保持 ad hoc 签名,
+  # 分发包另用 --sign <identity>
+  package-darwin:
+    platforms: [darwin]
+    cmds:
+      - nsh package --target macos --sign -
+
+  package-linux:
+    platforms: [linux]
+    cmds:
+      - nsh package --target linux
+
+  # ----- Linux: nsh 产物目录进 ~/.local/lib,可执行文件以符号链接进 PATH,
+  # .desktop 与 256px 图标按 XDG 各就各位 -----
   install-linux:
     platforms: [linux]
     cmds:
-      - install -Dm755 target/release/{{.APP}} "$HOME/.local/bin/{{.APP}}"
-      - install -Dm644 crates/app/icons/icon.png "$HOME/.local/share/icons/hicolor/512x512/apps/{{.ID}}.png"
-      - install -Dm644 packaging/{{.ID}}.desktop "$HOME/.local/share/applications/{{.ID}}.desktop"
-      - command -v update-desktop-database >/dev/null && update-desktop-database "$HOME/.local/share/applications" || true
-      - command -v gtk-update-icon-cache >/dev/null && gtk-update-icon-cache -f -t "$HOME/.local/share/icons/hicolor" || true
-      - echo "installed {{.PRODUCT}} -> $HOME/.local"
+      - |
+        set -e
+        src=".nsh/out/{{.NAME}}"
+        [ -x "$src/{{.NAME}}" ] || { echo "package output not found: $src (nsh package failed?)"; exit 1; }
+        # runner 在自身旁边找 nsh/ 目录,整目录安装后用符号链接暴露进 PATH;
+        # .desktop 的 Exec 按 nsh.json name 解析,再保留 bin 名作为命令行入口
+        rm -rf "$HOME/.local/lib/{{.APP}}"
+        mkdir -p "$HOME/.local/lib" "$HOME/.local/bin"
+        cp -r "$src" "$HOME/.local/lib/{{.APP}}"
+        ln -sf "$HOME/.local/lib/{{.APP}}/{{.NAME}}" "$HOME/.local/bin/{{.NAME}}"
+        ln -sf "$HOME/.local/lib/{{.APP}}/{{.NAME}}" "$HOME/.local/bin/{{.APP}}"
+        install -Dm644 "$src/{{.ID}}.desktop" "$HOME/.local/share/applications/{{.ID}}.desktop"
+        install -Dm644 "$src/{{.ID}}.png" "$HOME/.local/share/icons/hicolor/256x256/apps/{{.ID}}.png"
+        command -v update-desktop-database >/dev/null && update-desktop-database "$HOME/.local/share/applications" || true
+        command -v gtk-update-icon-cache >/dev/null && gtk-update-icon-cache -f -t "$HOME/.local/share/icons/hicolor" || true
+        echo "installed {{.NAME}} -> $HOME/.local"
 
   uninstall-linux:
     platforms: [linux]
     cmds:
+      - rm -rf "$HOME/.local/lib/{{.APP}}"
+      - rm -f "$HOME/.local/bin/{{.NAME}}"
       - rm -f "$HOME/.local/bin/{{.APP}}"
-      - rm -f "$HOME/.local/share/icons/hicolor/512x512/apps/{{.ID}}.png"
       - rm -f "$HOME/.local/share/applications/{{.ID}}.desktop"
+      - rm -f "$HOME/.local/share/icons/hicolor/256x256/apps/{{.ID}}.png"
       - command -v update-desktop-database >/dev/null && update-desktop-database "$HOME/.local/share/applications" || true
 
-  # ----- macOS: ~/Applications 下组装 .app bundle,Launchpad 自动识别 -----
+  # ----- macOS: nsh 产出的 .app(已 ad hoc 签名)进 ~/Applications,复制后按
+  # 固定开发身份重签 -----
   install-darwin:
     platforms: [darwin]
-    vars:
-      # 取 app crate [package] 的 version（根 Cargo.toml 是纯 workspace，
-      # 没有 version 字段）。挂在本任务而非全局：
-      # 全局动态变量在 Windows 由 cmd 执行,grep/cut 与单引号引法都不可用
-      VERSION:
-        sh: grep -m1 '^version' crates/app/Cargo.toml | cut -d'"' -f2
     cmds:
       - |
         set -e
-        app="$HOME/Applications/{{.PRODUCT}}.app"
-        mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-        cp target/release/{{.APP}} "$app/Contents/MacOS/{{.APP}}"
-        cp crates/app/icons/icon.icns "$app/Contents/Resources/icon.icns"
-        sed "s/@VERSION@/{{.VERSION}}/" packaging/Info.plist > "$app/Contents/Info.plist"
+        src=".nsh/out/{{.NAME}}.app"
+        [ -d "$src" ] || { echo "package output not found: $src (nsh package failed?)"; exit 1; }
+        app="$HOME/Applications/{{.NAME}}.app"
+        rm -rf "$app"
+        cp -R "$src" "$app"
         bash scripts/macos-signing.sh "{{.SIGN_IDENTITY}}" "{{.ID}}" "$app"
-        echo "installed {{.PRODUCT}} -> $app"
+        echo "installed {{.NAME}} -> $app"
 
   uninstall-darwin:
     platforms: [darwin]
     cmds:
-      - rm -rf "$HOME/Applications/{{.PRODUCT}}.app"
+      - rm -rf "$HOME/Applications/{{.NAME}}.app"
 
-  # ----- Windows: %LOCALAPPDATA%\Programs + 开始菜单快捷方式 -----
-  # exe 由 build.rs 内嵌了图标,快捷方式直接指向 exe 即可
+  # ----- Windows: nsh 产物目录(runner exe + nsh/ bundle)装 %LOCALAPPDATA%\Programs + 开始菜单 -----
   install-windows:
     platforms: [windows]
     cmds:
-      - powershell -NoProfile -ExecutionPolicy Bypass -File scripts/desktop.ps1 -App {{.APP}} -Id {{.ID}}
+      - powershell -NoProfile -ExecutionPolicy Bypass -File scripts/desktop.ps1 -App {{.APP}} -Package {{.NAME}}
 
   uninstall-windows:
     platforms: [windows]
     cmds:
-      - powershell -NoProfile -ExecutionPolicy Bypass -File scripts/desktop.ps1 -App {{.APP}} -Id {{.ID}} -Uninstall
+      - powershell -NoProfile -ExecutionPolicy Bypass -File scripts/desktop.ps1 -App {{.APP}} -Package {{.NAME}} -Uninstall

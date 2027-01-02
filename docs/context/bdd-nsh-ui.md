@@ -70,7 +70,7 @@ Given macOS 14+、Windows 10 1809+ 或 Linux GTK 4.14+
 When 启动桌面应用
 Then 平台后端正常创建窗口
 And 低于下限的系统不被声明为受支持目标
-And macOS app bundle 的 LSMinimumSystemVersion 是 14.0
+And nsh.json 的 macos.infoPlist 声明 LSMinimumSystemVersion 为 14.0，nsh package 产出的 app bundle 与之匹配
 ```
 
 #### Scenario: NSH-05 使用原生平台后端而非 gpui 后端
@@ -474,7 +474,8 @@ And reduce-motion 由 nsh 组件处理，终端网格不参与装饰动效
 4. Windows 当前平台 `cargo check --all-targets`；macOS/Linux 各记录一次
    `cargo check --all-targets` 或在本机/CI 完成，并在
    `platform-verification.md` 写明范围。
-5. `task install` 至少各平台人工验证一次；macOS Info.plist 下限为 14.0。
+5. `task install` 至少各平台人工验证一次；macOS 包内 Info.plist 下限为 14.0
+   （由 `nsh.json` 的 `macos.infoPlist` 声明，nsh package 生成）。
 6. 终端 BDD（CORE/UX/RS/GX）在 nsh 接缝下复跑；任何偏离单独列在汇报，
    不得用“UI 框架迁移”作为行为回退理由。
 7. 人工验收至少覆盖 IME、宽字符、鼠标/Shift、选区、图片、字体特性、菜单、
