@@ -58,3 +58,12 @@ ADR-007 只给「表单模态」定义了下沉模式（渲染进领域、回调
 `theme::picker` 移到 `views::theme_picker`（ADR-007 修订五）：选择器依赖 `ui`，
 属外壳部件，theme 核心同时重定位为基础层。`PickerActions` 的语义动作粒度与
 渲染单点不变。
+
+## 修订（2027-01-01，ADR-081）：旧 ThemePicker 归属退役
+
+nsh 重写后不存在 gpui `ThemePicker` 实体、入口 bounds 槽和 theme 领域内的开合
+状态机。主题入口仍归外壳顶栏；点击入口后由外壳把 `Modal::Theme` 打开为右上角
+固定面板，面板行与色板由 `zhimaterm_ui::widgets::theme_option` 组合。开合、焦点
+与 `Esc` 由 nsh Dialog/Button 承载，应用只保留「哪个模态」这一业务状态与主题
+落盘编排。上文关于 `theme/picker.rs`、`views::theme_picker` 与 ThemePicker 单点的
+描述按历史保留，不再作为当前实现依据。

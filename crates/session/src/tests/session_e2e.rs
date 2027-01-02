@@ -6,14 +6,15 @@
 //! 这些测试覆盖 worker 的所有权边界（输入、滚动、选区、复制、关闭）与终端
 //! 查询应答，用真实 PTY 而不是 mock，避免协议与实现脱节。
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use super::support::{
   spawn, spawn_local, type_line, wait_for_control, wait_for_exit, wait_for_frame, wait_session_event,
 };
 use crate::{
-  ControlEvent, ExitReason, LocalShell, PointerShape, SessionConfig, SessionEvent, SessionEvents, SessionTarget,
-  StartupSize,
+  ControlEvent, ExitReason, LocalShell, PointerShape, Session, SessionConfig, SessionEvent, SessionEvents,
+  SessionTarget, StartupSize,
 };
 use zhimaterm_base::input::{
   CellSide, GestureModifiers, KeyInput, MouseAction, MouseButton, MouseGesture, WheelDirection,
@@ -83,26 +84,29 @@ fn locate_in_snapshot(snapshot: &TerminalSnapshot, needle: &str) -> Option<(usiz
 
 /// 收帧直到 quiet 窗口内不再有新帧：ConPTY 在提示符输出时会整帧重绘
 /// （2026-12 实测：ESC[2J 清屏会被随后一帧回滚成回显内容），对着定位帧
-/// 立刻点击会点在重绘前的坐标上。等画面静默后拿最新帧再定位。
+/// 立刻点击会点在重绘前的坐标上。截止前完成整个 quiet 窗口才返回最新帧；
+/// 持续重绘到截止则返回 None，调用方不得拿运动中帧继续定位。
 fn wait_for_settled_frame(
   events: &SessionEvents,
   timeout: Duration,
   fallback: Option<TerminalSnapshot>,
 ) -> Option<TerminalSnapshot> {
+  const QUIET_WINDOW: Duration = Duration::from_millis(300);
   let deadline = Instant::now() + timeout;
   let mut latest = fallback;
   loop {
-    match wait_session_event(events, Duration::from_millis(300), |event| match event {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+      return None;
+    }
+    let wait = remaining.min(QUIET_WINDOW);
+    match wait_session_event(events, wait, |event| match event {
       SessionEvent::Frame(snapshot) => Some(snapshot),
       _ => None,
     }) {
-      Some(snapshot) => {
-        latest = Some(snapshot);
-        if Instant::now() >= deadline {
-          return latest;
-        }
-      }
-      None => return latest,
+      Some(snapshot) => latest = Some(snapshot),
+      None if wait == QUIET_WINDOW && Instant::now() < deadline => return latest,
+      None => return None,
     }
   }
 }
@@ -129,6 +133,51 @@ fn wait_for_pointer(events: &SessionEvents, timeout: Duration) -> Option<Pointer
     SessionEvent::Control(ControlEvent::Pointer(shape)) => Some(shape),
     _ => None,
   })
+}
+
+/// `echo TOKEN` 在 PowerShell/cmd/POSIX 下通用；将命令回显与真实输出分开，
+/// 只有独立成行的 sentinel 才算 Shell 已执行输入。
+/// 每次调用生成唯一 token，避免命中回滚历史或其他并发用例的输出。
+fn wait_for_shell_ready(session: &Session, events: &SessionEvents) {
+  const READY_TIMEOUT: Duration = Duration::from_secs(60);
+  static NEXT_SENTINEL: AtomicU64 = AtomicU64::new(1);
+  let sentinel = format!(
+    "zhimaterm-ready-{}-{}",
+    std::process::id(),
+    NEXT_SENTINEL.fetch_add(1, Ordering::Relaxed)
+  );
+  type_line(session, &format!("echo {sentinel}"));
+
+  let mut latest = None;
+  let mut failure = None;
+  let ready = wait_session_event(events, READY_TIMEOUT, |event| match event {
+    SessionEvent::Frame(snapshot) => {
+      let stdout_line = snapshot
+        .rendered_text()
+        .lines()
+        .any(|line| line.trim() == sentinel.as_str());
+      if !stdout_line {
+        latest = Some(snapshot);
+      }
+      stdout_line.then_some(())
+    }
+    SessionEvent::Control(ControlEvent::Failed(reason)) => {
+      failure = Some(reason);
+      Some(())
+    }
+    _ => None,
+  });
+  let latest_text = latest
+    .as_ref()
+    .map(TerminalSnapshot::rendered_text)
+    .unwrap_or_else(|| "<无画面帧>".to_owned());
+  if let Some(reason) = failure {
+    panic!("Shell 启动失败，readiness sentinel 未完成：{reason}\n最近画面：\n{latest_text}");
+  }
+  assert!(
+    ready.is_some(),
+    "等待 Shell readiness 超时（{READY_TIMEOUT:?}）：`echo {sentinel}` 没有产生独立输出行。最近画面：\n{latest_text}"
+  );
 }
 
 /// Windows 本地会话默认应启动 PowerShell 而不是 cmd（见 transport::local）。
@@ -166,6 +215,7 @@ fn configured_shell_and_workdir_take_effect() {
     agent_record: None,
     cwd_integration: false,
   });
+  wait_for_shell_ready(&session, &events);
   type_line(&session, "pwd");
 
   let expected = dir.to_string_lossy().into_owned();
@@ -217,6 +267,7 @@ fn local_scrollback_is_restored_by_the_next_session() {
   };
 
   let (session, events) = spawn_with(path.clone());
+  wait_for_shell_ready(&session, &events);
   // Windows 分支同 restored_scrollback_opens_at_the_delivered_size：用
   // PowerShell 的 $e 原生拼 ESC。PATH 上的 printf 是外部环境依赖（scoop 装
   // 的 git 不带 usr\bin），AGENTS.md 约定内联测试不依赖外部环境。
@@ -336,6 +387,7 @@ fn restored_scrollback_opens_at_the_delivered_size() {
     agent_record: None,
     cwd_integration: false,
   });
+  wait_for_shell_ready(&session, &events);
   // PowerShell 5.1 给原生 exe 传无空格参数会剥掉反斜杠，printf 的转义直接
   // 失效（PATH 上有 GNU printf 也救不回来）；Windows 分支用 $e 拼 ESC 原生
   // 输出彩色标记，不依赖 PATH。
@@ -425,6 +477,7 @@ fn ghostty_snapshot_is_written_on_exit_and_restored() {
 
   // 上一个会话：彩色探针输出后退出
   let (session, events) = spawn_ghostty(configured.clone());
+  wait_for_shell_ready(&session, &events);
   #[cfg(windows)]
   let probe = r##"$e=[char]27; Write-Output "$e[1;31msnapshot-probe-4321$e[0m""##;
   #[cfg(not(windows))]
@@ -469,7 +522,7 @@ fn ghostty_snapshot_is_written_on_exit_and_restored() {
     side: CellSide::Left,
     modifiers: GestureModifiers::default(),
   };
-  session.mouse(wheel(24));
+  session.mouse(wheel(24)).expect("mouse accepted");
   let scrolled = wait_for_frame(&events, Duration::from_secs(10), |snapshot| {
     snapshot.rendered_text().contains("上次会话结束于") && snapshot.rendered_text().contains("snapshot-probe-4321")
   })
@@ -519,6 +572,7 @@ fn restored_scrollback_waits_for_a_late_resize() {
     agent_record: None,
     cwd_integration: false,
   });
+  wait_for_shell_ready(&session, &events);
   // 同 restored_scrollback_opens_at_the_delivered_size 的平台分支
   #[cfg(windows)]
   let probe = r##"$e=[char]27; Write-Output "$e[1;31mlate-probe-4321$e[0m""##;
@@ -598,6 +652,7 @@ fn alacritty_jump_mark_is_a_noop_through_the_session() {
     agent_record: None,
     cwd_integration: false,
   });
+  wait_for_shell_ready(&session, &events);
   #[cfg(windows)]
   let filler = "for ($i=0; $i -lt 40; $i++) { Write-Output \"still-$i\" }";
   #[cfg(not(windows))]
@@ -607,19 +662,21 @@ fn alacritty_jump_mark_is_a_noop_through_the_session() {
     snapshot.rendered_text().contains("still-39")
   })
   .expect("输出应上屏");
-  session.mouse(MouseGesture {
-    action: MouseAction::Wheel(WheelDirection::Up, 40),
-    column: 0,
-    row: 0,
-    side: CellSide::Left,
-    modifiers: GestureModifiers::default(),
-  });
-  let _scrolled = wait_for_frame(&events, Duration::from_secs(10), |snapshot| {
+  session
+    .mouse(MouseGesture {
+      action: MouseAction::Wheel(WheelDirection::Up, 40),
+      column: 0,
+      row: 0,
+      side: CellSide::Left,
+      modifiers: GestureModifiers::default(),
+    })
+    .expect("mouse accepted");
+  let scrolled = wait_for_frame(&events, Duration::from_secs(10), |snapshot| {
     snapshot.rendered_text().contains("still-0")
   })
   .expect("滚轮应先回看历史");
   // 等画面静默：启动期残余输出不该算进「无动作」的判定窗
-  let _ = wait_for_settled_frame(&events, Duration::from_secs(3), None);
+  wait_for_settled_frame(&events, Duration::from_secs(3), Some(scrolled)).expect("JumpMark 判定前画面应静默");
 
   session
     .jump_mark(zhimaterm_terminal::MarkDirection::Previous)
@@ -651,6 +708,7 @@ fn hover_cell_reports_relative_links_from_the_startup_directory() {
     agent_record: None,
     cwd_integration: false,
   });
+  wait_for_shell_ready(&session, &events);
   #[cfg(windows)]
   let line = "Write-Output \"see a.txt here\"";
   #[cfg(not(windows))]
@@ -676,13 +734,14 @@ fn hover_cell_reports_relative_links_from_the_startup_directory() {
 
   // 首次悬停：报出 FilePath 链接（目录来自启动目录）
   session.hover_cell(column, row);
-  let link = wait_session_event(&events, Duration::from_secs(10), |event| match event {
-    SessionEvent::Control(ControlEvent::HoveredLink(link)) => Some(link),
+  let report = wait_session_event(&events, Duration::from_secs(10), |event| match event {
+    SessionEvent::Control(ControlEvent::HoveredLink(report)) => Some(report),
     _ => None,
   })
   .expect("首次悬停应报链接");
-  let Some(zhimaterm_terminal::TerminalLink::FilePath { path, .. }) = &link else {
-    panic!("相对路径应是 FilePath：{link:?}");
+  assert_eq!(report.cell, (column, row), "回报必须带回查询格");
+  let Some(zhimaterm_terminal::TerminalLink::FilePath { path, .. }) = &report.link else {
+    panic!("相对路径应是 FilePath：{:?}", report.link);
   };
   assert_eq!(path.as_ref(), "a.txt");
 
@@ -697,10 +756,10 @@ fn hover_cell_reports_relative_links_from_the_startup_directory() {
   // 换到行尾空白：None 也要发（从「是链接」变「不是链接」）
   session.hover_cell(column + 20, row);
   let none = wait_session_event(&events, Duration::from_secs(10), |event| match event {
-    SessionEvent::Control(ControlEvent::HoveredLink(None)) => Some(()),
+    SessionEvent::Control(ControlEvent::HoveredLink(report)) if report.link.is_none() => Some(report.cell),
     _ => None,
   });
-  assert!(none.is_some(), "移出链接应报 None");
+  assert_eq!(none, Some((column + 20, row)), "移出链接应报 None 并携带新格");
   session.close();
   let _ = std::fs::remove_dir_all(&dir);
 }
@@ -745,6 +804,7 @@ fn local_cwd_changes_are_reported_for_workspace_persistence() {
   });
   assert!(first.is_some(), "启动后应上报一次工作目录");
 
+  wait_for_shell_ready(&session, &events);
   type_line(&session, change_dir);
   let moved = wait_session_event(&events, Duration::from_secs(12), |event| match event {
     SessionEvent::Control(ControlEvent::CwdChanged(path)) => Some(path),
@@ -762,6 +822,7 @@ fn local_cwd_changes_are_reported_for_workspace_persistence() {
 #[test]
 fn local_session_accepts_input_and_reports_shell_output() {
   let (session, events) = spawn(80, 24);
+  wait_for_shell_ready(&session, &events);
   // 同上：PowerShell 内建输出，不依赖 PATH printf。
   #[cfg(windows)]
   type_line(&session, "Write-Output 'zhimaterm-local-session-ready'");
@@ -796,6 +857,7 @@ fn foreground_probe_reaches_the_ui_and_tracks_child_programs() {
   }
   let probe = probe.expect("本地会话应发出 ForegroundProbeReady");
 
+  wait_for_shell_ready(&session, &events);
   type_line(&session, "sleep 3");
   let deadline = Instant::now() + Duration::from_secs(10);
   while !probe.busy() && Instant::now() < deadline {
@@ -816,6 +878,7 @@ fn foreground_probe_reaches_the_ui_and_tracks_child_programs() {
 #[test]
 fn scroll_uses_history_and_user_input_returns_to_output() {
   let (session, events) = spawn(40, 4);
+  wait_for_shell_ready(&session, &events);
   // 刷屏命令按平台取默认 Shell 的原生写法；「echo back-to-bottom」两家通用
   #[cfg(windows)]
   let flood = r#"1..10 | ForEach-Object { Write-Output "line-$_" }"#;
@@ -830,13 +893,17 @@ fn scroll_uses_history_and_user_input_returns_to_output() {
   assert_eq!(latest.display_offset, 0);
   assert!(latest.history_size > 0, "输出应进入滚动历史");
 
-  session.mouse(gesture(MouseAction::Wheel(WheelDirection::Up, 3), 0, 0));
+  session
+    .mouse(gesture(MouseAction::Wheel(WheelDirection::Up, 3), 0, 0))
+    .expect("mouse accepted");
   let scrolled = wait_for_frame(&events, Duration::from_secs(3), |snapshot| snapshot.display_offset > 0);
   assert!(scrolled.is_some(), "滚动命令应产生回看视图");
   // 回看后视口内容必须是更早的行，而不是最新输出
   assert!(scrolled.unwrap().rendered_text().contains("line-"));
 
-  session.mouse(gesture(MouseAction::Wheel(WheelDirection::Up, 10_000), 0, 0));
+  session
+    .mouse(gesture(MouseAction::Wheel(WheelDirection::Up, 10_000), 0, 0))
+    .expect("mouse accepted");
   let top = wait_for_frame(&events, Duration::from_secs(3), |snapshot| snapshot.display_offset > 0);
   assert!(top.is_some(), "持续滚动应停留在历史顶部");
 
@@ -852,6 +919,7 @@ fn scroll_uses_history_and_user_input_returns_to_output() {
 #[test]
 fn search_reaches_scrollback_and_reports_highlight_in_frames() {
   let (session, events) = spawn(40, 4);
+  wait_for_shell_ready(&session, &events);
   #[cfg(windows)]
   let flood = r#"1..10 | ForEach-Object { Write-Output "line-$_" }"#;
   #[cfg(not(windows))]
@@ -867,7 +935,7 @@ fn search_reaches_scrollback_and_reports_highlight_in_frames() {
   // PS 提示符与 ConPTY 重绘在 flood 之后仍有尾流；带着运动中的视口搜索，
   // 高亮坐标会被 follow_output 的回底帧冲掉（实测高亮行与内容错位）。
   // 等画面静默再搜，高亮帧才稳定。
-  wait_for_settled_frame(&events, Duration::from_secs(3), None);
+  wait_for_settled_frame(&events, Duration::from_secs(3), Some(latest)).expect("搜索前画面应在截止前静默");
 
   session
     .search("line-3", false, SearchDirection::Forward)
@@ -921,6 +989,7 @@ fn search_reaches_scrollback_and_reports_highlight_in_frames() {
 #[test]
 fn selection_copy_round_trips_through_the_worker() {
   let (session, events) = spawn(40, 4);
+  wait_for_shell_ready(&session, &events);
   // 40 列视口里 printf 命令的回显会把探针词折断（contains 匹配不上回显），
   // 必须等真实输出；Windows 无 PATH printf，用内建输出。
   #[cfg(windows)]
@@ -936,22 +1005,26 @@ fn selection_copy_round_trips_through_the_worker() {
   );
 
   // 覆盖整个视口，确保选到输出行
-  session.mouse(gesture(
-    MouseAction::Press {
-      button: MouseButton::Left,
-      click_count: 1,
-    },
-    0,
-    0,
-  ));
-  session.mouse(MouseGesture {
-    action: MouseAction::Motion(Some(MouseButton::Left)),
-    column: 39,
-    row: 3,
-    side: CellSide::Right,
-    modifiers: GestureModifiers::default(),
-  });
-  session.copy_selection();
+  session
+    .mouse(gesture(
+      MouseAction::Press {
+        button: MouseButton::Left,
+        click_count: 1,
+      },
+      0,
+      0,
+    ))
+    .expect("mouse accepted");
+  session
+    .mouse(MouseGesture {
+      action: MouseAction::Motion(Some(MouseButton::Left)),
+      column: 39,
+      row: 3,
+      side: CellSide::Right,
+      modifiers: GestureModifiers::default(),
+    })
+    .expect("mouse accepted");
+  session.copy_selection().expect("copy accepted");
 
   let copied = wait_for_copy(&events, Duration::from_secs(3));
   let copied = copied.expect("应收到复制结果");
@@ -959,16 +1032,20 @@ fn selection_copy_round_trips_through_the_worker() {
   assert!(text.contains("zhimaterm-copy-me"), "复制内容不完整：{text}");
 
   // 单击未形成范围时，worker 必须回“没有选中内容”而不是空串
-  session.mouse(gesture(
-    MouseAction::Press {
-      button: MouseButton::Left,
-      click_count: 1,
-    },
-    2,
-    0,
-  ));
-  session.mouse(gesture(MouseAction::Release(MouseButton::Left), 2, 0));
-  session.copy_selection();
+  session
+    .mouse(gesture(
+      MouseAction::Press {
+        button: MouseButton::Left,
+        click_count: 1,
+      },
+      2,
+      0,
+    ))
+    .expect("mouse accepted");
+  session
+    .mouse(gesture(MouseAction::Release(MouseButton::Left), 2, 0))
+    .expect("mouse accepted");
+  session.copy_selection().expect("copy accepted");
   assert_eq!(wait_for_copy(&events, Duration::from_secs(3)), Some(None));
 
   session.close();
@@ -1019,15 +1096,7 @@ fn failed_startup_reports_the_reason_instead_of_hanging() {
 #[test]
 fn exiting_the_shell_reports_a_clean_exit() {
   let (session, events) = spawn(80, 24);
-  // 等 Shell 出第一帧再发 exit：并发跑测试时 PowerShell 冷启动可能远慢于
-  // 输入发送，把命令塞给还没起来的 Shell 会让退出等待随机超时
-  assert!(
-    wait_for_frame(&events, Duration::from_secs(60), |snapshot| {
-      !snapshot.rendered_text().trim().is_empty()
-    })
-    .is_some(),
-    "应等到 Shell 的第一帧输出"
-  );
+  wait_for_shell_ready(&session, &events);
   type_line(&session, "exit");
 
   let deadline = Instant::now() + Duration::from_secs(20);
@@ -1056,6 +1125,8 @@ fn exiting_the_shell_reports_a_clean_exit() {
 fn sessions_keep_independent_state() {
   let (first, first_events) = spawn(40, 6);
   let (second, second_events) = spawn(40, 6);
+  wait_for_shell_ready(&first, &first_events);
+  wait_for_shell_ready(&second, &second_events);
 
   #[cfg(windows)]
   type_line(&first, "Write-Output 'ONLY-FIRST'");
@@ -1104,6 +1175,7 @@ fn sessions_keep_independent_state() {
 #[test]
 fn double_click_selects_the_word_under_the_pointer() {
   let (session, events) = spawn(40, 4);
+  wait_for_shell_ready(&session, &events);
   // ConPTY 会把 ESC[2J 的清屏效果在随后一帧回滚（整帧重绘为回显内容），
   // 清屏定位不可依赖：探针输出纯文本，等画面静默后在最新帧里定位词的
   // 真实坐标再双击。回显里完整词被 40 列折行截断，定位命中的必是输出行。
@@ -1119,15 +1191,17 @@ fn double_click_selects_the_word_under_the_pointer() {
   let (row, column) = locate_in_snapshot(&frame, "alpha beta gamma").expect("静默帧里应有探针文本");
 
   // "beta" 从探针文本起始列 +6 起（alpha 5 字符 + 1 空格）
-  session.mouse(gesture(
-    MouseAction::Press {
-      button: MouseButton::Left,
-      click_count: 2,
-    },
-    column + 6,
-    row,
-  ));
-  session.copy_selection();
+  session
+    .mouse(gesture(
+      MouseAction::Press {
+        button: MouseButton::Left,
+        click_count: 2,
+      },
+      column + 6,
+      row,
+    ))
+    .expect("mouse accepted");
+  session.copy_selection().expect("copy accepted");
 
   let copied = wait_for_copy(&events, Duration::from_secs(3)).expect("应收到复制结果");
   assert_eq!(copied.as_deref(), Some("beta"));
@@ -1143,6 +1217,7 @@ fn double_click_selects_the_word_under_the_pointer() {
 )]
 fn mouse_reporting_reaches_the_program_instead_of_selecting() {
   let (session, events) = spawn(80, 24);
+  wait_for_shell_ready(&session, &events);
   let probe = concat!(
     r#"printf '\033[?1000h\033[?1006h'; "#,
     "stty raw -echo; ",
@@ -1161,14 +1236,16 @@ fn mouse_reporting_reaches_the_program_instead_of_selecting() {
   );
 
   // 列 10、行 5 → SGR 坐标 11;6，左键编号 0
-  session.mouse(gesture(
-    MouseAction::Press {
-      button: MouseButton::Left,
-      click_count: 1,
-    },
-    10,
-    5,
-  ));
+  session
+    .mouse(gesture(
+      MouseAction::Press {
+        button: MouseButton::Left,
+        click_count: 1,
+      },
+      10,
+      5,
+    ))
+    .expect("mouse accepted");
 
   let output = wait_for_frame(&events, Duration::from_secs(5), |snapshot| {
     snapshot.rendered_text().contains("MOUSE-SGR-OK")
@@ -1181,7 +1258,7 @@ fn mouse_reporting_reaches_the_program_instead_of_selecting() {
   );
 
   // 程序接管鼠标后不应留下本地选区
-  session.copy_selection();
+  session.copy_selection().expect("copy accepted");
   assert_eq!(wait_for_copy(&events, Duration::from_secs(3)), Some(None));
 
   session.close();
@@ -1195,6 +1272,7 @@ fn mouse_reporting_reaches_the_program_instead_of_selecting() {
 )]
 fn color_queries_are_answered_with_the_effective_palette() {
   let (session, events) = spawn(80, 24);
+  wait_for_shell_ready(&session, &events);
   // 期望值：DEFAULT_FOREGROUND = 0xd9e2ea，每个分量写两遍；结尾镜像查询的
   // BEL（alacritty 上游 vte 行为，ADR-060 步骤 1c），整条应答 24 字节
   let probe = concat!(
@@ -1226,6 +1304,7 @@ fn color_queries_are_answered_with_the_effective_palette() {
 )]
 fn pixel_size_queries_use_the_reported_cell_size() {
   let (session, events) = spawn(80, 24);
+  wait_for_shell_ready(&session, &events);
   // 字符尺寸 80x24、格子 10x20 → 像素 800x480，回复格式由核心给出
   session.resize(80, 24, 10, 20).expect("发送 resize");
 
@@ -1258,6 +1337,7 @@ fn pixel_size_queries_use_the_reported_cell_size() {
 )]
 fn pointer_shape_follows_mouse_reporting() {
   let (session, events) = spawn(80, 24);
+  wait_for_shell_ready(&session, &events);
 
   // 直接等指针事件：等待辅助函数会丢弃不匹配的事件，所以这里不先等画面帧。
   // Windows 默认 Shell 是 PowerShell：它向外传参时会丢参数里的反斜杠，且
@@ -1292,6 +1372,7 @@ fn pointer_shape_follows_mouse_reporting() {
 #[test]
 fn ime_text_is_typed_into_the_pty_verbatim() {
   let (session, events) = spawn(80, 24);
+  wait_for_shell_ready(&session, &events);
   // "中文" 是 6 字节 UTF-8
   #[cfg(windows)]
   let (probe, ready) = (pty_probe_command("ime"), "READY-IME");
@@ -1341,6 +1422,7 @@ fn ime_text_is_typed_into_the_pty_verbatim() {
 )]
 fn application_cursor_mode_changes_arrow_key_bytes() {
   let (session, events) = spawn(80, 24);
+  wait_for_shell_ready(&session, &events);
   // READY 标记用来确认已经进 raw 模式、方向键字节不会被行缓冲扣住
   let probe = concat!(
     "stty raw -echo; ",
@@ -1385,6 +1467,7 @@ fn application_cursor_mode_changes_arrow_key_bytes() {
 #[test]
 fn shell_queries_are_answered_on_the_pty() {
   let (session, events) = spawn(80, 24);
+  wait_for_shell_ready(&session, &events);
   // 必须先进 raw 模式：规范模式会把没有换行的应答扣在行缓冲里，head 读不到。
   // 判定交给 Shell 自己做，标记拆成两段拼出来，避免匹配到命令行回显本身。
   #[cfg(windows)]
@@ -1417,6 +1500,7 @@ fn shell_queries_are_answered_on_the_pty() {
 #[test]
 fn input_latency_stays_low_while_output_is_flooding() {
   let (session, events) = spawn(80, 24);
+  wait_for_shell_ready(&session, &events);
   // 持续刷屏，且不等待它结束
   type_line(
     &session,
@@ -1448,7 +1532,7 @@ fn input_latency_stays_low_while_output_is_flooding() {
 mod wsl {
   use std::time::Duration;
 
-  use super::{type_line, wait_for_exit, wait_for_frame};
+  use super::{type_line, wait_for_exit, wait_for_frame, wait_for_shell_ready};
   use crate::{ExitReason, LocalShell, Session, SessionConfig, SessionEvents, SessionTarget, StartupSize};
 
   fn spawn_wsl(distro: &str) -> (Session, SessionEvents) {
@@ -1474,6 +1558,7 @@ mod wsl {
   fn wsl_session_runs_distro_shell_from_home_and_exits() {
     let distro = std::env::var("ZHIMATERM_WSL_DISTRO").expect("需要 ZHIMATERM_WSL_DISTRO");
     let (session, events) = spawn_wsl(&distro);
+    wait_for_shell_ready(&session, &events);
 
     // 发行版可能停着，冷启动给足时间；$WSL_DISTRO_NAME 证明进的是指定发行版
     type_line(&session, "echo wsl-e2e-$WSL_DISTRO_NAME");

@@ -161,6 +161,8 @@ pub struct SessionConfig {
 
 /// 命令队列上限：界面卡顿时不允许按键在内存里无限堆积。
 const COMMAND_QUEUE_CAPACITY: usize = 256;
+/// 关闭唤醒只保留一个信号：重复关闭共享同一次排队的唤醒。
+const SHUTDOWN_QUEUE_CAPACITY: usize = 1;
 /// 画面帧只保留一帧：UI 没取走时 worker 用阻塞背压等它，而不是继续堆积或丢弃最后一帧。
 const FRAME_QUEUE_CAPACITY: usize = 1;
 /// 控制事件（启动/退出/复制结果）必须送达，容量按低频事件给足。
@@ -176,11 +178,12 @@ pub struct Session {
 
 struct HandleInner {
   commands: Sender<SessionCommand>,
+  shutdown: Sender<()>,
 }
 
 impl Drop for HandleInner {
   fn drop(&mut self) {
-    let _ = self.commands.try_send(SessionCommand::Close);
+    let _ = self.shutdown.try_send(());
   }
 }
 
@@ -259,6 +262,8 @@ enum SessionCommand {
     side: CellSide,
     overshoot: Option<zhimaterm_terminal::VerticalOvershoot>,
   },
+  /// 显式关闭命令保留给测试与旧调用；UI 关闭走 shutdown，避免命令队列满时丢失。
+  #[cfg_attr(not(test), allow(dead_code))]
   Close,
 }
 
@@ -317,11 +322,20 @@ pub enum ControlEvent {
   /// OSC 133 命令标记的当前全量列表（CORE-24）：跳转导航的输入。
   CommandMarks(std::sync::Arc<[CommandMark]>),
   /// 悬停处的链接解析结果（UX-10–17 的 worker 半边）：相对路径解析
-  /// 归 worker（目录随会话 cwd 维护），None = 该处不是链接。只在结果
-  /// 与上一次不同时发出（去重）。
-  HoveredLink(Option<zhimaterm_terminal::TerminalLink>),
+  /// 归 worker（目录随会话 cwd 维护），`link` 为 None = 该处不是链接。
+  /// `cell` 是查询时的视口坐标：视图必须用它校验成果仍属于当前悬停格，
+  /// 迟到的旧回报不能挪到新格上生效。
+  HoveredLink(HoveredLink),
   Exited(SessionExit),
   Failed(String),
+}
+
+/// 一次悬停解析的完整结果。`cell` 是 worker 查询时的视口坐标
+/// `(column, row)`；与结果一起携带，让视图能拒绝换格后才到达的旧回报。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HoveredLink {
+  pub cell: (usize, usize),
+  pub link: Option<zhimaterm_terminal::TerminalLink>,
 }
 
 /// OSC 9;4 的进度状态（与 terminal 的同名类型一一对应；CORE-23）。
@@ -355,7 +369,7 @@ pub enum CommandMarkKind {
 
 /// 鼠标指针形状。程序接管鼠标后点击属于程序，指针用箭头；否则提示这里
 /// 可以选择文本。ADR-078 后扩展为能表达 OSC 22 的形状集合（CORE-26，
-/// ghostty 会话由核心回调产出）：每个形状映射到一个 gpui CursorStyle，
+/// ghostty 会话由核心回调产出）：每个形状映射到一个视图层光标样式，
 /// 没有对应样式的形状由视图回落默认箭头。`Arrow` / `Text` 仍是默认规则
 /// 的两个出口（鼠标上报开 = 箭头，关 = 文本光标）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -448,8 +462,9 @@ impl SessionEvents {
 
 /// 会话命令的发送结果。通道层的两态天然不同，调用方对它们的正确反应也不同：
 /// 队列满是背压（等一等再发），通道关闭是会话终态（不再发）。
-/// 尽力而为的命令（焦点/鼠标/主题）不走这条带反馈的路径，沿用丢弃语义；
-/// resize 例外——它的丢弃不可自愈（几何不变就不会再发），必须带反馈。
+/// 焦点、鼠标按键与 resize 丢弃都不可自愈：焦点边沿不会自行重发，鼠标
+/// press/release 丢失会让 worker 的选区/按键状态悬挂，几何不变也不会重发。
+/// 这些命令因此统一带反馈，由调用方按输入 FIFO 重试。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommandError {
   /// 命令队列有界且已满：worker 正在排空积压，稍后重试即可
@@ -482,8 +497,10 @@ impl Session {
     self.send(SessionCommand::Key(key))
   }
 
-  pub fn focus(&self, focused: bool) {
-    let _ = self.inner.commands.try_send(SessionCommand::Focus(focused));
+  /// 上报窗口焦点进入/离开。程序只在 FOCUS_IN_OUT 开启时写字节，但边沿本身
+  /// 仍需可靠送达；队列满时由调用方保留并稍后重试。
+  pub fn focus(&self, focused: bool) -> Result<(), CommandError> {
+    self.send(SessionCommand::Focus(focused))
   }
 
   /// 粘贴走 worker，因为是否需要 bracketed paste 包裹由终端当前模式决定。
@@ -491,13 +508,16 @@ impl Session {
     self.send(SessionCommand::Paste(text))
   }
 
-  /// 上报鼠标手势。选区、滚动与鼠标协议上报都由 worker 决定。
-  pub fn mouse(&self, gesture: MouseGesture) {
-    let _ = self.inner.commands.try_send(SessionCommand::Mouse(gesture));
+  /// 上报鼠标手势。选区、滚动与鼠标协议上报都由 worker 决定；press/release
+  /// 丢失会悬挂 worker 状态，因此投递结果如实交回调用方。
+  pub fn mouse(&self, gesture: MouseGesture) -> Result<(), CommandError> {
+    self.send(SessionCommand::Mouse(gesture))
   }
 
-  pub fn copy_selection(&self) {
-    let _ = self.inner.commands.try_send(SessionCommand::CopySelection);
+  /// 复制选区要走 worker 的滚动历史与选区语义；队列满时由调用方保留重试，
+  /// 静默丢弃会让用户以为复制成功但剪贴板没有更新。
+  pub fn copy_selection(&self) -> Result<(), CommandError> {
+    self.send(SessionCommand::CopySelection)
   }
 
   /// IME 提交的文本按原样进入 PTY：这是"打字"，不是粘贴。
@@ -599,7 +619,8 @@ impl Session {
   }
 
   pub fn close(&self) {
-    let _ = self.inner.commands.try_send(SessionCommand::Close);
+    // 关闭不能挤命令队列：UI 关格时队列可能正积压，唤醒必须独立送达。
+    let _ = self.inner.shutdown.try_send(());
   }
 }
 
@@ -615,10 +636,14 @@ pub fn spawn(config: SessionConfig) -> (Session, SessionEvents) {
   );
 
   let (command_tx, command_rx) = smol::channel::bounded(COMMAND_QUEUE_CAPACITY);
+  let (shutdown_tx, shutdown_rx) = smol::channel::bounded(SHUTDOWN_QUEUE_CAPACITY);
   let (frame_tx, frame_rx) = smol::channel::bounded(FRAME_QUEUE_CAPACITY);
   let (control_tx, control_rx) = smol::channel::bounded(CONTROL_QUEUE_CAPACITY);
   let session = Session {
-    inner: Arc::new(HandleInner { commands: command_tx }),
+    inner: Arc::new(HandleInner {
+      commands: command_tx,
+      shutdown: shutdown_tx,
+    }),
   };
 
   thread::Builder::new()
@@ -631,7 +656,7 @@ pub fn spawn(config: SessionConfig) -> (Session, SessionEvents) {
       // worker 的任何 panic 都必须变成 Failed 事件：静默崩溃会让会话
       // 永远停在"正在启动"，用户看不到任何失败原因
       let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        worker::run(config, command_rx, control_tx.clone(), frame_tx)
+        worker::run(config, command_rx, shutdown_rx, control_tx.clone(), frame_tx)
       }));
       let result = match &outcome {
         Ok(Ok(())) => "ok",
@@ -677,11 +702,42 @@ pub fn spawn(config: SessionConfig) -> (Session, SessionEvents) {
 // 名字不用 `tests`：crate 根的 `mod tests` 留给 `tests/` 目录的门控 e2e 驱动。
 #[cfg(test)]
 mod session_tests {
+  use std::sync::Arc;
   use std::time::Duration;
 
-  use smol::channel::bounded;
+  use smol::channel::{TrySendError, bounded};
 
-  use super::{ControlEvent, LocalShell, SessionEvent, SessionEvents, SessionTarget};
+  use super::{
+    ControlEvent, HandleInner, LocalShell, Session, SessionCommand, SessionEvent, SessionEvents, SessionTarget,
+  };
+
+  /// 关闭不能依赖可满的命令队列：队列积压时 shutdown 仍必须唤醒 worker。
+  #[test]
+  fn close_reaches_shutdown_channel_when_commands_are_full() {
+    let (command_tx, command_rx) = bounded(1);
+    let (shutdown_tx, shutdown_rx) = bounded(1);
+    command_tx
+      .try_send(SessionCommand::Focus(true))
+      .expect("命令队列此时为空");
+    assert!(matches!(
+      command_tx.try_send(SessionCommand::Focus(false)),
+      Err(TrySendError::Full(_))
+    ));
+
+    let session = Session {
+      inner: Arc::new(HandleInner {
+        commands: command_tx,
+        shutdown: shutdown_tx,
+      }),
+    };
+    session.close();
+
+    assert!(shutdown_rx.try_recv().is_ok(), "关闭信号必须绕过已满的命令队列");
+    assert!(
+      matches!(command_rx.try_recv(), Ok(SessionCommand::Focus(true))),
+      "关闭不是写进命令队列的"
+    );
+  }
 
   /// 来源标签（ADR-021）：默认本地 shell 是 本地Shell，一眼看出每格连的是哪。
   #[test]

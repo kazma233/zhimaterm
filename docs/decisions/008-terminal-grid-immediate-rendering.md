@@ -91,3 +91,11 @@ ADR-003 确立了 worker 持有终端状态、UI 只消费快照的边界，但�
 
 - [ADR-003](003-terminal-rendering-and-input.md)：终端渲染与输入边界。
   worker/快照契约未变，本文只改 UI 内部的网格绘制方式。
+
+## 修订（2026-12-31，ADR-081）：立即模式网格退役
+
+gpui `canvas`/`GridPainter` 与 `shape_line`/字形回钉实现退役。worker 快照、
+`GridGeometry`、命中测试、块元素几何、留白推导、选区/搜索/链接几何与图像
+层序继续有效，改为 nsh Terminal 自带的文本层加 app 的 nsh Canvas/叠加层。
+新终端渲染器必须保持本文列出的可观察行为与性能门槛；具体接缝见
+[ADR-081](081-nsh-ui-rewrite.md) 与 `context/nsh-ui-rewrite-design.md`。

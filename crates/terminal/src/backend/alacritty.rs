@@ -134,6 +134,18 @@ fn is_functional_key(key: &str) -> bool {
       | "f10"
       | "f11"
       | "f12"
+      | "f13"
+      | "f14"
+      | "f15"
+      | "f16"
+      | "f17"
+      | "f18"
+      | "f19"
+      | "f20"
+      | "f21"
+      | "f22"
+      | "f23"
+      | "f24"
   )
 }
 
@@ -355,6 +367,9 @@ impl TerminalCore for AlacrittyCore {
     let mode = self.term.mode();
     TermModes {
       app_cursor: mode.contains(TermMode::APP_CURSOR),
+      bracketed_paste: mode.contains(TermMode::BRACKETED_PASTE),
+      // ADR-078：上游 kitty 协议保持关闭，本后端不模拟增强键盘编码。
+      kitty_keyboard: false,
       alt_screen: mode.contains(TermMode::ALT_SCREEN),
       focus_in_out: mode.contains(TermMode::FOCUS_IN_OUT),
       mouse_report_click: mode.contains(TermMode::MOUSE_REPORT_CLICK),
@@ -484,6 +499,18 @@ impl TerminalCore for AlacrittyCore {
       "f10" => tilde(21, modifier),
       "f11" => tilde(23, modifier),
       "f12" => tilde(24, modifier),
+      "f13" => tilde(25, modifier),
+      "f14" => tilde(26, modifier),
+      "f15" => tilde(28, modifier),
+      "f16" => tilde(29, modifier),
+      "f17" => tilde(31, modifier),
+      "f18" => tilde(32, modifier),
+      "f19" => tilde(33, modifier),
+      "f20" => tilde(34, modifier),
+      "f21" => tilde(42, modifier),
+      "f22" => tilde(43, modifier),
+      "f23" => tilde(44, modifier),
+      "f24" => tilde(45, modifier),
       _ if key.control && key.key.chars().count() == 1 => {
         let character = key.key.as_bytes()[0].to_ascii_uppercase();
         if character.is_ascii_alphabetic() || (b'@'..=b'_').contains(&character) {

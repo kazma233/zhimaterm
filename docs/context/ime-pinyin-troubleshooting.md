@@ -1,7 +1,7 @@
 # 排障记录：中文拼音「只显示第一个字符」——三层叠加的假象
 
-状态：已定位并修复（2026-10，决策与修复见 [ADR-033](../decisions/033-option-as-alt.md)）。
-记录排查路径与可复用的诊断方法，供以后处理 gpui 输入/绘制类问题时参考。
+状态：历史排障记录（2026-10 已定位并修复，决策与修复见 [ADR-033](../decisions/033-option-as-alt.md)）。
+记录排查路径与可复用的诊断方法，供以后处理输入/绘制类问题时作历史参考。
 
 ## 现象
 
@@ -71,7 +71,7 @@
   绘制层（paint 入参）各打一行，配合管道 `| uniq` 只看变化。
 - **给可疑绘制物铺显眼背景色**是绘制问题的终局手段：同时回答位置、
   尺寸、遮挡、图层顺序四个问题，比读渲染代码快得多。
-- **gpui 的 IME 契约**：`text_for_range` 返回 `None` 但 `marked_text_range`
+- **gpui 时期的 IME 契约**：`text_for_range` 返回 `None` 但 `marked_text_range`
   返回 `Some` 是矛盾组合，输入法行为不可预期；实现 `EntityInputHandler`
   时两者必须自洽（参考本仓库 `ui/input/core.rs` 的真实缓冲区实现）。
 - **死路记录**：「`accepts_text_input` 在 option 修饰时返回 false 绕过

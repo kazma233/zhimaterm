@@ -2,39 +2,49 @@
 
 ZhimaTerm 是面向开发者的 Rust 桌面终端（macOS/Linux/Windows）：本地 Shell（Windows 含 WSL）与多标签分屏。SSH/SFTP 已移除（ADR-079）。改代码前先读 [ADR 目录](docs/README.md) 与 [术语表](GLOSSARY.md)；行为口径以 [需求规格](docs/context/requirements.md) 与已接受 ADR 为准——与实现不一致时，先更新对应文档或新增 ADR，再修改行为。
 
+**UI 框架门禁（框架选型冻结；三平台与人工验收仍未完成，ADR-081）**：桌面 UI 固定为 nsh 0.12 + nsh-ui 0.3
+（`nsh-core` / `nsh-base` / `nsh-platform-{macos,linux,windows}` = 0.12.0，
+`nsh-ui` = 官方 `v0.3.0` tag）。活动代码、manifest、测试与打包流程不得再引入
+`gpui`/`gpui_platform`、其组件或测试宏，也不得保留第二套 UI；新增界面按
+[技术设计](docs/context/nsh-ui-rewrite-design.md) 与
+[BDD](docs/context/bdd-nsh-ui.md) 实现。只有 `app`/`ui` 允许依赖 nsh，领域
+crate 继续零 UI 框架依赖。
+
 ## 仓库布局
 
 根 Cargo.toml 是纯 workspace（无根级 src/）。强制的分层边界落在 workspace 的 crate 上，app crate 是外壳与视图。依赖只允许
-`app → session → terminal → base`、`app → ui → base`
-与 `session → local`
+`app → ui → nsh + base`、`app → session / terminal / local / base`、
+`session → terminal / local / base`、`terminal → base`、`local → base`
 自上而下，反向引用由 Cargo 依赖图直接拒绝（[ADR-007](docs/decisions/007-module-boundaries.md)，
-2026-12-28 修订十七）：
+ADR-081 修订）：
 
 ```
-crates/base         zhimaterm-base         叶子与基础层：config_paths / diagnostics / input / theme
+crates/base         zhimaterm-base         叶子与基础层：config_paths / cwd_uri / diagnostics /
+                                           font / format / input / theme
                                            （纯数据与语义，零 UI 框架依赖）
-crates/ui           zhimaterm-ui           界面层基础：主题状态 / font / 通用组件 / keys 按键桥
-                                           ——gpui 只允许出现在本 crate 与 app
-crates/terminal     zhimaterm-terminal     终端模型（VT 模型与颜色）；代码本身零 gpui 引用
+crates/ui           zhimaterm-ui           界面层基础：nsh 主题桥 / fonts / icons / scale /
+                                           widgets；nsh 只允许出现在本 crate 与 app
+crates/terminal     zhimaterm-terminal     终端模型（VT 模型与颜色，零 UI 框架依赖）
 crates/local        zhimaterm-local        本地终端域：pty / shells / cwd / cwd_integration /
                                            editors / wsl / peb / probe + pty 探针二进制
-                                           （探针面板视图在 app::views）
+                                           （运行面板在 app::sidebar，进程详情在 app::modals）
 crates/session      zhimaterm-session      会话域：协议与内核（worker、scrollback）、本地 PTY 传输、
                                            Agent 恢复域、重量级测试（tests/）
 crates/app          zhimaterm-app          外壳与视图（workspace 唯一 bin，bin 名 zhimaterm）：
-                    app/                    mod / sessions / workspace_io / modals / keys / render
-                    views/                  共享渲染件（grid、terminal_view、panes、session_state、
-                                            terminal_keys、shell、icons、theme_picker、title_bar、
-                                            run_panel、session_notice）与业务专属视图
-                                            （wsl_page，ADR-056，仅 Windows；probe_panel、
-                                            gallery——ADR-007 修订十四自域上移 / ADR-072 调试入口）
-                    settings/、workspace.rs  余留域（依赖图顶端或只被外壳消费）
+                    lib.rs                   nsh 应用根、应用菜单与快捷键装配
+                    state.rs / shell.rs      外壳状态（标签/分屏/事件泵/设置）与视图装配
+                    terminal*.rs             终端视图、nsh 输入接管与块元素几何
+                    sidebar.rs / title_bar.rs / panes.rs / icons.rs
+                                            侧栏、顶栏、分屏树、SVG 入口
+                    modals/ / settings/      设置、WSL、快捷键、主题、进程详情与确认模态
+                    workspace.rs / ui_theme.rs
+                                            布局持久化与设置→nsh 主题适配
                     main.rs                 入口
 ```
 
 `local` 是独立的叶域 crate，零 UI 框架依赖：机制保持叶子地位（可被会话内核
-依赖），探针面板视图上移外壳。gpui 只允许出现在 `ui` 与 `app` 两个 crate
-（`connections` 的表单实体例外已随该 crate 移除而消失，ADR-079）。
+依赖），运行面板与进程详情视图留在外壳。nsh 只允许出现在 `ui` 与 `app`
+两个 crate。
 
 完整模块清单与逐文件职责见 [开发指南](docs/context/development.md)。
 
@@ -87,7 +97,7 @@ task install                       # 构建release + 按平台做桌面集成（
 ## 模块约定
 
 - 跨平台差异按厚度选档：常量差异是表字段（档 1）、平台专属概念做 cfg 变体且门控同门（档 2）、整套实现差异用平台模块整文件（档 3）、厚差异才显式 trait（档 4）；运行时 dyn 与平台差异无关，为平台上抽象是过度设计（[ADR-029](docs/decisions/029-cross-platform-code-conventions.md)）。
-- 界面表现统一走 `crates/ui`：按钮用语义基座（焦点、Enter/Space、焦点环、默认光标），图标用 `ui::icon` 的 SVG，不用文字字形或 emoji；手型光标只给会离开应用上下文的链接/文件路径/Email。字号/间距/圆角用 `ui::text` / `ui::space` / `ui::radius` 的语义档位，不写裸数值。规范见 [界面规范](docs/context/ui-guidelines.md) 与 [ADR-072](docs/decisions/072-ui-semantics-and-design-system.md)。
+- 界面表现统一走 `crates/ui`：可交互控件走 nsh-base 的语义元素（焦点、Enter/Space、焦点环、默认光标），图标用 `zhimaterm_ui::icons` / `widgets::icon` 的 SVG，不用文字字形或 emoji；手型光标只给会离开应用上下文的链接/文件路径/Email。字号、间距、圆角、控件与行高用 `zhimaterm_ui::scale` 的语义档位，不写裸数值。规范见 [界面规范](docs/context/ui-guidelines.md) 与 [ADR-072](docs/decisions/072-ui-semantics-and-design-system.md)。
 - 终端状态只在 worker 内产生与变更，UI 只消费画面帧；字节级输入编码在 worker（模式只有 worker 持有）。
 - 理解业务逻辑沿调用链与接口契约逐层看，不用字符串匹配猜实现；改接口前先确认直接调用方与下游依赖。
 

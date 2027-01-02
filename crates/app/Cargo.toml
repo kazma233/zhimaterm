@@ -15,11 +15,10 @@ zhimaterm-session = { path = "../session" }
 zhimaterm-ui = { path = "../ui" }
 anyhow = "1"
 chrono = "0.4"
-# kitty 图像纹理构造（ADR-065）：Frame/RgbaImage 与 gpui 内部解码共用同一
-# 版本面（0.25 / smallvec 1.6），渲染器按 BGRA 消费
+# kitty 图像纹理构造（ADR-065）：Frame/RgbaImage 的渲染器按 BGRA 消费
 image = "0.25"
-gpui = { version = "=0.3.0" }
-gpui_platform = { version = "=0.3.0", features = ["font-kit", "runtime_shaders", "wayland", "x11"] }
+nsh-core = { version = "=0.12.0" }
+nsh-base = { version = "=0.12.0", default-features = false, features = ["term"] }
 log = "0.4"
 regex = "1"
 serde = { version = "=1.0.229", features = ["derive"] }
@@ -31,6 +30,7 @@ unicode-segmentation = "1"
 unicode-width = "0.2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+nsh-platform-macos = { version = "=0.12.0", default-features = false, features = ["term", "svg"] }
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     "NSResponder",
@@ -41,11 +41,13 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
 ] }
 
 [target.'cfg(windows)'.dependencies]
-# 目录选择对话框（WSL 安装位置）：原生文件对话框，仅 Windows 接入
-rfd = "0.15"
+nsh-platform-windows = { version = "=0.12.0", default-features = false, features = ["term", "svg"] }
+[target.'cfg(target_os = "linux")'.dependencies]
+nsh-platform-linux = { version = "=0.12.0", default-features = false, features = ["term", "svg"] }
 
 [dev-dependencies]
-gpui = { version = "=0.3.0", features = ["test-support"] }
+nsh-engine = { version = "=0.12.0", default-features = false }
+nsh-testing = { version = "=0.12.0", default-features = false }
 
 [[bin]]
 name = "zhimaterm"

@@ -1,5 +1,8 @@
 /target/
 
+# nsh 生成的构建/描述缓存；项目清单 nsh.json 需要入库
+.nsh/
+
 .DS_Store
 .task/
 

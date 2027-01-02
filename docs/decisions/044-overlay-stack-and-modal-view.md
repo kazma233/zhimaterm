@@ -260,3 +260,11 @@ SFTP 面板重新加入**进行中任务区**——每条任务两行，任务�
 
 本文中「记录」模态（会话输出日志）的入口与实现随 ADR-066 删除；操作记录
 模态保留。叠放栈与 `ModalView` 规范不变。
+
+## 修订（2027-01-01，ADR-081）：应用浮层栈退役
+
+nsh 重写后不再存在 app 侧 `OverlayHost`/`ModalView` 浮层栈；模态由 app 的
+`Modal` 业务枚举映射为 nsh Dialog，焦点、Esc 与顶层抑制由 nsh 组件与
+`AppState` 状态共同约束。WSL 管理/新增/设置不再通过应用栈叠放。本文的
+`OverlayHost`、`Layer`、`ModalView::species` 与栈顶 API 描述保留为历史，
+不能作为当前实现依据；主题入口也改为固定主题面板而不是锚定浮层。

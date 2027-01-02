@@ -238,7 +238,7 @@ mod tests {
     let path = dir.join("app-levels.log");
     let logger = open(&path, "warn,zhimaterm_trace=debug");
     for (level, target, message) in [
-      (log::Level::Info, "gpui", "dropped by default"),
+      (log::Level::Info, "ui", "dropped by default"),
       (log::Level::Debug, "zhimaterm_trace", "kept by target"),
       (log::Level::Debug, "zhimaterm_session", "dropped by target"),
     ] {

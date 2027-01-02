@@ -6,6 +6,10 @@
 [bdd-terminal-overview.md](bdd-terminal-overview.md)；核心能力归位见
 [bdd-core-native.md](bdd-core-native.md)。
 
+> 状态（2027-01-01，[ADR-081 实施修订](../decisions/081-nsh-ui-rewrite.md)）：终端改为纯 nsh Terminal 原样渲染。
+> UX-18–24（最小对比度）与 UX-25–31（留白延伸）标记为
+> `implementation-deferred`；本文保留需求与测试模型，不代表当前 UI 已落地。
+
 ## 范围与边界
 
 > 注记（2026-12-28）：SSH/SFTP 已随 [ADR-079](../decisions/079-remove-ssh-sftp.md) 整体移除，本文中 SSH 门控场景与「Windows 验收走 SSH 会话」的口径作废；Windows 本地 ConPTY 不转发 OSC 的平台事实不变，相关验收只能在 macOS/Linux 进行。其余场景映射仍有效。
@@ -15,15 +19,18 @@
   - 临时字号缩放（放大 / 缩小 / 复位，三对快捷键）。
   - 纯文本 URL 在中文标点与制表符处截断。
   - 相对路径识别为文件链接（按会话当前目录 + 存在性判定）。
-  - 最小对比度（设置项，默认关）。
-  - 留白延伸底色（设置项，默认开）。
+  - 最小对比度（设置项，默认关）：`implementation-deferred`，当前纯 nsh
+    Terminal 不提供。
+  - 留白延伸底色（设置项，默认开）：`implementation-deferred`，当前不提供
+    `padding_color` 与 Powerline/prompt 留白延伸。
   - 通知（OSC 9 / 777）与进度（OSC 9;4）的界面呈现；OSC 133 命令标记的
     上一个 / 下一个提示符导航。
 - 不做：
-  - Linux 主选区与中键粘贴：gpui 0.3.0 没有 primary selection 读写接口，
-    无法实现。记入 `todo.md` 依赖缺口。
+  - Linux 主选区与中键粘贴：gpui 时期缺少接口，曾记入 `todo.md`；nsh 平台
+    后端能力仍为平台待验项（ADR-081 实施修订），不能宣称已支持。
   - 右键菜单：ADR-063 已退役，不恢复。
-  - 系统级桌面通知：gpui 不提供系统通知接口，通知只走窗口内呈现。
+  - 系统级桌面通知：产品口径是窗口内呈现，不接系统通知中心；nsh 后端是否
+    提供系统级原生通知仍为平台待验项（ADR-081 实施修订）。
   - 折行 URL 合并：现有实现已把软换行的 URL 识别成一条链接
     （`url_soft_wrapped_mid_way_links_the_whole_url`），不动。
   - URL scheme 白名单不变（http / https / ftp，`file://` 与裸域名不识别，
@@ -35,10 +42,9 @@
     程序输出里的 OSC 序列（见 CORE 篇「边界」），所以 UX-32 – 43 里依赖
     OSC 9 / 777、9;4、133、22 的呈现只在 macOS / Linux 本地会话生效
     （原 SSH 通道已随 ADR-079 移除）；Windows 本地会话上相关界面不出现属平台限制。
-  - 新设置项都归「终端」分类页（ADR-071），受「恢复本页默认」约束；手改配置
-    文件写了非法值时按该页既有口径跳过坏项留好项。
-  - 留白延伸只改绘制。留白的几何（6px，绘制 / 命中 / PTY / IME 同源，
-    ADR-064）不变。
+  - 原规划的最小对比度与留白底色设置项（ADR-071）当前不提供；旧配置字段按
+    未知字段忽略。6px 留白几何保留，但留白底色延伸只作为 deferred 设计，
+    不是当前绘制行为。
 
 ## 契约
 
@@ -56,20 +62,20 @@
   非 macOS 用 Ctrl+Shift 的理由同既有表：单独 Ctrl+`=` / `-` / `0` 是终端
   控制字符（0x1D / 0x1F），必须留给前台程序。这五条都不写 PTY。
 - 键位的**绑定拼写**按平台的到达形态（验收修订，2026-12-26）：Windows 与
-  Linux 的 gpui 约定「Shift 只对大写字母保留」，Shift+符号键到达时键名已是
+  Linux 平台的键名约定是「Shift 只对大写字母保留」，Shift+符号键到达时键名已是
   上档字符、`shift` 为假（Shift+= → `+`、Shift+- → `_`、Shift+0 → `)`），方向键
   则保留 `shift`。所以非 macOS 上三条缩放键的绑定写成 `ctrl-+` / `ctrl-_` /
   `ctrl-)`，两条导航键仍是 `ctrl-shift-up` / `ctrl-shift-down`；**设置页参考表
   显示的是物理按键形态**（Ctrl+Shift+= 等），与上表一致。
 - 临时字号是每个格（pane）自己的状态：`Option<f32>`，`None` = 跟随设置字号。
   不写设置、不进 workspace.json；新开的格与重启后都是 `None`。
-- 设置项：
+- 历史设置契约（`implementation-deferred`，当前 schema 不包含这些字段）：
   - `minimum_contrast`：数字，1.0 – 21.0，默认 1.0（关闭）。与 Ghostty 的
     `minimum-contrast` 同名同义。
   - `padding_color`：`background` / `extend` / `extend-always`，默认 `extend`。
     与 Ghostty 的 `padding-color` 同名同义。
-- `PointerShape` 扩展为能表达 OSC 22 的形状集合，每个形状映射到一个 gpui
-  `CursorStyle`（见 CORE-26）。
+- `PointerShape` 扩展为能表达 OSC 22 的形状集合，每个形状映射到一个 nsh
+  指针样式（见 CORE-26）。
 - 新增控制事件（由 worker 产出，见 CORE-22 – 24）：
   `ControlEvent::Notify { title, body }`、`ControlEvent::Progress(ProgressState)`、
   `ControlEvent::CommandMarks(..)`；新增命令 `SessionCommand::JumpMark { direction }`。
@@ -229,23 +235,23 @@ When 依次悬停
 Then 前者只按 URL 规则处理；后者按盘符绝对路径处理
 ```
 
-### Feature: 最小对比度
+### Feature: 最小对比度（implementation-deferred）
 
-#### Scenario: UX-18 默认关闭
+#### Scenario: UX-18 默认关闭（implementation-deferred）
 ```gherkin
 Given 设置里没有 minimum_contrast
 When 程序输出深蓝（0x000080）前景在黑底上的一行
 Then 画出来的仍是深蓝原色
 ```
 
-#### Scenario: UX-19 达到设定对比度
+#### Scenario: UX-19 达到设定对比度（implementation-deferred）
 ```gherkin
 Given minimum_contrast 设为 4.5
 When 程序输出深蓝（0x000080）前景在黑底上的一行
 Then 该文字实际画出的颜色与黑底的对比度不小于 4.5
 ```
 
-#### Scenario: UX-20 只移动到刚好达标的距离
+#### Scenario: UX-20 只移动到刚好达标的距离（implementation-deferred）
 ```gherkin
 Given minimum_contrast 设为 4.5，底色是黑
 When 计算 0x000080 的调整结果
@@ -253,36 +259,36 @@ Then 端点取黑与白中对比度更高的一端（白），结果朝白移动
 And 再往回调一档就低于 4.5（二分逼近最小移动量）
 ```
 
-#### Scenario: UX-21 已达标与 emoji 不调整
+#### Scenario: UX-21 已达标与 emoji 不调整（implementation-deferred）
 ```gherkin
 Given minimum_contrast 设为 4.5
 When 程序输出白字黑底，以及一行彩色 emoji
 Then 白字仍是纯白；emoji 保持原样
 ```
 
-#### Scenario: UX-22 按实际合成后的颜色计算
+#### Scenario: UX-22 按实际合成后的颜色计算（implementation-deferred）
 ```gherkin
 Given minimum_contrast 设为 4.5，程序输出了带透明度（faint）的文字
 When 计算调整
 Then 以文字合成到格子底色之后的可见颜色为起点，不是合成前的前景色
 ```
 
-#### Scenario: UX-23 同一对颜色只算一次
+#### Scenario: UX-23 同一对颜色只算一次（implementation-deferred）
 ```gherkin
 Given minimum_contrast 设为 4.5，屏上有 5000 格同色文字
 When 连续绘制 10 帧
 Then 调整计算只发生 1 次（按（前景, 底色）缓存），刷新不回归性能验收阈值
 ```
 
-#### Scenario: UX-24 设置值校验
+#### Scenario: UX-24 设置值校验（implementation-deferred）
 ```gherkin
 When 设置文件写 minimum_contrast 为 0、30、"abc" 或负数
 Then 都回落到默认 1.0，其余设置项照常生效
 ```
 
-### Feature: 留白延伸底色
+### Feature: 留白延伸底色（implementation-deferred）
 
-#### Scenario: UX-25 默认把边缘格底色延伸到留白
+#### Scenario: UX-25 默认把边缘格底色延伸到留白（implementation-deferred）
 ```gherkin
 Given padding_color 未设置（默认 extend）
 When 程序输出一行整行红底后清屏，首行是蓝底、末行是绿底
@@ -290,21 +296,21 @@ Then 上方留白是蓝、下方留白是绿
 And 每一行左右两侧的留白是该行首格与末格的底色
 ```
 
-#### Scenario: UX-26 提示符行不向上延伸
+#### Scenario: UX-26 提示符行不向上延伸（implementation-deferred）
 ```gherkin
 Given padding_color 是 extend，主屏，ghostty 后端，shell 发过 OSC 133
 When 提示符落在首行且整行有底色
 Then 首行上方的留白仍是终端底色；左右留白照常延伸
 ```
 
-#### Scenario: UX-27 Powerline 行与混有默认底色的行不向上/下延伸
+#### Scenario: UX-27 Powerline 行与混有默认底色的行不向上/下延伸（implementation-deferred）
 ```gherkin
 Given padding_color 是 extend，主屏
 When 首行含有 Powerline 字形（U+E0B0 – U+E0B7），或首行里有一格是默认底色
 Then 上方留白是终端底色；左右留白照常延伸
 ```
 
-#### Scenario: UX-28 备用屏与 extend-always 不设启发式
+#### Scenario: UX-28 备用屏与 extend-always 不设启发式（implementation-deferred）
 ```gherkin
 Given 全屏程序（备用屏）把首行刷成整行紫底
 When padding_color 是 extend
@@ -314,21 +320,21 @@ When 重绘
 Then 上方留白延伸首行各格底色
 ```
 
-#### Scenario: UX-29 background 模式保持现状
+#### Scenario: UX-29 background 模式保持现状（implementation-deferred）
 ```gherkin
 Given padding_color 是 background
 When 首行是整行红底
 Then 四周留白全是终端底色（含 OSC 11 改过的底色）
 ```
 
-#### Scenario: UX-30 全块字形取前景色，宽字符占位格取前一格
+#### Scenario: UX-30 全块字形取前景色，宽字符占位格取前一格（implementation-deferred）
 ```gherkin
 Given 首行第一格是 █（前景红、底色默认），末格是一个宽字符的后半格
 When 计算左右留白颜色
 Then 左留白是红；右留白取该宽字符前半格的底色
 ```
 
-#### Scenario: UX-31 延伸矩形与格底色共用像素边界
+#### Scenario: UX-31 延伸矩形与格底色共用像素边界（implementation-deferred）
 ```gherkin
 Given 一个行列尺寸不是整像素的窗口，首行整行红底
 When 绘制
@@ -435,11 +441,11 @@ Then 视口不动，也没有字节写进 PTY
 
 ## 场景 → 测试映射
 
-纯计算部分（对比度调整、留白矩形、路径 token 化）抽成不依赖 gpui 的自由
-函数做单元测试；状态归约落在 `session_state.rs` 的 `reduce` 测试里；需要真实
-网格与文件系统的用例用临时目录与真实终端模型。标注人工的项进
-`manual-acceptance.md`。下表是**实际测试名**（验收时逐条核对过）；未标 crate
-的在 `crates/app`。
+对比度调整与路径 token 化的纯计算部分保留不依赖 UI 框架的单元测试；留白矩形/
+延伸因 implementation-deferred 未保留当前 UI 测试。需要真实网格与文件系统的
+用例用临时目录与真实终端模型。标注人工的项进 `manual-acceptance.md`。下表是
+场景与测试模型映射；标记 deferred 的条目不作为当前 UI 验收证据；未标 crate 的
+在 `crates/app`。
 
 | 场景 | 测试 |
 |---|---|
@@ -447,15 +453,15 @@ Then 视口不动，也没有字节写进 PTY
 | UX-05 | `shortcut_reference_lists_zoom_and_mark_navigation`（`crates/ui`）+ 既有 `bindings_have_no_duplicate_keystroke` |
 | UX-06 – UX-09 | `url_ends_at_cjk_punctuation` / `url_ends_at_box_drawing` / `url_keeps_cjk_letters_and_ascii_punctuation` / `plain_text_url_loses_trailing_punctuation`、`plain_text_url_keeps_balanced_parens`（`crates/terminal`） |
 | UX-10 – UX-17 | `relative_path_links_against_the_session_cwd` / `scheme_tokens_are_not_paths`（`crates/terminal`）；`hover_cell_reports_relative_links_from_the_startup_directory` / `hovered_link_is_emitted_once_per_change_and_follows_the_directory` / `remote_sessions_get_no_relative_path_directory`（`crates/session`）；`relative_link_target_joins_the_session_cwd` |
-| UX-18 – UX-24 | `contrast_is_off_by_default` / `contrast_reaches_the_configured_ratio` / `contrast_moves_the_least_distance` / `contrast_judges_only_the_color_pair` / `contrast_uses_the_composited_color`（`crates/base`）；`contrast_is_cached_per_color_pair`；`minimum_contrast_setting_falls_back_on_bad_values` |
-| UX-25 – UX-31 | `padding_extends_edge_cells_by_default` / `prompt_rows_do_not_extend_upward` / `powerline_and_default_rows_do_not_extend` / `alt_screen_and_extend_always_skip_heuristics` / `padding_background_keeps_terminal_background` / `full_block_uses_foreground_and_wide_tail_uses_previous_cell` / `padding_rects_share_pixel_edges` |
+| UX-18 – UX-24（implementation-deferred） | `contrast_is_off_by_default` / `contrast_reaches_the_configured_ratio` / `contrast_moves_the_least_distance` / `contrast_judges_only_the_color_pair` / `contrast_uses_the_composited_color`（`crates/base`，仅纯函数测试模型）；当前设置 schema 与 nsh 渲染未接入，不构成 UI 已落地证据。 |
+| UX-25 – UX-31（implementation-deferred） | 当前纯 nsh Terminal 未实现 `padding_color` 与留白延伸，历史测试模型不再对应当前 UI；不计入自动化或人工验收。 |
 | UX-32 – UX-35 | `notification_toasts_in_the_active_tab` / `background_notification_marks_the_sidebar_row` / `notification_text_never_reaches_logs_or_disk` / `notification_text_joins_title_and_body` / `notification_mark_follows_arrival_and_viewing`（alacritty 无事件源属结构保证） |
 | UX-36 – UX-38 | `sidebar_row_shows_progress_states`（含「effects 为空 = 不抢焦点」） / `progress_badge_follows_the_reported_states` / `session_exit_clears_progress_and_notification` |
 | UX-39 – UX-43 | `jump_mark_command_moves_the_viewport_through_the_worker` / `alacritty_jump_mark_command_is_a_noop_in_the_worker` / `alacritty_jump_mark_is_a_noop_through_the_session`（`crates/session`）；`ghostty_command_marks_and_navigation` / `jump_mark_without_marks_or_on_alt_screen_is_a_noop` / `marks_follow_history_trimming`（`crates/terminal`）；原 ghostty 会话级用例随 SSH 门控一同删除（ADR-079） |
 | CORE-26（映射） | `every_pointer_shape_maps_to_a_cursor_style` |
 | CORE-11（视图半边） | `vertical_overshoot_measures_the_distance_beyond_the_edge` |
 | UX-23（性能半边） | `runbooks/perf-acceptance.md` 的本地性能用例 |
-| UX-31、UX-32 | 人工验收：非整像素缩放下看留白接缝；真实指针下看 toast 与侧栏标记 |
+| UX-31、UX-32 | UX-31（留白接缝）implementation-deferred，不适用于当前实现；UX-32 需人工验收真实指针下 toast 与侧栏标记 |
 | UX-32 – UX-43（Windows） | 人工验收须在 macOS / Linux 本地会话进行：Windows 本地会话（ConPTY）收不到这些 OSC（原 SSH 通道已随 ADR-079 移除） |
 
 文档去向：`features.md` 的「超链接」「鼠标与选区」「终端核心事件」三节按

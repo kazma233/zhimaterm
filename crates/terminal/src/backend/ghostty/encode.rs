@@ -1,6 +1,6 @@
 //! ghostty 后端的原生输入编码桥（ADR-078，CORE-01–10）。
 //!
-//! 键名（gpui 的 W3C 形态）→ GhosttyKey 物理键码的映射表 + 修饰位拼装 +
+//! 键名（W3C UI Events 形态）→ GhosttyKey 物理键码的映射表 + 修饰位拼装 +
 //! 事件文本语义，FFI 本体在 [`super::vt`]。协议相关的一切（kitty 五 flag、
 //! modifyOtherKeys、DECCKM、alt-esc）由库从终端状态同步，本文件不含任何
 //! 模式分支——这是「核心原生优先」的落点。
@@ -10,9 +10,9 @@ use zhimaterm_base::input::{KeyInput, MouseAction, MouseButton, WheelDirection};
 use super::vt;
 use ghostty_vt_sys::bindings as ffi;
 
-/// 键名 → GhosttyKey。gpui 的 `keystroke.key` 是 W3C UI Events 的 key/code
-/// 混合形态：单字符键用字符本身，命名键用小写词。平台约定（gpui 的
-/// keyboard 提取层）：**非字母键在按住 Shift 时直接报上档后的字符并清掉
+/// 键名 → GhosttyKey。输入桥的键名是 W3C UI Events 的 key/code
+/// 混合形态：单字符键用字符本身，命名键用小写词。平台约定（事件提取层）：
+/// **非字母键在按住 Shift 时直接报上档后的字符并清掉
 /// shift**（Windows 的 `get_keystroke_key` 对数字与 OEM 键、Linux 的同款
 /// 路径都是如此），所以 `!@#$%^&*()_+{}|:"<>?~` 到达时就是单字符键名，
 /// 在物理键表里没有独立条目——这类键返回 `UNIDENTIFIED`，让库走文本
@@ -72,6 +72,10 @@ fn ghostty_key(name: &str) -> Option<ffi::Key::Type> {
     "f18" => F18,
     "f19" => F19,
     "f20" => F20,
+    "f21" => F21,
+    "f22" => F22,
+    "f23" => F23,
+    "f24" => F24,
     "`" => BACKQUOTE,
     "\\" => BACKSLASH,
     "[" => BRACKET_LEFT,

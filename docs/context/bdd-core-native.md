@@ -27,7 +27,7 @@
 - 不做：
   - 默认后端不切（仍是 alacritty）。ADR-060 步骤 3 的闸门不变。
   - 中性网格快照（`ViewportFrame` / `GridCell` / `TerminalCore` 读路径）不动：
-    它是 gpui 绘制需要的渲染模型，与「表现一致」无关。
+    它是 UI 绘制需要的渲染模型，与「表现一致」无关。
   - 回滚文件格式、Kitty 图像、渲染增量见
     [bdd-scrollback-graphics.md](bdd-scrollback-graphics.md)。
 - 边界：
@@ -95,7 +95,7 @@ Then 写回 PTY 的字节依次是 "\r"、"\x1b"、"\x1b[A"、"\x1bOA"
 #### Scenario: CORE-01b 上档符号按平台键名约定到达时照常打出
 ```gherkin
 Given 任一后端的会话，未协商键盘协议
-When 按下 Shift+1（Windows 与 Linux 的 gpui 约定「shift 只对大写字母保留」，到达的是键名 "!"、key_char "!"、shift 为假）
+When 按下 Shift+1（Windows 与 Linux 的键名约定是「shift 只对大写字母保留」，到达的是键名 "!"、key_char "!"、shift 为假）
 Then 写回 PTY 的字节是 "!"
 When 依次按下 Shift+2、Shift+[、Shift+-、Shift+`
 Then 写回的字节依次是 "@"、"{"、"_"、"~"
@@ -331,7 +331,7 @@ When 程序发出 OSC 22 "pointer"
 Then 指针形状取该值
 When 程序发出空的 OSC 22
 Then 回落到默认规则：鼠标上报开启时为默认箭头，否则为文本光标
-And 能映射到 gpui CursorStyle 的形状一一对应，其余回落默认箭头
+And 能映射到 nsh 指针样式的形状一一对应，其余回落默认箭头
 ```
 
 ### Feature: ghostty 适配层去对齐

@@ -84,15 +84,18 @@ USE OR OTHER DEALINGS IN THE SOFTWARE.
 仓内 `ffi/ghostty-vt-sys` 的 build.rs 改编自 libghostty-vt-sys 0.2.2（MIT OR Apache-2.0）；
 `crates/terminal/src/backend/ghostty/vt.rs` 的封装口径移植自 ghostty-vt 0.8.0（Apache-2.0）所用子集。
 
-### 2.2 UI 框架
+### 2.2 nsh UI 栈
 
-| 组件 | 许可证 | 归属 |
-|---|---|---|
-| gpui / gpui_platform 0.3.0 | Apache-2.0 | Copyright 2022 - 2025 Zed Industries, Inc. |
+| 组件 | 版本约束 | 许可证 | 用途 |
+|---|---|---|---|
+| nsh-core | =0.12.0 | Apache-2.0 | 元素、信号、布局、窗口与菜单基础 |
+| nsh-base | =0.12.0 | Apache-2.0 | 无样式行为组件与 Terminal、TitleBar、Dialog/Menu 行为 |
+| nsh-platform-macos / nsh-platform-linux / nsh-platform-windows | =0.12.0 | Apache-2.0 | 原生桌面窗口、文本输入与终端渲染后端 |
+| nsh-ui | v0.3.0 | Apache-2.0 | 官方样式组件、ThemeScope 与 foundation token |
 
-`gpui` 是 [Zed](https://github.com/zed-industries/gpui) 的官方 GPU UI 框架，
-2026-12-09 起从 Zed 主仓拆分为独立仓库并发布到 crates.io；许可为 Apache-2.0
-（上游许可文件：`LICENSE-APACHE`）。
+`nsh` 与 `nsh-ui` 是 ZhimaTerm 当前使用的原生桌面 UI 栈，许可为 Apache-2.0。
+上游许可文本见 <https://github.com/native-shell/nsh> 与
+<https://github.com/native-shell/nsh-ui> 的 `LICENSE-APACHE`。
 
 ### 2.3 直接依赖的 crate
 
@@ -106,15 +109,13 @@ USE OR OTHER DEALINGS IN THE SOFTWARE.
 | base64 | 0.22 | MIT OR Apache-2.0 | Agent 恢复记录编码（ADR-069） |
 | chrono | 0.4 | MIT OR Apache-2.0 | 时间戳 |
 | fs2 | 0.4 | MIT OR Apache-2.0 | Agent hook 状态文件锁（ADR-069） |
+| fontdb | 0.24 | MIT | 系统字体家族枚举（设置页字体候选） |
 | getrandom | 0.3 | MIT OR Apache-2.0 | Agent 恢复 token 的 CSPRNG |
-| gpui | =0.3.0 | Apache-2.0 | 桌面 UI 框架 |
-| gpui_platform | =0.3.0 | Apache-2.0 | UI 框架的平台后端 |
 | hex | 0.4 | MIT OR Apache-2.0 | Agent 记录 MAC 的十六进制编码 |
 | image | 0.25 | MIT OR Apache-2.0 | kitty 图像 PNG 解码（ADR-065） |
 | libc | 0.2 | MIT OR Apache-2.0 | Unix 系统调用绑定 |
 | log | 0.4 | MIT OR Apache-2.0 | 进程诊断与会话日志（ADR-068） |
 | regex | 1 | MIT OR Apache-2.0 | 终端内搜索的正则模式 |
-| rfd（仅 Windows） | 0.15 | MIT | WSL 安装位置的目录选择（ADR-056） |
 | serde | =1.0.229 | MIT OR Apache-2.0 | 配置与存档序列化 |
 | serde_json | =1.0.151 | MIT OR Apache-2.0 | JSON |
 | sha2 | 0.10 | MIT OR Apache-2.0 | Agent 记录 MAC（ADR-069） |

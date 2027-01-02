@@ -7,10 +7,12 @@
 //!
 //! 边界由 workspace 的 crate 依赖强制（ADR-007 修订八）：本 crate 不出现
 //! `zhimaterm-terminal` / `zhimaterm-session` / `zhimaterm-app` 的引用，
-//! 也不再出现 gpui——UI 框架类型只允许住在 `zhimaterm-ui` 与 `zhimaterm-app`。
+//! UI 框架依赖只允许住在 `zhimaterm-ui` 与 `zhimaterm-app`。
 
 pub mod config_paths;
 pub mod cwd_uri;
 pub mod diagnostics;
+pub mod font;
+pub mod format;
 pub mod input;
 pub mod theme;

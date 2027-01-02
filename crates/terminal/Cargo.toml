@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.98"
 license = "MIT"
-description = "ZhimaTerm 终端模型：VT 解析后的屏幕状态、颜色与只读快照（零 gpui 直接依赖）"
+description = "ZhimaTerm 终端模型：VT 解析后的屏幕状态、颜色与只读快照（零 UI 框架依赖）"
 
 [dependencies]
 ghostty-vt-sys = { path = "../../ffi/ghostty-vt-sys" }

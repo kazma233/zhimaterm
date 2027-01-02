@@ -7,6 +7,22 @@
 状态：临时事实记录（验证节奏），平台口径本身见 README——Windows、Linux、macOS
 均为目标平台、一等公民。
 
+## nsh 三平台验证矩阵（ADR-081 验收门禁，当前未完成）
+
+必须分别验证 nsh 原生后端；gpui 时期的构建、启动或人工记录不能替代
+下列任一格。新增的 `crates/app/tests/nsh_boundary.rs` 只是不依赖 GUI/PTY 的
+静态边界门禁，不能据此宣称平台可用。
+
+| 平台 | `cargo check --all-targets` | `cargo test --workspace` | `task install` + 启动 | 人工交互验收 | nsh 结论 |
+|---|---|---|---|---|---|
+| macOS 14+ | unverified | unverified | unverified | unverified | unverified |
+| Windows 10 1809+ | unverified | unverified | unverified | unverified | unverified |
+| Linux GTK 4.14+ | unverified | unverified | unverified | unverified | unverified |
+
+矩阵只在对应平台实际完成并留下命令、版本与结果后改为 verified；部分完成时保留
+逐格状态，不把未跑项合并成“全平台通过”。人工步骤见
+[`manual-acceptance.md`](manual-acceptance.md) 的「nsh 迁移人工验收」小节。
+
 ## 现状（更新至 2026-12-01）
 
 - **Windows**：在 Windows 平台上验证，日常构建与 e2e 均在此完成。2026-10-22 首次全量
@@ -106,12 +122,12 @@
   docker 形态 **9/9 通过**（含 WSL 直连形态下失败的 jump+转发用例闭环）；同轮
   修复 wrong_password 用例 bug、转发用例读超时与 runbook 滞后（记录见
   `../archive/ssh-e2e-wsl-tester-verification.md`，含 SOCKS5 与运行中增删的验证）。
-- **2026-10-27~29 批次**（ADR-044~048、连接期密码询问全链路、gpui-pre 0.3.10
+- **2026-10-27~29 批次**（ADR-044~048、连接期密码询问全链路、当时 gpui-pre 0.3.10
   升级、views()/transcript/reconnect 系列重构）：该批次记录「单测 372、门控
   SSH e2e 26 全绿」；探针结束进程 macOS 已实机验收
   （`manual-acceptance.md` 2026-10-28 小节）。
 - Windows/Linux 在上述批次**无实机验证记录**（unverified）：Windows 侧编译门控
-  未验证；升级 gpui-pre 后需 Rust ≥1.98 的工具链前提也未在两端复核。
+  未验证；当时升级 gpui-pre 后需 Rust ≥1.98 的工具链前提也未在两端复核。
 
 ### 2026-12-24（ADR-077，SSH 栈迁移到 russh）
 
@@ -158,14 +174,20 @@
 
 Windows 本机已过 `cargo check --all-targets` 与三项门禁；以下留待对应平台：
 
+> 状态（2027-01-01，[ADR-081 实施修订](../decisions/081-nsh-ui-rewrite.md)）：当前纯 nsh Terminal 不提供
+> `minimum_contrast` 与 `padding_color`，以下对应视觉项为
+> implementation-deferred / not applicable to current implementation；其它
+> 键位、toast、进度与指针项仍需平台验证。
+
 - macOS：`cmd-=` / `cmd--` / `cmd-0` / `cmd-alt-up` / `cmd-alt-down` 五条新
   键位的实际到达与参考表显示；通知 toast、侧栏通知标记与会话行进度的
-  观感；留白延伸与最小对比度的渲染；`Ctrl` 无关，无 Shift+符号键的到达
-  形态问题。
-- Linux：非 macOS 键位的**到达形态**——gpui 的 Linux 后端同样「Shift 只对
+  观感；留白延伸与最小对比度的渲染（implementation-deferred，不适用于当前
+  实现）；`Ctrl` 无关，无 Shift+符号键的到达形态问题。
+- Linux：非 macOS 键位的**到达形态**——当时 gpui 的 Linux 后端同样「Shift 只对
   大写字母保留」，`ctrl-shift-=` 预期以 `ctrl-+` 到达（与 Windows 同口径），
   需一次实机确认（含 GNOME/Wayland 的 Ctrl+Shift 与输入法切换热键冲突）；
-  留白延伸、对比度、toast、进度、指针形状的实机冒烟。
+  留白延伸、对比度（implementation-deferred，不适用于当前实现）、toast、
+  进度、指针形状的实机冒烟。nsh 迁移后按新平台后端复验。
 - 人工清单见 `manual-acceptance.md`「终端外观与核心事件呈现」小节。
 
 ### 2026-12-26（Windows 本地会话不转发程序侧 OSC，ADR-078 呈现能力边界）

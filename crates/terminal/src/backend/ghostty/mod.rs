@@ -539,8 +539,9 @@ impl GhosttyCore {
     let Ok(style) = grid_ref.style() else {
       return GridCell::blank();
     };
+    let has_text = vt::cell_has_text(cell).unwrap_or(false);
     let mut text = String::new();
-    if vt::cell_has_text(cell).unwrap_or(false) {
+    if has_text {
       let mut codepoints = [char::MAX; 8];
       match grid_ref.graphemes(&mut codepoints) {
         Ok(len) => text.extend(codepoints.iter().take(len)),
@@ -559,7 +560,17 @@ impl GhosttyCore {
     let link = (vt::cell_has_hyperlink(cell).unwrap_or(false))
       .then(|| hyperlink_of(&grid_ref))
       .flatten();
-    convert_cell_parts(cell, &style, &text, link)
+    let foreground = style_color(style.fg_color, NamedSlot::Foreground);
+    let background = if has_text {
+      style_color(style.bg_color, NamedSlot::Background)
+    } else {
+      match cell_background(cell) {
+        Ok(Some(color)) => color,
+        Ok(None) => style_color(style.bg_color, NamedSlot::Background),
+        Err(_) => return GridCell::blank(),
+      }
+    };
+    convert_cell_parts(cell, &style, foreground, background, &text, link)
   }
 
   // ---------- 状态推导 ----------
@@ -590,6 +601,31 @@ impl GhosttyCore {
 
   fn mode_flag(&self, mode: Mode) -> bool {
     self.terminal.mode(mode).unwrap_or(false)
+  }
+
+  /// 快照是否需要提示视图「按键必须交 worker 编码」。
+  ///
+  /// FFI 只暴露 kitty flags，modifyOtherKeys 没有 TerminalData 读取项；
+  /// 这里复用生产 KeyEncoder 对一个固定按键的编码结果来观察当前策略，
+  /// 不缓存第二份模式，也不产出真实输入。Ctrl+Shift+C 在 legacy 下是
+  /// 控制字节，kitty flags 非零走 CSI u，modifyOtherKeys state 2 走
+  /// CSI 27;6;99~——是否以 `ESC [` 开头足以判定任一增强编码生效。
+  fn enhanced_keyboard_encoding_active(&self) -> bool {
+    let mut encoder = self.key_encoder.borrow_mut();
+    if encoder.sync(&self.terminal, self.option_as_alt.get()).is_err() {
+      return false;
+    }
+    let probe = KeyInput {
+      key: "c".into(),
+      key_char: None,
+      control: true,
+      alt: false,
+      shift: true,
+    };
+    matches!(
+      encode::encode_key(&mut encoder, &probe),
+      Ok(Some(bytes)) if bytes.starts_with(b"\x1b[")
+    )
   }
 
   /// 是否在备用屏：三个入口模式（47 / 1047 / 1049）任一开启都算「前台
@@ -1046,8 +1082,9 @@ fn convert_render_cell(
   let Ok(style) = cells_iter.style() else {
     return GridCell::blank();
   };
+  let has_text = vt::cell_has_text(cell).unwrap_or(false);
   scratch.clear();
-  if vt::cell_has_text(cell).unwrap_or(false) && cells_iter.graphemes_utf8(scratch).is_err() {
+  if has_text && cells_iter.graphemes_utf8(scratch).is_err() {
     scratch.clear();
   }
   let link = (vt::cell_has_hyperlink(cell).unwrap_or(false))
@@ -1059,7 +1096,17 @@ fn convert_render_cell(
         .and_then(|grid_ref| hyperlink_of(&grid_ref))
     })
     .flatten();
-  convert_cell_parts(cell, &style, scratch, link)
+  let foreground = style_color(style.fg_color, NamedSlot::Foreground);
+  let background = if has_text {
+    style_color(style.bg_color, NamedSlot::Background)
+  } else {
+    match cell_background(cell) {
+      Ok(Some(color)) => color,
+      Ok(None) => style_color(style.bg_color, NamedSlot::Background),
+      Err(_) => return GridCell::blank(),
+    }
+  };
+  convert_cell_parts(cell, &style, foreground, background, scratch, link)
 }
 
 /// 一次物化整个视口到调用方缓冲：渲染态更新一次、行/格迭代一遍，每格
@@ -1201,6 +1248,16 @@ fn optional_style_color(color: ffi::StyleColor) -> Option<CellColor> {
   }
 }
 
+/// 无文字格的背景色：擦除等操作会把颜色直接存在 cell content 上，不在
+/// raw style 里；先判 content tag，再读它对应的真彩色或调色板槽。
+fn cell_background(cell: ffi::Cell) -> vt::VtResult<Option<CellColor>> {
+  match vt::cell_background_kind(cell)? {
+    vt::CellBackgroundKind::None => Ok(None),
+    vt::CellBackgroundKind::Palette => Ok(vt::cell_bg_palette(cell)?.map(CellColor::Indexed)),
+    vt::CellBackgroundKind::Rgb => Ok(vt::cell_bg_rgb(cell)?.map(|rgb| CellColor::Rgb(rgb_to_u32(rgb)))),
+  }
+}
+
 fn map_cursor_shape(style: ffi::CursorStyle::Type) -> CursorKind {
   match style {
     ffi::CursorStyle::BAR => CursorKind::Beam,
@@ -1224,7 +1281,14 @@ fn rgb_color(rgb: super::Rgb) -> ffi::ColorRgb {
 }
 
 /// 网格 cell + 样式 → 中性格子（渲染态与 grid_ref 两条读路径共用）。
-fn convert_cell_parts(cell: ffi::Cell, style: &ffi::Style, text: &str, link: Option<Arc<str>>) -> GridCell {
+fn convert_cell_parts(
+  cell: ffi::Cell,
+  style: &ffi::Style,
+  foreground: CellColor,
+  background: CellColor,
+  text: &str,
+  link: Option<Arc<str>>,
+) -> GridCell {
   let (width, spacer, leading_spacer) = wide_layout(vt::cell_wide(cell).unwrap_or(ffi::CellWide::NARROW));
   let (c, zerowidth) = split_cluster(text);
   // 1.0 起样式属性打包进 flags 位掩码（见 vt::style_flag）
@@ -1235,8 +1299,8 @@ fn convert_cell_parts(cell: ffi::Cell, style: &ffi::Style, text: &str, link: Opt
     width,
     spacer,
     leading_spacer,
-    fg: style_color(style.fg_color, NamedSlot::Foreground),
-    bg: style_color(style.bg_color, NamedSlot::Background),
+    fg: foreground,
+    bg: background,
     bold: flags & vt::style_flag::BOLD != 0,
     dim: flags & vt::style_flag::FAINT != 0,
     italic: flags & vt::style_flag::ITALIC != 0,
@@ -1492,6 +1556,8 @@ impl TerminalCore for GhosttyCore {
   fn modes(&self) -> TermModes {
     TermModes {
       app_cursor: self.mode_flag(Mode::DECCKM),
+      bracketed_paste: self.mode_flag(Mode::BRACKETED_PASTE),
+      kitty_keyboard: self.enhanced_keyboard_encoding_active(),
       // 47/1047/1049 是三个独立模式位，任一激活都是备用屏
       alt_screen: self.on_alt_screen(),
       focus_in_out: self.mode_flag(Mode::FOCUS_EVENT),
@@ -1926,6 +1992,26 @@ mod tests {
     core.read_row(0, &mut buffer);
     let text: String = buffer.cells[..6].iter().map(|cell| cell.c).collect();
     assert_eq!(text, "stable");
+  }
+
+  /// `CSI n X` 的擦除格把背景放在 cell content tag 里；批量视口与
+  /// `grid_ref` 慢路径都必须读到同一个颜色，不能回落到主题默认背景。
+  #[test]
+  fn erased_cells_keep_their_background_on_both_read_paths() {
+    let mut core = GhosttyCore::new(20, 2, 30);
+    core.advance(b"\x1b[48;2;4;4;4mabc\x1b[2X");
+    let expected = CellColor::Rgb(0x040404);
+
+    let mut frame = ViewportFrame::new();
+    core.read_viewport(&mut frame);
+    assert!(
+      frame.rows[0].cells[..5].iter().all(|cell| cell.bg == expected),
+      "批量视口"
+    );
+
+    let mut row = RowBuffer::default();
+    core.read_row(0, &mut row);
+    assert!(row.cells[..5].iter().all(|cell| cell.bg == expected), "grid_ref");
   }
 
   /// 行列与格像素一次生效：一次 resize 后核心即按新格像素自答像素查询，

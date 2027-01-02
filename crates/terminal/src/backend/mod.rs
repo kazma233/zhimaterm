@@ -242,14 +242,20 @@ impl Default for ColorPalette {
   }
 }
 
-/// 终端模式位：共享裁决（鼠标归属、备用屏滚轮）要读的那些。
+/// 终端模式位：共享裁决（鼠标归属、备用屏滚轮）与快照投影要读的那些。
 ///
 /// 模式是终端状态，留在后端，共享层按需读取，不做同步。键盘协议相关
-/// 模式（kitty flags、DECCKM）由各后端自己的编码器直读核心，不经这里。
+/// 模式只投影给视图判断是否必须交 worker 编码；真正的字节编码仍由各
+/// 后端编码器直读核心。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct TermModes {
   /// DECCKM：应用光标模式（备用屏滚轮转出的方向键形式随它）。
   pub app_cursor: bool,
+  /// bracketed paste（私有模式 2004）。
+  pub bracketed_paste: bool,
+  /// 需要由 worker 处理增强键盘编码：ghostty kitty flags 非零或
+  /// modifyOtherKeys 生效；alacritty 恒 false（ADR-078 不模拟 kitty）。
+  pub kitty_keyboard: bool,
   /// 备用屏激活（vim/htop 等全屏程序）。
   pub alt_screen: bool,
   /// 焦点上报（私有模式 1004）。

@@ -75,6 +75,75 @@ contract!(prints_text_and_sgr_colors, |model, label| {
   assert_eq!(row_text(model, 0), "red plain", "{label}");
 });
 
+contract!(erased_characters_keep_the_current_background, |model, label| {
+  model.advance(b"\x1b[48;2;4;4;4mabc\x1b[2X");
+  let snapshot = model.snapshot();
+  let row = &snapshot.rows[0];
+  let text: String = row.iter().map(|run| run.text.as_str()).collect();
+  assert_eq!(text, "abc  ", "{label}");
+  for run in row {
+    assert_eq!(run.background, 0x040404, "{label}: {:?}", run.text);
+  }
+});
+
+contract!(erased_characters_keep_the_current_palette_background, |model, label| {
+  let expected = zhimaterm_base::theme::default_theme().scheme.ansi[1];
+  model.advance(b"\x1b[48;5;1mxy\x1b[2X");
+  let snapshot = model.snapshot();
+  let row = &snapshot.rows[0];
+  let text: String = row.iter().map(|run| run.text.as_str()).collect();
+  assert_eq!(text, "xy  ", "{label}");
+  for run in row {
+    assert_eq!(run.background, expected, "{label}: {:?}", run.text);
+  }
+});
+
+contract!(snapshot_projects_application_cursor_mode, |model, label| {
+  assert!(!model.snapshot().application_cursor, "{label}: 默认 CSI");
+  model.advance(b"\x1b[?1h");
+  assert!(model.snapshot().application_cursor, "{label}: DECCKM 开启");
+  model.advance(b"\x1b[?1l");
+  assert!(!model.snapshot().application_cursor, "{label}: DECCKM 关闭");
+});
+
+contract!(snapshot_projects_bracketed_paste_mode, |model, label| {
+  assert!(!model.snapshot().bracketed_paste, "{label}: 默认不包裹");
+  model.advance(b"\x1b[?2004h");
+  assert!(model.snapshot().bracketed_paste, "{label}: 2004 开启");
+  model.advance(b"\x1b[?2004l");
+  assert!(!model.snapshot().bracketed_paste, "{label}: 2004 关闭");
+});
+
+/// ghostty kitty flags 是核心状态，快照只投影「是否需要 worker 编码」；
+/// push / pop 与重置后的零 flag 都要如实反映。
+#[test]
+fn ghostty_snapshot_projects_kitty_keyboard_flags() {
+  let mut model = TerminalModel::with_backend(backend::BackendKind::Ghostty, 40, 3, 30);
+  assert!(!model.snapshot().kitty_keyboard, "默认 disabled");
+  model.advance(b"\x1b[>1u");
+  assert!(model.snapshot().kitty_keyboard, "flag 1 生效");
+  model.advance(b"\x1b[<u");
+  assert!(!model.snapshot().kitty_keyboard, "弹出后回到 disabled");
+}
+
+#[test]
+fn ghostty_snapshot_projects_modify_other_keys() {
+  let mut model = TerminalModel::with_backend(backend::BackendKind::Ghostty, 40, 3, 30);
+  model.advance(b"\x1b[>4;2m");
+  assert!(model.snapshot().kitty_keyboard, "modifyOtherKeys state 2");
+  model.advance(b"\x1b[>0m");
+  assert!(!model.snapshot().kitty_keyboard, "复位回 legacy");
+}
+
+/// ADR-078：alacritty 不模拟 kitty 协议；即使程序发 push，快照仍保持
+/// false，编码路径也不会伪装成已有增强协议。
+#[test]
+fn alacritty_snapshot_keeps_kitty_keyboard_false() {
+  let mut model = TerminalModel::with_backend(backend::BackendKind::Alacritty, 40, 3, 30);
+  model.advance(b"\x1b[>1u");
+  assert!(!model.snapshot().kitty_keyboard);
+}
+
 contract!(wide_characters_take_two_columns, |model, label| {
   model.advance("中文ab".as_bytes());
   model.advance(b"\x1b[2;1H");

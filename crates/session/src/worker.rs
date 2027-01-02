@@ -20,11 +20,11 @@ use super::program_resume::{self, ReportAction};
 use super::scrollback;
 use super::transport::{self, Transport};
 use anyhow::{Context, Result};
-use smol::channel::{Receiver, Sender, TrySendError};
+use smol::channel::{Receiver, Sender, TryRecvError, TrySendError};
 
 use super::{
-  CommandMark, CommandMarkKind, ControlEvent, ExitReason, PointerShape, ProgressState, SHUTDOWN_STEP_TIMEOUT,
-  SessionCommand, SessionConfig, SessionExit, SessionTarget, StartupSize,
+  CommandMark, CommandMarkKind, ControlEvent, ExitReason, HoveredLink, PointerShape, ProgressState,
+  SHUTDOWN_STEP_TIMEOUT, SessionCommand, SessionConfig, SessionExit, SessionTarget, StartupSize,
 };
 use zhimaterm_base::input::{GestureModifiers, MouseAction, MouseButton, MouseGesture, WheelDirection};
 use zhimaterm_terminal::WindowSize;
@@ -212,16 +212,17 @@ struct SessionState {
   selecting: bool,
   /// 单元格像素尺寸，由 UI 上报；CSI 14t 应答与 PTY 像素尺寸都要用
   cell_size: (u16, u16),
-  /// 上一次发出的悬停（HoveredLink 去重的基准）：外层 None = 还没发过
-  /// 任何结果，首次悬停必发；内层是（格, 结果）——按**格**去重：视图侧
-  /// 换格即清空等新回报，同一 token 内换格结果不变，若只按结果去重，
-  /// 新格永远等不到回报，下划线与手型消失（UX-10–17）。
-  hovered_link: Option<((usize, usize), Option<zhimaterm_terminal::TerminalLink>)>,
+  /// 上一次悬停查询的格与结果（HoveredLink 去重的基准）：None = 还没查
+  /// 过，首次悬停必发；Some 时按（格, 结果）比较——视图侧换格即清空等
+  /// 新回报，同一 token 内换格结果不变，若只按结果去重，新格永远等不到
+  /// 回报，下划线与手型消失（UX-10–17）。空白区移动不发回报，但格仍要
+  /// 记下来：帧前重校验要用最后查询格。
+  hovered_link: Option<HoveredLink>,
   /// 会话选项的唯一所有者（见 [`SessionOptions`]）
   options: SessionOptions,
 }
 
-/// 等待结果：四种来源任一就绪即回到主循环；返回 None 表示来源已关闭。
+/// 等待结果：任一来源就绪即回到主循环；返回 None 表示来源已关闭。
 enum Wakeup {
   Command(SessionCommand),
   Output(ReaderEvent),
@@ -229,6 +230,8 @@ enum Wakeup {
   Tick,
   /// 子进程退出信号（Windows 本地会话；EOF 不可靠时的唤醒源）
   ChildExit,
+  /// UI 关闭：独立于命令队列，队列积压时也必须能唤醒收尾。
+  Shutdown,
 }
 
 /// Resize 的完整几何（列、行、格像素）：节流暂存与应用共用一份载荷。
@@ -419,11 +422,35 @@ fn restore_poured(hold: &Option<RestoreHold>) -> bool {
   )
 }
 
+/// 尺寸等待的唤醒源：命令、关闭、定时器各自有形，不能把定时器与通道断开混为一谈。
+enum StartupWakeup {
+  Command(SessionCommand),
+  Shutdown,
+  Timer,
+  Closed,
+}
+
+/// 关闭信号只排一个就够：重复关闭共享同一次唤醒，队列满不代表关闭丢失。
+fn shutdown_pending(shutdown: &Receiver<()>) -> bool {
+  match shutdown.try_recv() {
+    Ok(()) | Err(TryRecvError::Closed) => true,
+    Err(TryRecvError::Empty) => false,
+  }
+}
+
 /// 等待 UI 上报真实行列。`Resize` 是尺寸的权威信号；期间积压的其他命令不能
 /// 丢——主题等设置在 spawn 后立刻发出，早于首帧 Resize。连续多条 Resize 取
 /// 最后一条：首帧 layout 可能连报两帧尺寸，恢复要按最终那条折行。返回 None
-/// 表示等待期间会话被关闭（或命令通道断开）。
-fn wait_startup_size(commands: &Receiver<SessionCommand>, requested: StartupSize, wait: Duration) -> Option<Startup> {
+/// 表示等待期间会话被关闭（或命令/关闭通道断开）。
+fn wait_startup_size(
+  commands: &Receiver<SessionCommand>,
+  shutdown: &Receiver<()>,
+  requested: StartupSize,
+  wait: Duration,
+) -> Option<Startup> {
+  if shutdown_pending(shutdown) {
+    return None;
+  }
   // Fixed 是权威尺寸：不经等待，命令原样留在队列里给主循环排空
   let (mut columns, mut lines) = match requested {
     StartupSize::Fixed(columns, lines) => {
@@ -442,6 +469,9 @@ fn wait_startup_size(commands: &Receiver<SessionCommand>, requested: StartupSize
   let mut size_ready = false;
   let mut deferred = Vec::new();
   loop {
+    if shutdown_pending(shutdown) {
+      return None;
+    }
     // 排空积压：Resize 取最新一条（首帧可能连报两帧尺寸），其余带回
     while let Ok(command) = commands.try_recv() {
       match command {
@@ -479,29 +509,44 @@ fn wait_startup_size(commands: &Receiver<SessionCommand>, requested: StartupSize
         deferred,
       });
     };
-    match smol::block_on(smol::future::or(async { commands.recv().await.map(Some) }, async {
-      smol::Timer::after(remaining).await;
-      Ok(None)
-    })) {
+    let wakeup = smol::block_on(smol::future::or(
+      async {
+        match commands.recv().await {
+          Ok(command) => StartupWakeup::Command(command),
+          Err(_) => StartupWakeup::Closed,
+        }
+      },
+      smol::future::or(
+        async {
+          let _ = shutdown.recv().await;
+          StartupWakeup::Shutdown
+        },
+        async {
+          smol::Timer::after(remaining).await;
+          StartupWakeup::Timer
+        },
+      ),
+    ));
+    match wakeup {
       // 回到循环顶再排空：同帧连发的多条 Resize 取最后一条，排到的
       // Close 仍然生效
-      Ok(Some(SessionCommand::Resize {
+      StartupWakeup::Command(SessionCommand::Resize {
         columns: reported,
         lines: reported_lines,
         cell_width,
         cell_height,
-      })) => {
+      }) => {
         columns = reported;
         lines = reported_lines;
         cell_size = (cell_width, cell_height);
         size_ready = true;
       }
-      Ok(Some(SessionCommand::Close)) => return None,
-      Ok(Some(other)) => deferred.push(other),
-      // Ok(None) 只能是定时器到点，回循环顶由 deadline 检查兜底返回；
-      // Err 是通道关闭，等价会话被丢弃
-      Ok(None) => {}
-      Err(_) => return None,
+      StartupWakeup::Command(SessionCommand::Close) => return None,
+      StartupWakeup::Command(other) => deferred.push(other),
+      // 定时器到点回循环顶，由 deadline 检查兜底返回；关闭或通道断开
+      // 都等价会话被丢弃。
+      StartupWakeup::Timer => {}
+      StartupWakeup::Shutdown | StartupWakeup::Closed => return None,
     }
   }
 }
@@ -509,6 +554,7 @@ fn wait_startup_size(commands: &Receiver<SessionCommand>, requested: StartupSize
 pub(super) fn run(
   config: SessionConfig,
   commands: Receiver<SessionCommand>,
+  shutdown: Receiver<()>,
   control: Sender<ControlEvent>,
   frames: Sender<TerminalSnapshot>,
 ) -> Result<()> {
@@ -530,10 +576,21 @@ pub(super) fn run(
   let link_dir_allowed = !shell.is_wsl();
   let startup_cwd = shell.cwd().map(|path| path.to_path_buf());
 
+  if shutdown_pending(&shutdown) {
+    emit_control(
+      &control,
+      ControlEvent::Exited(SessionExit {
+        description: "会话已关闭".into(),
+        reason: ExitReason::Closed,
+      }),
+    );
+    return Ok(());
+  }
+
   // 尺寸就绪再开工（ADR-046）：PTY 的行列是子进程的出生属性，回滚恢复也
   // 要在最终宽度上折行。等待期间被关闭则无可收尾的资源，回滚文件也不能
   // 拿空模型覆盖上一份。
-  let Some(startup) = wait_startup_size(&commands, size, STARTUP_SIZE_WAIT) else {
+  let Some(startup) = wait_startup_size(&commands, &shutdown, size, STARTUP_SIZE_WAIT) else {
     emit_control(
       &control,
       ControlEvent::Exited(SessionExit {
@@ -543,6 +600,16 @@ pub(super) fn run(
     );
     return Ok(());
   };
+  if shutdown_pending(&shutdown) {
+    emit_control(
+      &control,
+      ControlEvent::Exited(SessionExit {
+        description: "会话已关闭".into(),
+        reason: ExitReason::Closed,
+      }),
+    );
+    return Ok(());
+  }
 
   let mut transport = transport::open(&target, startup.columns, startup.lines, number, cwd_integration)?;
   drop(target);
@@ -688,6 +755,9 @@ pub(super) fn run(
   }
 
   loop {
+    if shutdown_pending(&shutdown) {
+      closing = true;
+    }
     // 1) 命令优先
     if let Some(command) = first_command.take() {
       let outcome = apply_command(
@@ -744,7 +814,7 @@ pub(super) fn run(
     let drain_deadline = Instant::now() + DRAIN_BUDGET;
     let mut new_output = false;
     if let Some(event) = first_output.take() {
-      let (closed, has_data) = absorb(
+      let (closed, has_data, link_directory_changed) = absorb(
         event,
         &mut terminal,
         &mut agent_resume,
@@ -754,7 +824,7 @@ pub(super) fn run(
         link_dir_allowed,
       )?;
       output_closed |= closed;
-      dirty |= has_data;
+      dirty |= has_data || link_directory_changed;
       new_output |= has_data;
     }
     loop {
@@ -764,7 +834,7 @@ pub(super) fn run(
       let Ok(event) = output_rx.try_recv() else {
         break;
       };
-      let (closed, has_data) = absorb(
+      let (closed, has_data, link_directory_changed) = absorb(
         event,
         &mut terminal,
         &mut agent_resume,
@@ -774,7 +844,7 @@ pub(super) fn run(
         link_dir_allowed,
       )?;
       output_closed |= closed;
-      dirty |= has_data;
+      dirty |= has_data || link_directory_changed;
       new_output |= has_data;
     }
     // 同步输出（2026，ADR-032）超时兜底：ESU 迟迟不来就强制结束、把缓冲回放进
@@ -800,6 +870,8 @@ pub(super) fn run(
       }
       if let Some(published) = state.tick(&mut terminal, &control, restore_poured(&restore_hold)) {
         apply_link_directory(&mut terminal, link_dir_allowed, Some(&published));
+        // PEB 采样也会发布新目录：没有网格输出时同样要让帧前重校验跑一次
+        dirty = true;
       }
     }
 
@@ -830,12 +902,19 @@ pub(super) fn run(
         RequestAction::Control(event) => emit_control(&control, event),
         // 工作目录（CORE-21/21b）：交 cwd 状态机（去重 + 停 PEB 采样）
         RequestAction::Cwd(path) => {
-          handle_cwd_request(path, link_dir_allowed, &mut scrollback_state, &mut terminal, &control);
+          dirty |= handle_cwd_request(path, link_dir_allowed, &mut scrollback_state, &mut terminal, &control);
         }
       }
     }
 
-    // 4) 到点发帧。通道满时保留这一帧，下个 tick 重试：既不重算，也不丢最后一帧
+    // 4) 悬停链接按当前画面重校验：同一格的内容会被输出、resize、滚动或
+    //    cwd 变化改写，而视图只在格变化时重问；只在有变化的帧前做一次，
+    //    空闲 tick 不重复解析。
+    if dirty {
+      dirty |= revalidate_hovered_link(&mut terminal, &mut state, &control);
+    }
+
+    // 5) 到点发帧。通道满时保留这一帧，下个 tick 重试：既不重算，也不丢最后一帧
     if (dirty || pending_frame.is_some()) && last_frame.elapsed() >= FRAME_INTERVAL {
       let frame = match pending_frame.take() {
         Some(frame) => frame,
@@ -863,7 +942,7 @@ pub(super) fn run(
       }
     }
 
-    // 5) 终态：poll_exit 是唯一提问点（shell 终态与连接终态合一，ADR-005
+    // 6) 终态：poll_exit 是唯一提问点（shell 终态与连接终态合一，ADR-005
     //    阶段 5），Exited 也只有这里的发射点；output_closed 是纯兜底——
     //    适配器还没报终态而输出流先关的极端情形。
     if closing {
@@ -904,7 +983,7 @@ pub(super) fn run(
       break;
     }
 
-    // 6) 等待任一来源；有待发内容时启用补帧定时器，同步输出进行中还要按它的
+    // 7) 等待任一来源；有待发内容时启用补帧定时器，同步输出进行中还要按它的
     //    超时时刻醒来——否则空闲期没有任何定时器，超时检查永远轮不到
     let needs_tick = dirty || pending_frame.is_some();
     let sync_wait = terminal
@@ -932,32 +1011,38 @@ pub(super) fn run(
     let exit_signal = child_exit.as_ref();
     let wakeup = smol::block_on(smol::future::or(
       async { commands.recv().await.ok().map(Wakeup::Command) },
-      async {
-        smol::future::or(
-          async { output_rx.recv().await.ok().map(Wakeup::Output) },
+      smol::future::or(
+        async {
+          let _ = shutdown.recv().await;
+          Some(Wakeup::Shutdown)
+        },
+        async {
           smol::future::or(
-            async {
-              match tick_after {
-                Some(delay) => {
-                  smol::Timer::after(delay).await;
-                  Some(Wakeup::Tick)
+            async { output_rx.recv().await.ok().map(Wakeup::Output) },
+            smol::future::or(
+              async {
+                match tick_after {
+                  Some(delay) => {
+                    smol::Timer::after(delay).await;
+                    Some(Wakeup::Tick)
+                  }
+                  None => std::future::pending::<Option<Wakeup>>().await,
                 }
-                None => std::future::pending::<Option<Wakeup>>().await,
-              }
-            },
-            async {
-              match exit_signal {
-                Some(signal) => {
-                  let _ = signal.recv().await;
-                  Some(Wakeup::ChildExit)
+              },
+              async {
+                match exit_signal {
+                  Some(signal) => {
+                    let _ = signal.recv().await;
+                    Some(Wakeup::ChildExit)
+                  }
+                  None => std::future::pending::<Option<Wakeup>>().await,
                 }
-                None => std::future::pending::<Option<Wakeup>>().await,
-              }
-            },
-          ),
-        )
-        .await
-      },
+              },
+            ),
+          )
+          .await
+        },
+      ),
     ));
 
     match wakeup {
@@ -966,6 +1051,7 @@ pub(super) fn run(
       Some(Wakeup::Tick) => {}
       // 单发信号只在子进程退出那刻到一次；醒来后主循环的终态轮询会接手
       Some(Wakeup::ChildExit) => child_exit = None,
+      Some(Wakeup::Shutdown) => closing = true,
       None => {
         closing = true;
         output_closed = true;
@@ -1444,7 +1530,9 @@ impl ScrollbackState {
   }
 }
 
-/// 把一次 reader 事件喂给终端，返回（数据流是否结束，是否有新内容）。
+/// 把一次 reader 事件喂给终端，返回（数据流是否结束，是否有新内容，
+/// 链接目录是否变化）。第三项与内容分开：OSC 7 可能被完全剥掉，但目录
+/// 换了仍要让帧前重校验重解析同一格。
 /// OSC 7577 与 OSC 7 都在进 VT 核心前被剥掉：前者是旁路信号，不参与网格
 /// 渲染；后者解析出的目录交给回滚状态上报（本地格才有该状态），并跟随
 /// 进链接目录（`link_dir_allowed` 见 UX-14）。
@@ -1456,25 +1544,27 @@ fn absorb(
   scrollback: &mut Option<ScrollbackState>,
   control: &Sender<ControlEvent>,
   link_dir_allowed: bool,
-) -> Result<(bool, bool)> {
+) -> Result<(bool, bool, bool)> {
   match event {
     ReaderEvent::Data(bytes) => {
       let bytes = agent_resume.filter(Cow::Borrowed(&bytes), control);
       let (bytes, cwds) = cwd_reports.filter(bytes);
+      let mut link_directory_changed = false;
       if let Some(state) = scrollback.as_mut() {
         for cwd in cwds {
           if let Some(published) = state.report_osc7(cwd, control) {
             apply_link_directory(terminal, link_dir_allowed, Some(&published));
+            link_directory_changed |= link_dir_allowed;
           }
         }
       }
       if bytes.is_empty() {
-        return Ok((false, false));
+        return Ok((false, false, link_directory_changed));
       }
       terminal.advance(&bytes);
-      Ok((false, true))
+      Ok((false, true, link_directory_changed))
     }
-    ReaderEvent::Eof => Ok((true, false)),
+    ReaderEvent::Eof => Ok((true, false, false)),
     ReaderEvent::Failed(error) => Err(error).context("读取 PTY 输出失败"),
   }
 }
@@ -1725,7 +1815,8 @@ fn handle_jump_mark(terminal: &mut TerminalModel, direction: zhimaterm_terminal:
 /// 存在性检查只在悬停时发生）。去重口径按（格, 结果）：同格同结果不重发；
 /// 换格必发——同一 token 内换格结果不变，只按结果去重会让新格等不到
 /// 回报（视图换格即清空）；唯一例外是前后皆 None 的空白移动，没有可见
-/// 效应也不需要回报纠正，不发。返回是否有新结果（置脏）。
+/// 效应也不需要回报纠正，不发，但格仍要记住供帧前重校验。返回是否有
+/// 新结果（置脏）。
 fn handle_hover_cell(
   terminal: &mut TerminalModel,
   state: &mut SessionState,
@@ -1733,18 +1824,41 @@ fn handle_hover_cell(
   column: usize,
   row: usize,
 ) -> bool {
-  let link = terminal.link_at(column, row);
-  let same_cell_same_result = state
-    .hovered_link
-    .as_ref()
-    .is_some_and(|(cell, last)| *cell == (column, row) && *last == link);
+  let report = HoveredLink {
+    cell: (column, row),
+    link: terminal.link_at(column, row),
+  };
+  let same_cell_same_result = state.hovered_link.as_ref() == Some(&report);
   // 空白区内的移动：上一回报与本次都是 None，不重发
-  let blank_move = link.is_none() && state.hovered_link.as_ref().is_some_and(|(_, last)| last.is_none());
+  let blank_move = report.link.is_none() && state.hovered_link.as_ref().is_some_and(|last| last.link.is_none());
+  state.hovered_link = Some(report.clone());
   if same_cell_same_result || blank_move {
     return false;
   }
-  state.hovered_link = Some(((column, row), link.clone()));
-  emit_control(control, ControlEvent::HoveredLink(link));
+  emit_control(control, ControlEvent::HoveredLink(report));
+  true
+}
+
+/// 帧前重校验（UX-10–17 的 worker 半边）：输出、resize、滚动或 cwd 变化
+/// 都可能让同一格从链接变成非链接（或换目标），而视图只在格变化时重新
+/// 查询。用最后查询格按当前终端重解析；只有结果变化才回报，格本身不动。
+/// 返回是否改变了上一回报（置脏）。
+fn revalidate_hovered_link(
+  terminal: &mut TerminalModel,
+  state: &mut SessionState,
+  control: &Sender<ControlEvent>,
+) -> bool {
+  let Some(previous) = state.hovered_link.as_ref() else {
+    return false;
+  };
+  let cell = previous.cell;
+  let link = terminal.link_at(cell.0, cell.1);
+  if link == previous.link {
+    return false;
+  }
+  let report = HoveredLink { cell, link };
+  state.hovered_link = Some(report.clone());
+  emit_control(control, ControlEvent::HoveredLink(report));
   true
 }
 
@@ -1800,7 +1914,8 @@ fn osc7_scanner_enabled(cwd_integration: bool, backend: BackendKind) -> bool {
 }
 
 /// 核心自报的工作目录（CORE-21/21b 的 worker 半边）：交 cwd
-/// 状态机（去重 + 停 PEB 采样）并跟随进链接目录。WSL 的路径不走这里
+/// 状态机（去重 + 停 PEB 采样）并跟随进链接目录；返回是否本地链接目录
+/// 换了（供帧前重校验置脏）。WSL 的路径不走这里
 /// （扫描器按后端关，核心 PWD 之外无来源）。
 fn handle_cwd_request(
   path: PathBuf,
@@ -1808,12 +1923,14 @@ fn handle_cwd_request(
   scrollback: &mut Option<ScrollbackState>,
   terminal: &mut TerminalModel,
   control: &Sender<ControlEvent>,
-) {
+) -> bool {
   if let Some(state) = scrollback.as_mut()
     && let Some(published) = state.report_osc7(path, control)
   {
     apply_link_directory(terminal, link_dir_allowed, Some(&published));
+    return link_dir_allowed;
   }
+  false
 }
 
 /// 程序没接管鼠标时的本地语义：按下开始选区（语义按点击次数与修饰键），
@@ -1928,7 +2045,7 @@ enum RequestAction {
 }
 
 /// terminal 的 OSC 22 形状 → session 的指针形状（一一对应；映射到
-/// gpui CursorStyle 与未知形状的回落归视图，阶段 2）。
+/// 视图层光标样式与未知形状的回落归视图，阶段 2）。
 fn map_pointer_shape(shape: zhimaterm_terminal::PointerShape) -> PointerShape {
   use zhimaterm_terminal::PointerShape as From;
   match shape {
@@ -2183,13 +2300,13 @@ mod tests {
     RequestAction, SessionOptions, SessionState, apply_local_mouse, new_terminal, plan_requests, pour_snapshot_hold,
     restore_poured, scrollback_paths_for,
   };
-  use crate::{CommandMarkKind, ControlEvent, PointerShape, ProgressState, SessionCommand, StartupSize};
+  use crate::{CommandMarkKind, ControlEvent, HoveredLink, PointerShape, ProgressState, SessionCommand, StartupSize};
   use smol::channel::bounded;
   use std::borrow::Cow;
   use std::sync::Arc;
   use std::sync::mpsc;
   use std::time::{Duration, Instant};
-  use zhimaterm_base::input::{CellSide, GestureModifiers, MouseAction, MouseButton, MouseGesture};
+  use zhimaterm_base::input::{CellSide, GestureModifiers, MouseAction, MouseButton, MouseGesture, WheelDirection};
   use zhimaterm_terminal::CompressionStep;
   use zhimaterm_terminal::backend::BackendKind;
   use zhimaterm_terminal::{StoredLine, StoredRun, StoredStyle, TermRequest, TerminalModel, WindowSize};
@@ -2459,12 +2576,14 @@ mod tests {
   #[test]
   fn first_resize_sets_size_and_other_commands_are_deferred_in_order() {
     let (tx, rx) = bounded(16);
+    let (_shutdown_tx, shutdown_rx) = bounded(1);
     tx.try_send(SessionCommand::Focus(true)).unwrap();
     tx.try_send(resize(96, 30)).unwrap();
     tx.try_send(resize(120, 40)).unwrap();
 
     let startup = wait_startup_size(
       &rx,
+      &shutdown_rx,
       StartupSize::AwaitLayout { fallback: (50, 20) },
       Duration::from_secs(1),
     )
@@ -2482,10 +2601,12 @@ mod tests {
   #[test]
   fn timeout_falls_back_to_the_requested_size() {
     let (tx, rx) = bounded(16);
+    let (_shutdown_tx, shutdown_rx) = bounded(1);
     tx.try_send(SessionCommand::Focus(false)).unwrap();
 
     let startup = wait_startup_size(
       &rx,
+      &shutdown_rx,
       StartupSize::AwaitLayout { fallback: (50, 20) },
       Duration::from_millis(5),
     )
@@ -2499,10 +2620,12 @@ mod tests {
   #[test]
   fn close_during_wait_aborts_the_session() {
     let (tx, rx) = bounded(16);
+    let (_shutdown_tx, shutdown_rx) = bounded(1);
     tx.try_send(SessionCommand::Close).unwrap();
     assert!(
       wait_startup_size(
         &rx,
+        &shutdown_rx,
         StartupSize::AwaitLayout { fallback: (50, 20) },
         Duration::from_secs(1)
       )
@@ -2510,13 +2633,37 @@ mod tests {
     );
   }
 
+  /// 关闭唤醒必须能打断尺寸等待，不依赖命令队列里是否有 Close。
+  #[test]
+  fn shutdown_wakes_the_startup_wait() {
+    let (_tx, rx) = bounded(16);
+    let (shutdown_tx, shutdown_rx) = bounded(1);
+    let sender = std::thread::spawn(move || {
+      std::thread::sleep(Duration::from_millis(10));
+      shutdown_tx.try_send(()).expect("关闭通道此时为空");
+    });
+
+    assert!(
+      wait_startup_size(
+        &rx,
+        &shutdown_rx,
+        StartupSize::AwaitLayout { fallback: (50, 20) },
+        Duration::from_secs(1)
+      )
+      .is_none()
+    );
+    sender.join().expect("关闭唤醒线程应正常结束");
+  }
+
   /// Fixed 是权威尺寸：不经等待，也不吞队列里的命令（留给主循环排空）。
   #[test]
   fn fixed_size_skips_the_wait_and_leaves_the_queue_untouched() {
     let (tx, rx) = bounded(16);
+    let (_shutdown_tx, shutdown_rx) = bounded(1);
     tx.try_send(resize(10, 5)).unwrap();
 
-    let startup = wait_startup_size(&rx, StartupSize::Fixed(80, 24), Duration::from_secs(1)).expect("Fixed 直接就绪");
+    let startup =
+      wait_startup_size(&rx, &shutdown_rx, StartupSize::Fixed(80, 24), Duration::from_secs(1)).expect("Fixed 直接就绪");
     assert_eq!((startup.columns, startup.lines), (80, 24));
     assert!(startup.deferred.is_empty());
     assert!(matches!(
@@ -2533,9 +2680,11 @@ mod tests {
   #[test]
   fn size_trust_follows_the_size_source() {
     let (tx, rx) = bounded(16);
+    let (_shutdown_tx, shutdown_rx) = bounded(1);
     tx.try_send(resize(120, 40)).unwrap();
     let startup = wait_startup_size(
       &rx,
+      &shutdown_rx,
       StartupSize::AwaitLayout { fallback: (96, 30) },
       Duration::from_secs(1),
     )
@@ -2543,8 +2692,10 @@ mod tests {
     assert!(startup.size_trusted, "Resize 报的尺寸可信");
 
     let (_tx, rx) = bounded(16);
+    let (_shutdown_tx, shutdown_rx) = bounded(1);
     let startup = wait_startup_size(
       &rx,
+      &shutdown_rx,
       StartupSize::AwaitLayout { fallback: (96, 30) },
       Duration::from_millis(5),
     )
@@ -2552,7 +2703,9 @@ mod tests {
     assert!(!startup.size_trusted, "超时兜底的尺寸不可信");
 
     let (_tx, rx) = bounded(16);
-    let startup = wait_startup_size(&rx, StartupSize::Fixed(80, 24), Duration::from_millis(5)).expect("Fixed 直接就绪");
+    let (_shutdown_tx, shutdown_rx) = bounded(1);
+    let startup = wait_startup_size(&rx, &shutdown_rx, StartupSize::Fixed(80, 24), Duration::from_millis(5))
+      .expect("Fixed 直接就绪");
     assert!(startup.size_trusted, "Fixed 的尺寸权威在调用方");
   }
 
@@ -3078,9 +3231,10 @@ mod tests {
     assert!(dirty);
     assert!(matches!(
       events.try_recv(),
-      Ok(ControlEvent::HoveredLink(Some(
-        zhimaterm_terminal::TerminalLink::FilePath { .. }
-      )))
+      Ok(ControlEvent::HoveredLink(HoveredLink {
+        cell: (5, 0),
+        link: Some(zhimaterm_terminal::TerminalLink::FilePath { .. }),
+      }))
     ));
     let _ = std::fs::remove_dir_all(&dir);
   }
@@ -3139,11 +3293,12 @@ mod tests {
     // 第 5 列落在 "a.txt" 内：首次悬停发出链接
     let dirty = super::handle_hover_cell(&mut terminal, &mut state, &control, 5, 0);
     assert!(dirty, "悬停出链接要置脏（悬停下划线随帧到达）");
-    let ControlEvent::HoveredLink(link) = events.try_recv().expect("首次悬停应发一条") else {
+    let ControlEvent::HoveredLink(report) = events.try_recv().expect("首次悬停应发一条") else {
       panic!("应是 HoveredLink");
     };
-    let Some(zhimaterm_terminal::TerminalLink::FilePath { path, line, .. }) = &link else {
-      panic!("相对路径应是 FilePath：{link:?}");
+    assert_eq!(report.cell, (5, 0));
+    let Some(zhimaterm_terminal::TerminalLink::FilePath { path, line, .. }) = &report.link else {
+      panic!("相对路径应是 FilePath：{}", report.link.is_some());
     };
     assert_eq!(path.as_ref(), "a.txt");
     assert_eq!(*line, None);
@@ -3160,8 +3315,9 @@ mod tests {
     let ControlEvent::HoveredLink(same) = events.try_recv().expect("换格应重发一条") else {
       panic!("应是 HoveredLink");
     };
+    assert_eq!(same.cell, (6, 0), "迟到处理时也必须保留查询时的格坐标");
     assert!(
-      matches!(&same, Some(zhimaterm_terminal::TerminalLink::FilePath { path, .. }) if path.as_ref() == "a.txt"),
+      matches!(&same.link, Some(zhimaterm_terminal::TerminalLink::FilePath { path, .. }) if path.as_ref() == "a.txt"),
       "仍是同一 token 的链接：{same:?}"
     );
 
@@ -3173,16 +3329,22 @@ mod tests {
     assert!(matches!(events.try_recv(), Ok(ControlEvent::CwdChanged(_))));
     let dirty = super::handle_hover_cell(&mut terminal, &mut state, &control, 5, 0);
     assert!(dirty);
-    assert!(
-      matches!(events.try_recv(), Ok(ControlEvent::HoveredLink(None))),
-      "目录变化后旧链接失效"
-    );
+    let ControlEvent::HoveredLink(report) = events.try_recv().expect("目录变化后应重发") else {
+      panic!("应是 HoveredLink");
+    };
+    assert_eq!(report.cell, (5, 0));
+    assert!(report.link.is_none(), "目录变化后旧链接失效");
 
     // 同为 None 的结果不再重发（None→None 不是变化）
     // 换格 + 前后皆 None：空白区移动不重发（视图换格即自清，回报无可见效应）
     let dirty = super::handle_hover_cell(&mut terminal, &mut state, &control, 30, 0);
     assert!(!dirty);
     assert!(events.try_recv().is_err());
+    assert_eq!(
+      state.hovered_link.as_ref().map(|report| report.cell),
+      Some((30, 0)),
+      "空白移动不回报，但重校验仍要用最后查询格"
+    );
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&empty);
   }
@@ -3204,11 +3366,185 @@ mod tests {
 
     let dirty = super::handle_hover_cell(&mut terminal, &mut state, &control, 5, 0);
     assert!(dirty);
+    let ControlEvent::HoveredLink(report) = events.try_recv().expect("远端会话也应回报 None") else {
+      panic!("应是 HoveredLink");
+    };
+    assert_eq!(report.cell, (5, 0));
+    assert!(report.link.is_none(), "远端会话悬停不成链");
+    let _ = std::fs::remove_dir_all(&dir);
+  }
+
+  /// 悬停回报是排队后才被视图消费的：旧格的结果即使晚到，也必须带着
+  /// 产生它的格坐标，视图才能拒绝把它挪到新格上。
+  #[test]
+  fn delayed_hovered_link_keeps_the_cell_that_produced_it() {
+    let dir = temp_dir("hover-late-cell");
+    std::fs::write(dir.join("a.txt"), "x").expect("写 a.txt");
+    std::fs::write(dir.join("b.txt"), "x").expect("写 b.txt");
+    let mut terminal = new_terminal(BackendKind::Ghostty, (40, 4, (8, 16)), 100);
+    terminal.advance(b"see a.txt and b.txt\r\n");
+    let mut state = SessionState::default();
+    let (control, events) = bounded(8);
+    {
+      let mut scrollback = super::ScrollbackState::new(None, None, ScrollbackKind::Snapshot, None, 100);
+      let published = scrollback.report_osc7(dir.clone(), &control);
+      super::apply_link_directory(&mut terminal, true, published.as_deref());
+    }
+    assert!(matches!(events.try_recv(), Ok(ControlEvent::CwdChanged(_))));
+
+    // 两条查询都先处理、响应都留在队列里，模拟视图换格后才消费旧回报。
+    assert!(super::handle_hover_cell(&mut terminal, &mut state, &control, 5, 0));
+    assert!(super::handle_hover_cell(&mut terminal, &mut state, &control, 15, 0));
+
+    let ControlEvent::HoveredLink(old) = events.try_recv().expect("旧格回报应在队列中") else {
+      panic!("应是 HoveredLink");
+    };
+    assert_eq!(old.cell, (5, 0), "旧回报必须携带旧格坐标");
     assert!(
-      matches!(events.try_recv(), Ok(ControlEvent::HoveredLink(None))),
-      "远端会话悬停不成链"
+      matches!(&old.link, Some(zhimaterm_terminal::TerminalLink::FilePath { path, .. }) if path.as_ref() == "a.txt"),
+      "旧格回报应是 a.txt：{old:?}"
+    );
+
+    let ControlEvent::HoveredLink(new) = events.try_recv().expect("新格回报应在队列中") else {
+      panic!("应是 HoveredLink");
+    };
+    assert_eq!(new.cell, (15, 0));
+    assert!(
+      matches!(&new.link, Some(zhimaterm_terminal::TerminalLink::FilePath { path, .. }) if path.as_ref() == "b.txt"),
+      "新格回报应是 b.txt：{new:?}"
     );
     let _ = std::fs::remove_dir_all(&dir);
+  }
+
+  #[test]
+  fn revalidate_hovered_link_refreshes_the_same_cell_after_output_changes() {
+    let dir = temp_dir("hover-revalidate-output");
+    std::fs::write(dir.join("a.txt"), "x").expect("写 a.txt");
+    let mut terminal = new_terminal(BackendKind::Ghostty, (40, 4, (8, 16)), 100);
+    terminal.advance(b"see a.txt\r\n");
+    let mut state = SessionState::default();
+    let (control, events) = bounded(8);
+    super::apply_link_directory(&mut terminal, true, Some(&dir));
+    assert!(super::handle_hover_cell(&mut terminal, &mut state, &control, 5, 0));
+    let ControlEvent::HoveredLink(report) = events.try_recv().expect("首次悬停应发一条") else {
+      panic!("应是 HoveredLink");
+    };
+    assert_eq!(report.cell, (5, 0));
+
+    assert!(
+      !super::revalidate_hovered_link(&mut terminal, &mut state, &control),
+      "内容不变不重发"
+    );
+    assert!(events.try_recv().is_err(), "内容不变不应有控制事件");
+
+    terminal.advance(b"\x1b[1;1H\x1b[2K");
+    assert!(super::revalidate_hovered_link(&mut terminal, &mut state, &control));
+    let ControlEvent::HoveredLink(report) = events.try_recv().expect("清掉链接后应重发") else {
+      panic!("应是 HoveredLink");
+    };
+    assert_eq!(report.cell, (5, 0), "重校验必须沿最后查询格，不能漂移");
+    assert!(report.link.is_none(), "同格内容已不是链接");
+    assert_eq!(state.hovered_link.as_ref(), Some(&report), "去重基准要跟随新结果");
+    assert!(
+      !super::revalidate_hovered_link(&mut terminal, &mut state, &control),
+      "同一结果只发一次"
+    );
+    assert!(events.try_recv().is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+  }
+
+  /// resize 重排后同一格可能被截断或换行：帧前重校验按原格坐标再解析，
+  /// 旧链接不能残留在新画面上。
+  #[test]
+  fn revalidate_hovered_link_tracks_resize_reflow() {
+    let dir = temp_dir("hover-revalidate-resize");
+    std::fs::write(dir.join("a.txt"), "x").expect("写 a.txt");
+    let mut terminal = new_terminal(BackendKind::Ghostty, (20, 4, (8, 16)), 100);
+    terminal.advance(b"0123456789 see a.txt");
+    let mut state = SessionState::default();
+    let (control, events) = bounded(8);
+    super::apply_link_directory(&mut terminal, true, Some(&dir));
+    assert!(super::handle_hover_cell(&mut terminal, &mut state, &control, 15, 0));
+    let _ = events.try_recv();
+
+    terminal.resize(10, 4);
+    assert!(super::revalidate_hovered_link(&mut terminal, &mut state, &control));
+    let ControlEvent::HoveredLink(report) = events.try_recv().expect("重排后应重发") else {
+      panic!("应是 HoveredLink");
+    };
+    assert_eq!(report.cell, (15, 0), "格坐标仍取最后查询值");
+    assert!(report.link.is_none(), "窄列后 a.txt 已不在该格");
+    let _ = std::fs::remove_dir_all(&dir);
+  }
+
+  /// 滚动改变视口后，同一格可能露出别的行：wheel 命令置脏，帧前重校验
+  /// 用原格坐标重新解析并发 None，不能把旧链接留在视口上。
+  #[test]
+  fn revalidate_hovered_link_tracks_the_scrolled_viewport() {
+    let dir = temp_dir("hover-revalidate-scroll");
+    std::fs::write(dir.join("a.txt"), "x").expect("写 a.txt");
+    let mut terminal = new_terminal(BackendKind::Ghostty, (40, 4, (8, 16)), 100);
+    terminal.advance(b"older one\r\nolder two\r\nline 0\r\nline 1\r\nline 2\r\nsee a.txt");
+    let mut state = SessionState::default();
+    let (control, events) = bounded(8);
+    super::apply_link_directory(&mut terminal, true, Some(&dir));
+    assert!(super::handle_hover_cell(&mut terminal, &mut state, &control, 5, 3));
+    let _ = events.try_recv();
+
+    let wheel = MouseGesture {
+      action: MouseAction::Wheel(WheelDirection::Up, 1),
+      column: 5,
+      row: 3,
+      side: CellSide::Left,
+      modifiers: GestureModifiers::default(),
+    };
+    assert!(super::apply_local_mouse(&wheel, &mut terminal, &mut state));
+    assert_eq!(terminal.display_offset(), 1, "视口上滚一行");
+    assert!(super::revalidate_hovered_link(&mut terminal, &mut state, &control));
+    let ControlEvent::HoveredLink(report) = events.try_recv().expect("滚动后应重发") else {
+      panic!("应是 HoveredLink");
+    };
+    assert_eq!(report.cell, (5, 3));
+    assert!(report.link.is_none(), "同格已露出无链接的行");
+    let _ = std::fs::remove_dir_all(&dir);
+  }
+
+  /// 目录换走后，同一格必须按新目录重解析：handle_cwd_request 返回脏信号，
+  /// 帧前重校验据此发新的 None 回报；格坐标保持原值。
+  #[test]
+  fn revalidate_hovered_link_uses_the_latest_link_directory() {
+    let dir = temp_dir("hover-revalidate-cwd");
+    let empty = temp_dir("hover-revalidate-cwd-empty");
+    std::fs::write(dir.join("a.txt"), "x").expect("写 a.txt");
+    let mut terminal = new_terminal(BackendKind::Ghostty, (40, 4, (8, 16)), 100);
+    terminal.advance(b"see a.txt");
+    let mut state = SessionState::default();
+    let (control, events) = bounded(8);
+    super::apply_link_directory(&mut terminal, true, Some(&dir));
+    assert!(super::handle_hover_cell(&mut terminal, &mut state, &control, 5, 0));
+    let _ = events.try_recv();
+
+    let mut scrollback = Some(super::ScrollbackState::new(
+      None,
+      None,
+      ScrollbackKind::Snapshot,
+      None,
+      100,
+    ));
+    assert!(
+      super::handle_cwd_request(empty.clone(), true, &mut scrollback, &mut terminal, &control),
+      "本地目录发布要返回脏信号，供帧前重校验触发"
+    );
+    assert!(matches!(events.try_recv(), Ok(ControlEvent::CwdChanged(_))));
+    assert!(super::revalidate_hovered_link(&mut terminal, &mut state, &control));
+    let ControlEvent::HoveredLink(report) = events.try_recv().expect("目录变化后应重发") else {
+      panic!("应是 HoveredLink");
+    };
+    assert_eq!(report.cell, (5, 0));
+    assert!(report.link.is_none(), "新目录没有 a.txt");
+    assert_eq!(state.hovered_link.as_ref(), Some(&report));
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&empty);
   }
 
   /// DragSelection 带 overshoot 的边缘自动滚动（CORE-12 的 worker 半边）：

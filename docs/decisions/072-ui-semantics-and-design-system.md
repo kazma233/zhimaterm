@@ -131,3 +131,23 @@ macOS 的帮助菜单项保留。
 后台会话通知的侧栏行标记，与响铃铃铛并列（ADR-067 修订段）。OSC 22 指针
 形状（CORE-26）到 gpui `CursorStyle` 的映射归会话视图：有 CSS 对应的形状
 一一对应，gpui 没有的形状回落默认箭头，穷尽匹配由编译器守住。
+
+## 修订（2026-12-31，ADR-081）：语义规则保留，GPUI 实现退役
+
+- 本文的控件语义、键盘焦点、SVG 图标、链接光标、菜单/键位同源、减少动态
+  效果与无障碍要求继续有效。
+- `clickable`、gpui Global/keymap/canvas、`UiTokens` 的 gpui 消费方式与
+  gpui `CursorStyle` 映射退役；改用 nsh-base/nsh-ui 的语义元素、nsh keymap
+  与 `zhimaterm-ui` 的 token 桥。OSC 22 指针形状映射到 nsh 的对应 cursor/
+  pointer 能力，缺形状仍回落默认箭头。
+- 具体接缝与验收见 [ADR-081](081-nsh-ui-rewrite.md)。
+
+## 修订（2027-01-01，ADR-081）：弹层动效接入与主题面板
+
+- 菜单、popover 与 Dialog 的开合动效由 nsh 组件接管；app 不再等待自绘
+  `SLOW`/`BASE` 过渡。居中式桌面 Dialog 显式使用 `ModalAnimation::Fade`，
+  不使用 nsh 默认的自底向上 `Slide`。
+- reduce-motion 归 nsh 组件的动效策略处理，app 不自造一套绕过它的入场动画；
+  终端网格仍不参与装饰动效。
+- 顶栏主题入口打开右上角固定主题面板；面板行内容左对齐，点击即切换并保持
+  打开。上文「弹层动画尚未接入」与旧主题下拉动效描述按历史保留，由本修订取代。

@@ -4,6 +4,13 @@
 功能行为细节见 [features.md](features.md)，模块边界的决策依据见
 [ADR-007](../decisions/007-module-boundaries.md)。
 
+> 架构说明：当前桌面 UI 为 nsh 0.12 + nsh-ui 0.3
+> （[ADR-081](../decisions/081-nsh-ui-rewrite.md)）。`app`/`ui` 依赖 nsh，
+> 领域 crate 保持零 UI 框架依赖；依赖方向由 Cargo 依赖图与
+> `crates/app/tests/nsh_boundary.rs` 的 cargo metadata 静态门禁共同约束。实施接缝见
+> [nsh 界面层技术设计](nsh-ui-rewrite-design.md)，验收见
+> [BDD](bdd-nsh-ui.md)；仓库不保留第二套 UI 框架。
+
 ## 构建与运行
 
 - 开发运行：`cargo run --bin zhimaterm`——启动可交互的本地终端（左侧栏多会话，支持的全部交互见功能行为说明）。
@@ -16,39 +23,46 @@
   [runbooks/ghostty-bindings](../runbooks/ghostty-bindings.md)。运行时验证：
   macOS 实测（ADR-051 时代）+ Windows 实机（2026-11-21，探针三内核对照 +
   日常使用，见 platform-verification）；Linux 待验证（ADR-060 步骤 2）。
+- 桌面平台基线：macOS 14+、Windows 10 1809+、Linux GTK 4.14+（ADR-081）；
+  Linux 构建机需安装 GTK/Pango 开发包。三平台安装与人工验收状态见
+  [platform-verification](platform-verification.md)。
+
 ## 依赖选择与构建约束
 
 manifest 保持纯声明，不写选型说明；新增或更换依赖时同步本节。依赖方向本身
-由 Cargo 依赖图强制（见上节“模块划分”与 ADR-007 修订十四）。
+由 Cargo 依赖图强制（见“模块划分”、ADR-007 与 ADR-081）。
 
 ### 版本与工具链
 
-- 全仓 `rust-version = "1.98"` 是编译期下限；官方 gpui 0.3.0 不承诺 MSRV、只跟 stable，1.98 未在本轮复验。
+- 全仓 `rust-version = "1.98"` 是编译期下限。
 - 开发工具链由 `rust-toolchain.toml` 指定 `stable` 通道，默认随 `rustup update`
   跟进；`rust-version` 仍是“最低能用什么构建”。换 stable 大版本时先在本机验证
   `cargo test --workspace` 全绿。
-- 需要可复现的 crate 用精确 pin：`gpui =0.3.0`、`gpui_platform =0.3.0`、
-  `serde =1.0.229`、`serde_json =1.0.151`、`windows-sys =0.61.2`、
-  `windows-registry =0.6.1`。
-- debug 构建不覆盖依赖的优化级别：全部依赖使用 Cargo 默认 `opt-level = 0`。
-  之前为 debug 下 gpui 的 DirectWrite 整形开销加过 `[profile.dev.package."*"]
-  opt-level = 2`，现按默认构建保留可诊断性与更短的增量编译；若 cat 满屏场景
-  的卡顿复现，按 [ADR-008](../decisions/008-terminal-grid-immediate-rendering.md)
-  的排障方法重新测量后再决定，不再默认开启。
+- UI 框架按一组精确 pin：`nsh-core =0.12.0`、`nsh-base =0.12.0`、三平台
+  `nsh-platform-{macos,windows,linux} =0.12.0`；dev 依赖
+  `nsh-testing`/`nsh-engine =0.12.0`。`nsh-ui` 固定官方 `v0.3.0` tag
+  （registry 发布后切回精确版本）。整组一起升级，`nsh_boundary` 测试校验
+  版本集合与领域 crate 边界。
+- 其余需要可复现的 crate 用精确 pin：`serde =1.0.229`、`serde_json =1.0.151`、
+  `windows-sys =0.61.2`、`windows-registry =0.6.1`。
+- debug 构建不覆盖依赖的优化级别：全部依赖使用 Cargo 默认 `opt-level = 0`，
+  保留可诊断性与较短的增量编译；若 cat 满屏场景的卡顿复现，先按
+  [ADR-008](../decisions/008-terminal-grid-immediate-rendering.md) 的排障方法
+  重新测量，再决定是否只对具体依赖调档。
 
 ### 各 crate 的依赖归属与理由
 
 - `zhimaterm-base`
   - `anyhow`：配置路径的错误链；`chrono`/`log`：diagnostics 的运行日志与
     panic 报告（ADR-068）；`serde`/`serde_json`：配置解析与序列化。
-  - 无异步运行时与系统调用依赖：原先服务 SSH poll 的唤醒管道
-    （`wake`）连同 `smol`、Unix `libc` 已删除（ADR-077）。
+  - 零 UI 框架、零异步运行时、零系统调用依赖；字体值对象、格式化与输入语义
+    也保持纯数据。
 - `zhimaterm-ui`
-  - `zhimaterm-base`：主题纯数据与输入语义类型。
-  - `gpui`：通用组件、浮层栈、文本输入与进程级主题状态；gpui 只允许出现
-    在本 crate 与 app（ADR-007 修订十四）。
-  - `log`：组件告警；`unicode-segmentation`：输入框文本边界；dev `gpui`
-    （`test-support`）开组件实体测试。
+  - `zhimaterm-base`：主题纯数据、字体默认值与共享语义类型。
+  - `nsh-core`/`nsh-base`/`nsh-ui`：设计 token 映射、nsh 语义控件与产品包装
+    组件。nsh 只允许出现在本 crate 与 app（ADR-007/081）。
+  - `fontdb`：枚举系统字体家族，等宽判定仍由 nsh 文本度量复核；`log`：组件
+    告警；`unicode-segmentation`：文本边界工具。
 - `zhimaterm-terminal`
   - `zhimaterm-base`：输入语义的纯数据类型。
   - `alacritty_terminal`：VT 状态与序列解析（ADR-001），默认后端。
@@ -67,24 +81,25 @@ manifest 保持纯声明，不写选型说明；新增或更换依赖时同步�
     `pty_probe` 探针二进制（`src/bin/`）。
 - `zhimaterm-session`
   - `zhimaterm-base`/`zhimaterm-terminal`/`zhimaterm-local`：配置路径、终端模型与本地传输。
-  - `smol`：worker/UI 的通道与等待；`anyhow`：错误链；`chrono`/`serde_json`：
-    回滚格式；`log`：会话生命周期与 worker panic 的进程日志（ADR-068）；
+  - `smol`：worker/UI 的通道与等待；`anyhow`：错误链；`chrono`/`serde`/
+    `serde_json`：回滚格式；`log`：会话生命周期与 worker panic 的进程日志（ADR-068）；
     `base64`/`hex`/`sha2`/`getrandom`：Agent 会话记录的 token 与 MAC（ADR-069）；
     `fs2`：hook 状态文件锁。
-  - dev `gpui`（`test-support`）。
+  - Windows dev `windows-sys`：性能验收数子进程与句柄。
 - app（`zhimaterm-app`）
   - 内部 crate：`zhimaterm-base`/`terminal`/`local`/`session`/`ui`（外壳与视图）。
-  - `gpui` + `gpui_platform`（`font-kit`、`runtime_shaders`、`wayland`、`x11`）：
-    桌面 UI 与窗口平台；`serde`/`serde_json`：设置与工作区；`anyhow`：
+  - `nsh-core`/`nsh-base`：根组件、应用菜单、keymap、终端与视图；nsh-ui 组件
+    经 `zhimaterm-ui` 包装；三平台各自接入
+    `nsh-platform-macos`/`windows`/`linux` 原生后端。
+    `serde`/`serde_json`：设置与工作区；`anyhow`：
     错误链；`log`：启动/退出与视图错误的进程日志（ADR-068）；
     `chrono`/`regex`/`unicode-segmentation`/`unicode-width`：视图层
     的时间、搜索与文本边界；`image`/`smallvec`：kitty 图像纹理与网格渲染
     （ADR-065）。
-  - macOS `objc2` 三件套：窗口几何恢复时用 AppKit 类方法实测标准标题栏高度
-    （外框→内容区换算）。
-  - Windows `rfd`：WSL 安装位置的原生目录选择对话框（ADR-056）。
+  - macOS `objc2` 三件套：AppKit 窗口集成依赖；窗口几何仍以 nsh 平台为唯一
+    所有者。WSL 安装位置的目录选择由 nsh 原生文件选择器承接（ADR-056）。
   - build-dependency `winresource`：Windows 资源段（图标）。
-  - dev `gpui`（`test-support`）：设置表单的实体级单测。
+  - dev `nsh-engine`/`nsh-testing`：无窗口的 headless 布局、焦点与交互测试。
 - `ffi/ghostty-vt-sys`
   - `links = "ghostty-vt"`：全仓唯一拥有 libghostty-vt 的构建与链接（ADR-051）。
   - build-dependencies `flate2`/`sha2`/`tar`：解包与校验 pin 源码包。
@@ -104,6 +119,12 @@ manifest 保持纯声明，不写选型说明；新增或更换依赖时同步�
   **依赖真实 PTY/WSL 的重量级用例集中在 [`crates/session/src/tests/`](../../crates/session/src/tests/)**，全部 `#[ignore]` 门控。
   - WSL 会话端到端：`ZHIMATERM_WSL_DISTRO=<分发版名> cargo test -p zhimaterm-session --lib wsl_session -- --ignored`（Windows cmd 用 `set ZHIMATERM_WSL_DISTRO=...` 前缀；验证进入指定分发版、落在 Linux home、退出即收，ADR-021）。
   - 性能验收：见 [runbooks/perf-acceptance](../runbooks/perf-acceptance.md)（必须 `--release`）。
+- UI 集成测试：`crates/app/tests/` 使用 `nsh-engine`/`nsh-testing` 的无窗口驱动，
+  覆盖根组件挂载与主题切换（`app.rs`）、ADR-081 静态边界（`nsh_boundary.rs`）、
+  分屏焦点（`pane_focus.rs`）、运行面板（`run_panel.rs`）、侧栏过滤/菜单/拖拽
+  （`sidebar_parity.rs`）与模态/下拉布局（`ui_regression.rs`）。单文件用
+  `cargo test -p zhimaterm-app --test <name>`，全套用
+  `cargo test -p zhimaterm-app`。
 - 录制流回归：`crates/terminal/src/replay.rs` 按真实读取节奏回放字节流，检查我们自己那层的不变量（快照的段宽自洽、连续快照一致、回看不越界、选区可复制）。默认跑文件内的确定性语料；外部录制（例如 `alacritty_terminal` 自带的 `tests/ref/*/alacritty.recording`）用：
 
   ```
@@ -114,28 +135,34 @@ manifest 保持纯声明，不写选型说明；新增或更换依赖时同步�
 
 ## 模块划分
 
-见 ADR-007（2026-12-10 修订十四）：强制的分层边界落在 workspace crate，app crate 只装
-外壳与视图；根 Cargo.toml 是纯 workspace（无根级 src/）。依赖只允许自上而下，跨 crate 的反向引用由 Cargo 依赖图直接拒绝。
+见 ADR-007（ADR-081 修订）：强制的分层边界落在 workspace crate，app crate
+只装外壳与视图；根 Cargo.toml 是纯 workspace（无根级 src/）。依赖只允许
+自上而下，跨 crate 的反向引用由 Cargo 依赖图直接拒绝。
 
 ### crate 总览
 
 ```
 crates/base         zhimaterm-base         基础层（纯数据与语义，零 UI 框架依赖）
-crates/ui           zhimaterm-ui           界面层基础（gpui 只允许出现在本 crate 与 app）
-crates/terminal     zhimaterm-terminal     终端模型（零 gpui 直接引用）
+crates/ui           zhimaterm-ui           设计系统与 nsh 组件包装（nsh 只在此 crate 与 app）
+crates/terminal     zhimaterm-terminal     终端模型（零 UI 框架依赖）
 crates/local        zhimaterm-local        本地终端域（PTY/Shell/WSL/探针）
 crates/session      zhimaterm-session      会话域：内核、本地传输、Agent 恢复、重量级测试
-crates/app          zhimaterm-app          外壳与视图（workspace 唯一 bin，bin 名 zhimaterm）
+crates/app          zhimaterm-app          外壳与视图（唯一产品 bin，bin 名 zhimaterm；
+                                           crates/local 另有 zhimaterm-pty-probe 开发探针）
 ```
 
-依赖边：`app → session → terminal → base`、`app → ui → base`；`session → local`
-（机制保持叶子地位）。gpui 只出现在 `ui` 与 `app`（`connections` 的表单实体
-例外已随 ADR-079 移除而消失）。app 另可用全部 crate。
+依赖边：`app → ui → nsh-core / nsh-base / nsh-ui + base`；
+`app → session / terminal / local / base`；`session → terminal / local / base`；
+`terminal → base`；`local → base`。nsh 类型只出现在 `ui` 与 `app`，领域 crate
+零 UI 框架依赖；平台后端只由 app 接入。
 
 ### 基础层（`crates/base/src/`）
 
 ```
 config_paths.rs            应用配置目录（设置、工作区与回滚记录的落点）
+cwd_uri.rs                 OSC 7 / 核心 PWD 的当前目录 URI 解析（ADR-070/078）：file URI
+                           与绝对路径 → 绝对目录，Windows 盘符 / UNC 折算；alacritty
+                           扫描器与 ghostty 核心回调两处共用
 diagnostics/                进程诊断（ADR-068，架构口径 ADR-075）：全进程唯一的日志管线
   mod.rs                    对外入口：init / init_at / set_target_level 与诊断目录句柄
   filter.rs                 级别 × 通道的过滤：ZHIMATERM_LOG 指令、按 target 前缀匹配、运行时覆盖
@@ -143,41 +170,32 @@ diagnostics/                进程诊断（ADR-068，架构口径 ADR-075）：�
   span.rs                   线程本地 span 栈，及 crate 根的 span! / event! 宏
   panic.rs                  panic hook 与报告：span 快照、backtrace、日志尾部
   files.rs                  诊断文件的命名与保留
-input.rs                   终端输入语义的纯数据类型：KeyInput、鼠标手势、滚轮方向；
-                           gpui 事件桥与快捷键表在 zhimaterm-ui::keys（ADR-007 修订十四）
-cwd_uri.rs                 OSC 7 / 核心 PWD 的当前目录 URI 解析（ADR-070/078）：file URI
-                           与绝对路径 → 绝对目录，Windows 盘符 / UNC 折算；alacritty
-                           扫描器与 ghostty 核心回调两处共用
+font.rs                    跨层共享的字体值：默认字号、UI 字体、终端等宽候选与行高；
+                           解析、测量和渲染归 UI 层
+format.rs                  字节数与速率展示的纯函数
+input.rs                   终端输入语义的纯数据类型（KeyInput、鼠标手势、滚轮方向）、
+                           SHORTCUTS 唯一表与平台键位串换算；不含 UI 框架事件类型
 theme/                     配色方案、内置主题表与 UI token 推导的纯数据（ADR-022）；
-                           零 gpui——进程级主题状态（init/current/tokens/set_theme）
-                           在 zhimaterm-ui::theme
+                           进程级 nsh 主题投影在 zhimaterm-ui::theme
   mod.rs                   ColorScheme / Theme / UiTokens 数据与主题系统入口
   builtins.rs              内置主题表：编译期静态数据，不支持用户自定义
   derive.rs                界面 token 推导：终端配色方案按同一算法生成界面配色
   contrast.rs              最小对比度调整（UX-18–24，ADR-078）：前景色朝黑/白端移动到
-                           刚好达标，纯函数，渲染与单测共用
+                           刚好达标，纯函数；当前 nsh 渲染未接入，仅保留测试模型
+                           （[ADR-081 实施修订](../decisions/081-nsh-ui-rewrite.md)）
 ```
 
-### 界面层基础（`crates/ui/src/`，ADR-007 修订十四）
+### 界面层基础（`crates/ui/src/`，ADR-007/081）
 
 ```
-theme.rs                   进程级主题状态（gpui Global）：init/current/tokens/set_theme，
-                           主题纯数据的 UI 侧门面；set_theme 是唯一写入方
-font.rs                    字体领域：等宽候选实测、回退链、格尺寸测量（CellMetrics）与默认字号
-icon.rs                    16×16 单色 SVG 图标集（ADR-072）：GUI 不再用文字字形或 emoji 当图标
-keys.rs                    gpui 事件 → 终端输入的桥：key_input/mouse_button/滚轮换算，
-                           应用快捷键表（actions、SHORTCUTS、keymap 绑定与设置页参考表同源）
-lib.rs                     设计尺度：text 字号档（caption/meta/body/title）、space 间距档、
-                           radius 圆角档、ui_rems、焦点环与浮层落影、human_bytes
-input/                     文本输入组件：调色板、表单行助手（field）与模块组装；core.rs 编辑核心，ime.rs IME 状态机
-overlay.rs                 统一浮层栈：全窗口模态唯一归属，栈序即 z 序（ADR-043/044）
-dialog.rs                  通用确认/输入对话框（ADR-044）
-card.rs / panel.rs / menu.rs / select.rs   卡片四区、模态遮罩与按钮、右键菜单、收起式下拉；panel 另有说明按钮（标签/标题后的 ⓘ）
-tooltip.rs                 统一外观的 tooltip：短文案 tip 与限宽换行的长说明 note（悬停逻辑用 gpui 内置，自身拦截点击不穿透）
-toast.rs                   窗口级回执 toast：队列、去重、到期与根层渲染
-canvas.rs                  组件底座：鼠标监听、输入法处理器、bounds 记录
-scrollbar/                 滚动条
-motion.rs                  动效 token（ADR-072）
+lib.rs                     公共模块与 widgets re-export
+fonts.rs                   系统字体家族枚举与等宽步进复核，结果进程内缓存
+icons.rs                   应用通用单色 SVG 图标；`currentColor` 随主题文字色
+scale.rs                   字号、间距、圆角、控件/行高、动效与焦点环的唯一语义来源
+theme.rs                   base::theme::UiTokens → nsh Tokens/全局 signal 的唯一桥；
+                           apply 是主题切换唯一写入方
+widgets.rs                 按钮、徽章、卡片、弹层、表单行、tooltip、toast、模态底座等
+                           product 包装；可交互控件使用 nsh-base 语义元素
 ```
 
 ### 终端模型（`crates/terminal/src/`）
@@ -215,10 +233,11 @@ wsl.rs                     WSL 分发版枚举与启动命令（ADR-021）；管
                            移动/默认用户）、在线候选解析与 /etc/wsl.conf 读写合并、
                            UTF-16LE 输出解码；纯同步子进程包装 + 纯解析，无线程调度
 probe/                     本地进程探针（ADR-028）：三平台采集与结束进程、树构建/过滤/端口合并
-bin/pty_probe.rs           Windows ConPTY e2e 探针（ADR-025）
+bin/pty_probe.rs           Windows ConPTY e2e 探针（ADR-025），构建产物 zhimaterm-pty-probe
 ```
 
-（探针面板视图在 `crates/app/src/views/probe_panel.rs`，ADR-007 修订十四。）
+（运行面板视图在 `crates/app/src/sidebar.rs`，进程详情模态在
+`crates/app/src/modals/misc.rs`；local 只提供采集与结束进程机制。）
 
 ### 会话域（`crates/session/src/`）
 
@@ -251,49 +270,45 @@ tests/perf_acceptance.rs   阶段 4 性能与资源验收（门控，见 runbook
 ### 外壳与视图（`crates/app/src/`）
 
 ```
-settings/                  外观与终端设置：读写、校验、原子落盘；form.rs 是设置表单与设置模态
-                           （左栏分类导航 + 右栏当前分类，ADR-071）
-workspace.rs               工作区持久化：窗口几何与本地布局树（ADR-037/039）
-views/                     有业务归属的渲染件（消费领域数据画界面，不定义业务规则）
-views/icons.rs             内嵌单色 SVG 图标（侧栏入口、顶栏全局入口共用）
-views/theme_picker.rs      主题选择器（ADR-027/057）：窗口顶栏右区入口与向下弹出的锚定浮层
-views/title_bar.rs         窗口顶栏的平台部分（ADR-057）：macOS/Linux/Windows 自绘标题栏
-views/grid.rs              渲染细节：实测格尺寸、命中测试、run 渲染、侧边栏与浮层
-views/terminal_view.rs     单会话视图：会话句柄、画面帧、输入与鼠标手势、IME、搜索条（ADR-015）
-views/panes.rs             标签内分屏（ADR-014）：二分嵌套布局树、比例与分割条、格区域渲染
-views/run_panel.rs         右侧运行面板的空态（不支持探针/未就绪）；面板实体与挂载在 views/probe_panel.rs（ADR-080）
-views/probe_panel.rs       本地进程探针面板（ADR-028/080）：运行面板的进程树与 LISTEN 端口
-views/session_notice.rs    网格下方阻塞提示块：启动中/启动失败/已结束/Agent 恢复（ADR-067/069）
-views/gallery.rs           调试构建的界面组件 gallery（ADR-072）：按钮/图标/状态集中展示
-views/wsl_page.rs          WSL 管理页与模态（ADR-056，仅 Windows）：分发版列表、行操作、
-                           新增/分发版设置子模态、wsl.exe 编排；页面实体自持状态，
-                           外壳只注入「开会话」回调
-views/session_state.rs     会话视图归约：控制事件 × 视图状态 → 效果清单（纯数据与纯决策）
-views/terminal_keys.rs     会话视图的按键裁决：keydown 守卫链与死会话裸键的纯决策
-views/shell.rs             外壳框架部件：侧栏容器、右侧运行面板容器、会话行/列表、关闭确认模态（ADR-067 后无底栏，ADR-080 右侧面板）
-app/                       应用外壳（ADR-007 修订八按变更轴拆目录）：
-  mod.rs                   状态结构、构造、Tab/拖拽类型、浮层薄转发与共享小工具
-  sessions.rs              会话/标签/格的创建、分割、激活、关闭、回收与拖拽排序
-  workspace_io.rs          工作区快照、恢复、防抖落盘与孤儿回滚/Agent 记录清理
-  modals.rs                设置/快捷键/重命名模态与动作回调装配
-  keys.rs                  裸键分发与侧栏菜单的捕获阶段按键
-  render.rs                Render 实现、侧栏行/入口、格区域与锚定浮层渲染装配
-main.rs                    入口：开窗、应用菜单（⌘Q 退出）与退出策略
+lib.rs                     nsh 根组件 App 与跨视图动作装配；应用菜单与 keymap
+                           在此注册（ADR-072）
+state.rs                   AppState / Tab / SessionEntry / 事件泵 / 设置域：标签、分屏、
+                           会话命令句柄、只读帧、模态与界面 signal 的唯一创建处
+shell.rs                   Shell 外壳：顶栏、侧栏、终端区、搜索条与模态层；
+                           侧栏/运行面板宽度与分屏尺寸的计算归这里
+sidebar.rs                 左侧栏会话列表与右侧运行面板；过滤、新建入口、拖拽、
+                           进程树与 LISTEN 端口展示
+title_bar.rs               nsh 隐藏系统标题栏 + 应用自绘顶栏（ADR-057/072）
+panes.rs                   标签内二分嵌套布局树：分割、关闭、焦点与持久化投影；
+                           区域渲染使用 nsh 可调面板
+terminal.rs                TerminalPane 与 TerminalEmulator 适配：快照→nsh 文本 run、
+                           搜索条、透明交互层、选区和块元素/图像叠加层
+terminal_geometry.rs       块元素与制表线几何表：码点→格内矩形/灰度
+terminal_input.rs          nsh 输入接管表：哪些键需要转成 KeyInput 交给 worker 编码
+icons.rs                   复用 `assets/icons` 单色 SVG；品牌图保持原色
+ui_theme.rs                设置字体/主题名 → `zhimaterm_ui::theme::apply` 的适配
+workspace.rs               标签与分屏布局持久化（ADR-037）；窗口几何归 nsh 平台
+settings/mod.rs            设置读写、校验、原子落盘与 Store 冻结边界
+modals/mod.rs              模态分发与共享遮罩/表单 helper；模态只读外壳状态，动作回 AppState
+  settings.rs              设置模态：分类导航、字体/Shell/编辑器/后端/Agent hooks
+  wsl.rs                   WSL 管理弹窗（仅 Windows，ADR-056）：列表/安装/分发版设置
+  misc.rs                  快捷键表、主题面板、进程详情、重命名与关闭确认
+main.rs                   入口：Agent hook CLI 分流、诊断初始化、nsh 平台 run_app
 ```
 
-多会话边界：每个标签持有分屏布局树（`panes`），每格是一个独立的 `TerminalView` 实体，
-各自持有 worker、画面帧、焦点与输入法处理器；`app` 只保存标签列表、当前下标与格的映射，
-不接触任何终端状态。所以"在 A 会话里输入不影响 B"是由结构保证的，
-并由 `sessions_keep_independent_state` 用例覆盖。
+多会话边界：每个标签持有 `PaneTree`，每个叶是一份独立 `SessionEntry`（worker
+命令句柄、只读帧、状态与 nsh Terminal 组件引用）。`AppState` 只保存标签列表、
+当前焦点格与这些句柄，不持有 VT 状态；因此“在 A 会话里输入不影响 B”由结构
+保证，并由 `sessions_keep_independent_state` 覆盖。
 
 边界约定：终端状态只在 worker 内产生与变更，UI 只消费画面帧；`zhimaterm_base::input`
-与 `views::grid` 都不持有会话，`app` 只做两者的转接。**字节级输入编码在 worker**：方向键、Home/End 依赖 `APP_CURSOR`，
+与 `app::terminal_input` 都不持有会话，`app` 只做两者的转接。**字节级输入编码在 worker**：方向键、Home/End 依赖 `APP_CURSOR`，
 焦点上报依赖 `FOCUS_IN_OUT`，鼠标上报依赖 `MOUSE_REPORT_*`/`SGR_MOUSE`，模式只有 worker 持有
 （见 ADR-003 增补）。UI 侧只保留快捷键绑定与需要视图几何的换算（像素→格）：
-退出、会话、复制/粘贴在 `zhimaterm_ui::keys::app_key_bindings` 声明为 keymap 绑定，命中即派发 action
-到挂载点（应用根元素或会话视图），按键因此不会进入会话视图的编码路径——新增应用级快捷键
-不需要改动会话视图。
-鼠标手势也是"只上报不判定"：UI 送上按下/移动/松开/滚轮与格坐标，由 worker 决定它变成
+应用快捷键唯一表在 `zhimaterm_base::input::SHORTCUTS`；`app::lib` 注册应用菜单，
+`terminal_input` 保证这些组合不进入终端编码路径。需要视图几何的折算
+（像素→格）留在终端视图，新增应用级快捷键不需要改动 worker。
+鼠标手势也是“只上报不判定”：UI 送上按下/移动/松开/滚轮与格坐标，由 worker 决定它变成
 程序的上报、本地选区还是滚动。
 
 ## 日志约定
@@ -305,7 +320,6 @@ main.rs                    入口：开窗、应用菜单（⌘Q 退出）与退
 - 自有代码写显式 target：`zhimaterm_<域>`；事件名用 `名词.动词`，字段 `key=value` 追加。
 - 结构化事件用 `zhimaterm_base::event!(target, name, 字段…)`；需要「进出成对 + 嵌套上下文」的动作用
   `zhimaterm_base::span!(target, name, 字段…)`，守卫绑定到变量、不跨 `.await` 持有，只放在人的动作速率的路径上。
-- 外壳与界面层的编排动作走编排追踪通道 `diagnostics::TRACE_TARGET`（app 内经 `app::trace` 的宏）。
 - 不记终端输出、命令、标题、cwd 与任何凭据；周期性路径只在有事可做时打点。
 
 后续实现必须以需求规格和已接受 ADR 为准；与实现不一致时，应先更新对应文档或新增 ADR，再修改行为。

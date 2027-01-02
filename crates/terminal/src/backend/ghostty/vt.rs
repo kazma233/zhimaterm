@@ -1307,6 +1307,35 @@ pub(super) fn cell_semantic_content(cell: ffi::Cell) -> VtResult<ffi::CellSemant
   cell_get(cell, ffi::CellData::SEMANTIC_CONTENT)
 }
 
+/// 无文字格是否携带直接背景色，以及颜色所在槽。数值来自公开 C 头文件
+/// `screen.h` 的 GhosttyCellContentTag；绑定生成器没有为它生成模块。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CellBackgroundKind {
+  None,
+  Palette,
+  Rgb,
+}
+
+pub(super) fn cell_background_kind(cell: ffi::Cell) -> VtResult<CellBackgroundKind> {
+  const BG_COLOR_PALETTE: i32 = 2;
+  const BG_COLOR_RGB: i32 = 3;
+  Ok(match cell_get::<i32>(cell, ffi::CellData::CONTENT_TAG)? {
+    BG_COLOR_PALETTE => CellBackgroundKind::Palette,
+    BG_COLOR_RGB => CellBackgroundKind::Rgb,
+    _ => CellBackgroundKind::None,
+  })
+}
+
+/// background-only 格自带的真彩色背景。
+pub(super) fn cell_bg_rgb(cell: ffi::Cell) -> VtResult<Option<ffi::ColorRgb>> {
+  cell_get_optional(cell, ffi::CellData::COLOR_RGB)
+}
+
+/// background-only 格自带的调色板背景。
+pub(super) fn cell_bg_palette(cell: ffi::Cell) -> VtResult<Option<ffi::ColorPaletteIndex>> {
+  cell_get_optional(cell, ffi::CellData::COLOR_PALETTE)
+}
+
 pub(super) fn row_is_wrapped(row: ffi::Row) -> VtResult<bool> {
   row_get(row, ffi::RowData::WRAP)
 }
@@ -1330,6 +1359,16 @@ fn cell_get<T>(cell: ffi::Cell, tag: ffi::CellData::Type) -> VtResult<T> {
   let result = unsafe { ffi::ghostty_cell_get(cell, tag, value.as_mut_ptr().cast()) };
   check(result)?;
   Ok(unsafe { value.assume_init() }) // SAFETY: 成功后已写入
+}
+
+fn cell_get_optional<T>(cell: ffi::Cell, tag: ffi::CellData::Type) -> VtResult<Option<T>> {
+  let mut value = MaybeUninit::<T>::zeroed();
+  let result = unsafe { ffi::ghostty_cell_get(cell, tag, value.as_mut_ptr().cast()) };
+  match result {
+    ffi::Result::SUCCESS => Ok(Some(unsafe { value.assume_init() })), // SAFETY: 成功后已写入
+    ffi::Result::NO_VALUE => Ok(None),
+    code => Err(vt_error(code, 0)),
+  }
 }
 
 // ---------- 回调 ----------

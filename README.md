@@ -2,6 +2,17 @@
 
 用 Rust 写的跨平台（macOS / Linux / Windows）桌面终端。本地 Shell（Windows 含 WSL 分发版会话）与多标签分屏，把三件事直接做进终端：重启后的会话恢复、可切换的多个终端内核（alacritty / ghostty）、本地进程与端口探针。
 
+## 平台支持
+
+| 平台 | 最低版本 |
+| --- | --- |
+| macOS | 14+ |
+| Windows | 10 1809+ |
+| Linux | GTK 4.14+ |
+
+低于以上版本不属于受支持目标。当前三平台构建、安装与人工验收状态见
+[平台验证现状](docs/context/platform-verification.md)。
+
 ## 快速开始
 
 ```sh
@@ -27,7 +38,7 @@ task install                # 构建 release 并安装到当前用户（需 Task
 
 **会话恢复与外观**
 
-- 重启后恢复窗口几何、标签/分屏布局，以及本地格的工作目录与回滚历史。
+- 重启后恢复标签/分屏布局，以及本地格的工作目录与回滚历史。
 - 33 套内嵌主题点击即换肤，可调终端字体/字号/连字与界面缩放、默认 Shell 与工作目录。
 
 各功能的实际行为见[功能行为说明](docs/context/features.md)；文档目录见 [docs/README.md](docs/README.md)。

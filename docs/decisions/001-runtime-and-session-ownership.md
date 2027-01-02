@@ -47,3 +47,11 @@ ZhimaTerm 使用 GPUI-pre 桌面 UI。当前参考应用采用 `smol` 通道与 
   仍是 smol；worker 只在连接期等 pump 线程的答复（主机密钥确认经 smol 通道桥接），随后
   接走传输层，UI 不进入 tokio 上下文。
 - 「未来替换为纯 Rust SSH 实现时，替换范围限制在 SSH worker 内部」这一条已按本修订兑现。
+
+## 修订（2026-12-31，ADR-081）：UI 框架无关性
+
+- 标题中的 GPUI 只是当期 UI 实现，不构成本 ADR 的契约。worker 唯一拥有
+  会话内核、事件与阻塞 IO 的边界不变。
+- UI 框架按 ADR-081 迁到 nsh 0.12；nsh 类型只允许出现在 `app` 与 `ui`，
+  会话域继续不认识 UI 框架。SSH 修订段中的 SSH 决策面已随 ADR-079 失效，
+  本地 PTY/worker 口径继续有效。

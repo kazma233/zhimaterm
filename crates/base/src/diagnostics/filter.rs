@@ -207,7 +207,7 @@ mod tests {
       "合法指令不告警"
     );
     let filter = from_spec("debug,zhimaterm_session=info,zhimaterm_trace=debug");
-    assert!(filter.allows(Level::Debug, "gpui"), "裸级别管其余 target");
+    assert!(filter.allows(Level::Debug, "ui"), "裸级别管其余 target");
     assert!(
       !filter.allows(Level::Debug, "zhimaterm_session"),
       "target 指令盖过裸级别"
@@ -241,7 +241,7 @@ mod tests {
 
   #[test]
   fn the_last_bare_level_wins() {
-    assert!(from_spec("error,info").allows(Level::Info, "gpui"));
+    assert!(from_spec("error,info").allows(Level::Info, "ui"));
   }
 
   #[test]
@@ -250,7 +250,7 @@ mod tests {
     assert_eq!(parsed.invalid, vec!["nonsense", "zhimaterm_trace=bogus"]);
     let filter = Filter::default();
     filter.reset(parsed);
-    assert!(!filter.allows(Level::Debug, "gpui"), "写坏的裸级别把默认拉回 info");
+    assert!(!filter.allows(Level::Debug, "ui"), "写坏的裸级别把默认拉回 info");
     assert!(
       filter.allows(Level::Info, "zhimaterm_trace"),
       "写坏的 target 级别按 info 生效"
@@ -261,7 +261,7 @@ mod tests {
   fn a_targetless_directive_is_a_bare_level() {
     let parsed = parse("=debug");
     assert!(parsed.invalid.is_empty());
-    assert!(from_spec("=debug").allows(Level::Debug, "gpui"));
+    assert!(from_spec("=debug").allows(Level::Debug, "ui"));
   }
 
   #[test]
@@ -270,8 +270,8 @@ mod tests {
       let parsed = parse(spec);
       assert!(parsed.directives.is_empty() && parsed.invalid.is_empty(), "{spec:?}");
     }
-    assert!(!from_spec("").allows(Level::Debug, "gpui"));
-    assert!(from_spec("").allows(Level::Info, "gpui"));
+    assert!(!from_spec("").allows(Level::Debug, "ui"));
+    assert!(from_spec("").allows(Level::Info, "ui"));
   }
 
   #[test]
@@ -281,7 +281,7 @@ mod tests {
 
     filter.set_target_level("zhimaterm_trace", Some(LevelFilter::Debug));
     assert!(filter.allows(Level::Debug, "zhimaterm_trace"), "运行时覆盖盖过环境指令");
-    assert!(!filter.allows(Level::Info, "gpui"), "其余 target 不受影响");
+    assert!(!filter.allows(Level::Info, "ui"), "其余 target 不受影响");
     assert_eq!(filter.max_level(), LevelFilter::Debug);
 
     filter.set_target_level("zhimaterm_trace", None);
@@ -295,9 +295,9 @@ mod tests {
   #[test]
   fn resetting_replaces_directives_and_clears_runtime_overrides() {
     let filter = from_spec("zhimaterm_trace=debug");
-    filter.set_target_level("gpui", Some(LevelFilter::Trace));
+    filter.set_target_level("ui", Some(LevelFilter::Trace));
     filter.reset(parse("error"));
-    assert!(!filter.allows(Level::Warn, "gpui"), "运行时覆盖随重设清空");
+    assert!(!filter.allows(Level::Warn, "ui"), "运行时覆盖随重设清空");
     assert!(!filter.allows(Level::Debug, "zhimaterm_trace"), "旧的环境指令被替换");
     assert_eq!(filter.max_level(), LevelFilter::Error);
   }

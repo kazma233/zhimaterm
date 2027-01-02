@@ -493,3 +493,21 @@ ui → base`、`session → local`。
 - 现行依赖图：`app → session → terminal → base`、`app → ui → base`、
   `session → local`。crate 成员 8 → 6，结构不合并——各域关注点独立，
   session（会话内核）与 local（PTY 机制）的分界仍有真实契约支撑。
+
+## 修订（2026-12-31，十八）：nsh 取代 GPUI 的依赖边
+
+配合 [ADR-081](081-nsh-ui-rewrite.md)，依赖图的目标形态改为：
+
+```text
+app -> ui -> nsh-core / nsh-base / nsh-ui / base
+app -> terminal / local / session / base
+session -> terminal / local / base
+terminal -> base
+local -> base
+```
+
+- 只有 `app` 与 `ui` 可依赖 nsh；`base`/`terminal`/`local`/`session` 保持零
+  UI 框架依赖。
+- 本修订十四中「gpui 只在 ui 与 app」的框架口径由 nsh 接续；crate 分层、
+  依赖方向与各域所有权不变。迁移完成前现有 gpui 代码只允许被删除/替换，
+  不新增 gpui 依赖。

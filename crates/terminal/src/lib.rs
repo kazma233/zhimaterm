@@ -1,6 +1,6 @@
 //! 终端模型：VT 解析后的屏幕状态与只读快照。
 //!
-//! 这里只处理终端语义与两后端共有的裁决规则，不涉及 GPUI 视图，也不持有
+//! 这里只处理终端语义与两后端共有的裁决规则，不涉及 UI 视图，也不持有
 //! PTY；调用方是会话 worker（见 `session::worker`）。
 //!
 //! 终端核心（VT 解析 + 网格 + 滚动历史）在 `core` 里，是可替换的后端。
@@ -79,7 +79,7 @@ pub enum TermRequest {
 }
 
 /// OSC 22 的指针形状（CORE-26）。名字是 W3C CSS cursor 与 Ghostty 的 X11
-/// 别名的并集（同 nsgo 的映射表），宿主按 gpui CursorStyle 一一映射，
+/// 别名的并集（同 nsgo 的映射表），宿主按视图层光标样式一一映射，
 /// 没有对应样式的形状回落默认箭头。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PointerShape {
@@ -744,6 +744,14 @@ pub struct TerminalSnapshot {
   pub cursor_shape: CursorKind,
   /// 程序是否要求光标闪烁（DECSCUSR 的奇数档或模式 12）。节律由视图掌握。
   pub cursor_blinking: bool,
+  /// 应用光标模式（DECCKM）：方向键与 Home/End 走 SS3。只作投影，
+  /// 编码仍由 worker 持有的后端模式决定。
+  pub application_cursor: bool,
+  /// bracketed paste（私有模式 2004）。只作投影，粘贴包裹仍由 worker 编码。
+  pub bracketed_paste: bool,
+  /// 需要 worker 编码的增强键盘协议：ghostty kitty flags 非零或
+  /// modifyOtherKeys 生效；alacritty 在上游 kitty 关闭时恒 false。
+  pub kitty_keyboard: bool,
 }
 
 /// 一行上的搜索高亮：`columns` 是格坐标的半开区间。
@@ -1159,6 +1167,7 @@ impl TerminalModel {
     self.core.read_viewport(&mut self.viewport);
     let display_offset = self.viewport.offset;
     let history_size = self.viewport.history;
+    let modes = self.core.modes();
     let cursor_state = self.viewport.cursor;
     let palette = self.core.palette();
     let selection = self.core.selection_range();
@@ -1291,7 +1300,10 @@ impl TerminalModel {
       display_offset,
       history_size,
       cursor_cell,
-      alt_screen: self.core.modes().alt_screen,
+      alt_screen: modes.alt_screen,
+      application_cursor: modes.app_cursor,
+      bracketed_paste: modes.bracketed_paste,
+      kitty_keyboard: modes.kitty_keyboard,
       images: self.viewport.images.clone(),
       search_highlight: self.search_highlight(display_offset),
       cursor_color: cursor,
@@ -1964,8 +1976,8 @@ mod tests {
     assert_eq!(model.encode_key(&modified(",", true, false, false)), None);
     assert_eq!(model.encode_key(&modified("1", true, false, false)), None);
     assert_eq!(model.encode_key(&modified("capslock", true, false, false)), None);
-    // F13 起不在功能键表内，ctrl 组合同样没有编码
-    assert_eq!(model.encode_key(&modified("f13", true, false, false)), None);
+    // 功能键表外的多字符键名（F25）ctrl 组合同样没有编码
+    assert_eq!(model.encode_key(&modified("f25", true, false, false)), None);
   }
 
   /// CORE-01b（alacritty 半边，未协商键盘协议）：上档符号按平台键名约定
@@ -2139,7 +2151,7 @@ mod tests {
   }
 
   /// F 键与 Insert 的 xterm 编码：F1–F4 是 PF 键，无修饰固定 SS3（不随 DECCKM 变），
-  /// 带修饰改 `CSI 1;m P`；F5–F12 与 Insert 是 `CSI n ~`，修饰并入 `CSI n;m ~`。
+  /// 带修饰改 `CSI 1;m P`；F5–F24 与 Insert 是 `CSI n ~`，修饰并入 `CSI n;m ~`。
   /// 缺这些分支时键名会落到文本兜底，敲 F1 打出字面 "f1"。
   #[test]
   fn function_keys_and_insert_use_xterm_encodings() {
@@ -2156,6 +2168,8 @@ mod tests {
     assert_eq!(model.encode_key(&plain("f10")), Some(b"\x1b[21~".to_vec()));
     assert_eq!(model.encode_key(&plain("f11")), Some(b"\x1b[23~".to_vec()));
     assert_eq!(model.encode_key(&plain("f12")), Some(b"\x1b[24~".to_vec()));
+    assert_eq!(model.encode_key(&plain("f13")), Some(b"\x1b[25~".to_vec()));
+    assert_eq!(model.encode_key(&plain("f24")), Some(b"\x1b[45~".to_vec()));
     assert_eq!(model.encode_key(&plain("insert")), Some(b"\x1b[2~".to_vec()));
     assert_eq!(model.encode_key(&plain("pageup")), Some(b"\x1b[5~".to_vec()));
     assert_eq!(model.encode_key(&plain("pagedown")), Some(b"\x1b[6~".to_vec()));
@@ -2174,6 +2188,14 @@ mod tests {
       Some(b"\x1b[15;5~".to_vec())
     );
     assert_eq!(
+      model.encode_key(&modified("f13", true, false, false)),
+      Some(b"\x1b[25;5~".to_vec())
+    );
+    assert_eq!(
+      model.encode_key(&modified("f24", false, false, true)),
+      Some(b"\x1b[45;2~".to_vec())
+    );
+    assert_eq!(
       model.encode_key(&modified("insert", false, false, true)),
       Some(b"\x1b[2;2~".to_vec())
     );
@@ -2186,6 +2208,31 @@ mod tests {
       model.encode_key(&modified("f6", true, false, false)),
       Some(b"\x1b[17;5~".to_vec())
     );
+  }
+
+  /// F13–F24 在两个后端都必须编码成 xterm `CSI n ~`：alacritty 缺分支会
+  /// 落文本兜底写出字面键名，ghostty 缺物理键映射会直接返回空。
+  #[test]
+  fn function_keys_f13_to_f24_are_encoded_on_both_backends() {
+    for backend in [BackendKind::Alacritty, BackendKind::Ghostty] {
+      let model = TerminalModel::with_backend(backend, 20, 4, 100);
+      let plain = |name: &str| modified(name, false, false, false);
+      assert_eq!(
+        model.encode_key(&plain("f13")).as_deref(),
+        Some(b"\x1b[25~".as_slice()),
+        "{backend:?} F13"
+      );
+      assert_eq!(
+        model.encode_key(&plain("f24")).as_deref(),
+        Some(b"\x1b[45~".as_slice()),
+        "{backend:?} F24"
+      );
+      assert_eq!(
+        model.encode_key(&modified("f24", true, false, false)).as_deref(),
+        Some(b"\x1b[45;5~".as_slice()),
+        "{backend:?} Ctrl+F24"
+      );
+    }
   }
 
   /// legacy 下 shift+tab 是 backtab `CSI Z`（fish/zsh 补全反向、fzf 反向选择靠它），

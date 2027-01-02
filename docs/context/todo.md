@@ -5,11 +5,14 @@
 建立于 2026-10-21。此前待办分散于 platform-verification、manual-acceptance、
 perf-acceptance §5，现以本文件为唯一入口。
 
-## 待人工验收（合成输入进不了 gpui 窗口）
+## 待人工验收（nsh 窗口）
 
 具体步骤见 `manual-acceptance.md`（该文件全空后删除）。SSH/SFTP 相关待验收项
 （连接编辑模态、主机信任、SFTP/传输口径）已随 ADR-079 移除失效：
 
+- nsh 迁移人工验收（ADR-081，2026-12-31）：IME、宽字符、鼠标/Shift、选区、
+  图像、字体特性、菜单、标题栏、最小窗口、字号缩放与运行面板 `Ctrl+/`；
+  macOS/Windows/Linux 均 unverified，步骤见 `manual-acceptance.md` 同名小节。
 - 窗口顶栏与侧栏动作行剩余：macOS 全套；Windows 关闭钮悬停红底与最小化；
   Linux 平台验证。
 - 终端搜索条位置剩余：分屏聚焦格；正则开关与「正则无效」文案。
@@ -28,9 +31,10 @@ perf-acceptance §5，现以本文件为唯一入口。
 - WSL 管理剩余：稀疏 VHD 开/关、调整磁盘大小、移动的真实执行；命令进行中
   禁用态；关停 WSL / 强制关停的实际执行与确认。
 - 终端外观与核心事件呈现（ADR-078，2026-12-26）：临时字号缩放与标记导航
-  手感、留白延伸（含非整像素缩放的 UX-31 接缝）、最小对比度、通知 toast /
-  侧栏标记 / 会话行进度观感、OSC 22 指针形状、相对路径链接打开与拖选边缘
-  自动滚动——清单见 `manual-acceptance.md` 同名小节。
+  手感、通知 toast / 侧栏标记 / 会话行进度观感、OSC 22 指针形状、相对路径
+  链接打开与拖选边缘自动滚动——清单见 `manual-acceptance.md` 同名小节。
+  UX-18–31 的最小对比度与留白延伸已标 implementation-deferred，不列入当前
+  人工验收（ADR-081 实施修订）。
 
 SSH/SFTP 已随 ADR-079 整体移除，相关功能与待办不再保留。
 
@@ -56,23 +60,30 @@ SSH/SFTP 已随 ADR-079 整体移除，相关功能与待办不再保留。
   对照，见 platform-verification）；验证通过后把默认后端从 alacritty 切到
   ghostty（切默认是单独决策，需先更新 ADR-060 再动行为）。
 
-## 依赖缺口（gpui 0.3.0 不提供，ADR-078 批次 2026-12-26 记账）
+## nsh 迁移待验（ADR-081，2026-12-31）
 
-- **Linux 主选区（primary selection）与中键粘贴**：gpui 0.3.0 没有主选区
-  读写接口（`write_to_clipboard` 只写全局剪贴板），终端惯例的「选中即选区、
-  中键粘贴」无法实现。等 gpui 提供 primary selection 后另行立项。
-- **系统级桌面通知**：gpui 0.3.0 不提供系统通知接口，OSC 9/777 通知只走
-  窗口内呈现（前台 toast / 后台侧栏标记，ADR-067 修订段）；后台会话的通知
-  在窗口最小化或被遮挡时用户不可见，属记录在案的边界。
-- **IME 逐段下划线**与**Wayland resize 后的帧调度**：既有记录不变（分别见
-  ADR-078 的「明确不做」与 manual-acceptance 的 bug 节）。
+- 三平台的 `cargo check --all-targets`、`cargo test --workspace`、`task install`
+  与真实窗口启动均未按 nsh 基线重跑；逐格状态见 `platform-verification.md`，
+  当前全部 unverified。
+- nsh 接缝能力待实测：Linux 主选区与中键粘贴、系统级桌面通知、IME 逐段
+  下划线、Wayland resize 后的帧调度、图像分层/裁剪与字体特性。缺能力时按
+  ADR-081 判断是否另行立项，不保留第二套 UI 栈。
+- 运行面板 `Ctrl+/`、最小窗口与字号缩放需要在三平台真实窗口复核；headless
+  断言只覆盖布局/焦点语义，不能替代窗口系统行为。
 
 ## 功能池 P2 剩余
 
 Zmodem（rz/sz）、GBK/编码切换、X11 转发、chmod/属主编辑、传输限速/断点续传/并行、
 会话分组、密钥生成器、快捷键自定义/多窗口；另有兼容性小项：小键盘
-APP_KEYPAD 编码（GPUI 不区分小键盘按键，缺能力；自 alacritty-lessons 调研
-归档时移入）。（手动重命名已于 2026-10-27 落地，ADR-047。）
+APP_KEYPAD 编码（nsh 下是否区分小键盘尚待实测；若仍缺能力则单独决策；
+自 alacritty-lessons 调研归档时移入）。
+- **纯 nsh Terminal 渲染缺口（[ADR-081 实施修订](../decisions/081-nsh-ui-rewrite.md)，2027-01-01）**：
+  `minimum_contrast`、`padding_color`（`background` / `extend` /
+  `extend-always`）与 Powerline/prompt 留白延伸不提供；SGR 下划线
+  双线/波浪/点线/虚线、下划线颜色、块光标文字反相当前降级。补齐需 nsh 公开
+  接缝或新 ADR/Canvas 渲染决策。Linux 主选区/中键粘贴、系统级原生通知仍为
+  平台待验项。
+（手动重命名已于 2026-10-27 落地，ADR-047。）
 （背景与排序见归档的 `archive/mobaxterm-gap-and-priorities.md` §3 P2。）
 
 ## 技术债

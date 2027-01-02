@@ -79,8 +79,8 @@ OSC 7577 扫描器（ADR-069）；块元素几何绘制（ADR-034）；`option_a
 | | URL 在中文标点与制表符处截断 | UX-06 – 09 |
 | | 相对路径识别 | UX-10 – 17 |
 | | 临时字号缩放 | UX-01 – 05 |
-| | 最小对比度 | UX-18 – 24 |
-| | 留白延伸底色 | UX-25 – 31 |
+| | 最小对比度（implementation-deferred） | UX-18 – 24 |
+| | 留白延伸底色（implementation-deferred） | UX-25 – 31 |
 | | 通知与进度的界面呈现 | UX-32 – 38 |
 | | 命令标记导航 | UX-39 – 43 |
 | 回滚与图像 | ghostty 回滚改用核心二进制快照 | RS-01 – 18 |
@@ -91,10 +91,11 @@ OSC 7577 扫描器（ADR-069）；块元素几何绘制（ADR-034）；`option_a
 
 **明确不做**：
 
-- Linux 主选区与中键粘贴——gpui 0.3.0 没有 primary selection 读写接口。
-  记入 `todo.md` 依赖缺口。
-- 右键菜单（ADR-063 已退役）、系统级桌面通知（gpui 无接口）、IME 逐段
-  下划线（gpui 无 clause 属性）、ConPTY 启动参数（现状更完整，不动）。
+- Linux 主选区与中键粘贴——gpui 时期缺少接口，曾记入 `todo.md`；nsh 平台
+  后端能力仍为平台待验项（ADR-081 实施修订），不能宣称已支持。
+- 右键菜单（ADR-063 已退役）、系统级桌面通知（产品口径为窗口内呈现；nsh
+  后端系统级原生通知仍为平台待验项，ADR-081 实施修订）、
+  IME 逐段下划线（不在本批验收项）、ConPTY 启动参数（现状更完整，不动）。
 - 默认后端切换（ADR-060 步骤 3）。
 
 ## 显式后果
@@ -126,8 +127,9 @@ OSC 7577 扫描器（ADR-069）；块元素几何绘制（ADR-034）；`option_a
 
 - 程序开着鼠标上报时，按住 Shift 拖动做本地选区，不上报。
 - URL 遇到中文标点与制表符结束；相对路径按会话当前目录识别。
-- 留白默认延伸边缘格底色（视觉变化明显，不喜欢的设 `padding_color =
-  background`）。
+- ADR-078 原设计曾把留白默认延伸边缘格底色，并允许 `padding_color =
+  background` 关闭；当前纯 nsh Terminal 不提供该设置与延伸，见
+  [ADR-081 实施修订](../decisions/081-nsh-ui-rewrite.md)。
 
 ## 默认决策
 
@@ -142,7 +144,7 @@ OSC 7577 扫描器（ADR-069）；块元素几何绘制（ADR-034）；`option_a
 | D5 | ghostty 的 resize 回拉 | Windows 关；其他平台取核心默认（开） | 全平台关 |
 | D6 | 通知的呈现 | 活动标签内走窗口级 toast（Info 档 2.5 秒）；非活动标签只点亮侧栏标记 | — |
 | D7 | 新键位 | macOS `cmd-= / cmd-- / cmd-0 / cmd-alt-up / cmd-alt-down`；其他平台对应 `ctrl-shift-…` | — |
-| D8 | 新设置默认值 | `minimum_contrast = 1.0`（关）；`padding_color = extend`（开） | — |
+| D8 | 新设置默认值 | 历史设计：`minimum_contrast = 1.0`（关）、`padding_color = extend`（开）；当前纯 nsh Terminal 不提供，不作为运行口径（ADR-081 实施修订） | — |
 | D9 | 图像存储上限 | 64 MiB | 维持 10 MB |
 | D10 | 渲染增量 | 等价性优先；性能门槛（RN-02 / RN-03）不达标时保留全量物化，在 `todo.md` 记账 | — |
 
@@ -191,7 +193,7 @@ OSC 7577 扫描器（ADR-069）；块元素几何绘制（ADR-034）；`option_a
 
 ### 人工验收
 
-自动化覆盖不到 gpui 窗口里的真实指针、输入法与系统集成的部分，按
+自动化覆盖不到 nsh 窗口里的真实指针、输入法与系统集成的部分，按
 `manual-acceptance.md` 的既有格式新增一节，至少包含：
 
 - ghostty 会话：键盘协议（`cat -v` 对照）、鼠标上报与 Shift 旁路（less /
@@ -199,7 +201,8 @@ OSC 7577 扫描器（ADR-069）；块元素几何绘制（ADR-034）；`option_a
 - 回滚恢复：正常重启、全屏程序中重启、文件损坏、Windows ConPTY 下重启。
 - 图像：`timg` / `chafa` / `kitty +kitten icat` 的探针与显示；macOS / Linux
   本地会话（动图与静态图均在此验收；Windows 不支持，原 SSH 通道已随 ADR-079 移除）。
-- 视觉：留白延伸、最小对比度、字号缩放、OSC 22 指针形状。
+- 视觉：留白延伸、最小对比度 implementation-deferred，不适用于当前实现；
+  字号缩放、OSC 22 指针形状仍需人工验收。
 - 性能：`runbooks/perf-acceptance.md` 的本地性能用例复跑，记录数值。
 - macOS / Linux 上补验：`resize` 回拉、shared memory 介质、`option_as_alt`
   走库选项。
@@ -217,11 +220,11 @@ OSC 7577 扫描器（ADR-069）；块元素几何绘制（ADR-034）；`option_a
 | ADR-065 | 修订段：无载荷探针（核心原样应答）、动画、介质、64 MiB | `core-native` |
 | ADR-070 | 修订段：设置语义收窄 | `core-native` |
 | ADR-060 | 进度注记：步骤 1 补完 | `core-native` |
-| ADR-022 | 修订段：最小对比度 | `app` |
+| ADR-022 | 修订段：最小对比度（ADR-081 实施修订后为 implementation-deferred） | `app` |
 | ADR-055 | 修订段：相对路径 | `app` |
-| ADR-064 | 修订段：留白颜色三档 | `app` |
+| ADR-064 | 修订段：留白颜色三档（ADR-081 实施修订后为 implementation-deferred） | `app` |
 | ADR-067 | 修订段：通知 toast 与侧栏标记 | `app` |
-| ADR-071 | 修订段：终端页新增 `minimum_contrast` 与 `padding_color` | `app` |
+| ADR-071 | 修订段：终端页新增 `minimum_contrast` 与 `padding_color`（ADR-081 实施修订后当前不提供） | `app` |
 | ADR-072 | 修订段：五条新键位（含非 macOS 到达形态拼写）、通知图标、OSC 22 → CursorStyle 映射（验收更正：键位约定在 ADR-072，与分屏的 ADR-014 无关） | `app` |
 | `context/features.md`、`key-encoding.md`、`vt-support-matrix.md`、`GLOSSARY.md`、`todo.md`、`manual-acceptance.md`、`platform-verification.md` | 按「场景 → 测试映射」末尾的去向说明改写 | 各按归属 |
 | `context/manual-acceptance.md`、`platform-verification.md`、`features.md`、ADR-078 | 登记 Windows 本地会话（ConPTY）不转发 OSC 的平台边界：通知 / 进度 / 命令标记 / OSC 22 只在 macOS / Linux 本地生效（验收实测；原 SSH 通道已随 ADR-079 移除） | `app` |

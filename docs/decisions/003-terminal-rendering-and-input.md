@@ -60,3 +60,13 @@
 「仍未实现」中的鼠标上报（1000/1002/1003，legacy/UTF-8/SGR 三种编码）与 kitty
 键盘协议（ADR-031，`kitty_keyboard` 已开启）均已落地。`APP_KEYPAD` 仍受 GPUI
 平台能力限制（不区分小键盘按键），保持未实现。
+
+## 修订（2026-12-31，ADR-081）：nsh 渲染/输入接缝
+
+- worker → 不可变快照 → UI 消费的边界不变；GPUI 视图改为 nsh
+  Terminal/Canvas 渲染。UI 仍不持有 `Term`、parser、PTY 或会话 channel。
+- 文本/IME 可由 nsh 的隐藏输入承载；需要终端模式才能编码的按键、鼠标、
+  粘贴与焦点继续由 app 转成语义命令并交 worker 编码，具体路由见
+  [ADR-081](081-nsh-ui-rewrite.md) 与技术设计。
+- 正式渲染器的层序、选区、搜索、图像与 resize 由 ADR-081 的终端接缝与
+  BDD 验收；本条中直接引用 GPUI 的实现描述随迁移退役。

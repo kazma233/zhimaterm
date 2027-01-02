@@ -120,3 +120,16 @@ token 层的可审计事实。`danger_text`（面板底上的红字）语义不�
   `cargo test --workspace` 全绿；
 - debug 构建实机：gallery 浅深两主题对照，主窗 / 连接页 / 设置页 /
   WSL 页 / SFTP 目视验收，640×320 最小窗口下设置页可用。
+
+## 修订（2026-12-31，ADR-081）：尺寸束迁到 nsh token
+
+XS 20 / SM 24 / MD 28、字号与密度正交、组件的 padding 归组件等语义不变。
+gpui `ControlSize` 类型及其像素实现退役，`crates/ui` 把同一尺寸束映射为
+nsh-ui 的 `control-height`、`text-control`、spacing/radius 等 token；页面
+继续只选语义档位。终端网格文字仍用显式 px，不参与界面缩放。
+
+## 修订（2027-01-02）：会话行改为单行中间省略
+
+侧栏会话行仍保持固定约 44px 的行高节奏（42px 行面 + 2px 间距），但标题从
+旧「恒两行」改为单行：超长时保留首尾、从中间省略，悬停 tooltip 仍给完整
+标题。行密度档位与行卡几何不变，上文「保留恒两行语义」由本修订取代。
