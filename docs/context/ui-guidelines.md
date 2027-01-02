@@ -28,7 +28,8 @@ nsh 与终端场景。规范不规定视觉风格，规定“无论长什么样�
   不可恢复的销毁用 `danger_button`（Destructive 实底），行内低调动作用
   `action_button(ActionTone::Danger, compact: true, ...)`，不自造红字按钮。
 - 状态徽标统一用 nsh-ui Badge（`zhimaterm_ui::widgets::badge`）；不再自绘
-  底色小块或文字 tag。
+  底色小块或文字 tag。只读状态指示可用 SVG 图标（如 WSL 名称后的默认星标/
+  运行圆点），但必须带 tooltip 与读屏名称。
 - 下拉、菜单、对话框、toast、tooltip 使用 nsh-ui/nsh-base 的对应物种，
   不临时用 View/绝对定位仿制。
 

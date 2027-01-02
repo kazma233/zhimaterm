@@ -11,8 +11,8 @@ use zhimaterm_local::wsl::WslConfSettings;
 use zhimaterm_ui::scale::{focus_ring, radius, text_body, text_caption, text_meta};
 use zhimaterm_ui::widgets::{
   ActionTone, BadgeVariant, OverflowMenuItem, SELECT_ITEM_CLASS, SELECT_LIST_CLASS, action_button, badge, banner,
-  color, h_divider, modal_card_sized, modal_card_sized_with_action, overflow_menu, secondary_button,
-  select_popup_style, switch_toggle, text_input,
+  color, h_divider, icon, modal_card_sized, modal_card_sized_with_action, overflow_menu, secondary_button,
+  select_popup_style, switch_toggle, text_input, tooltip_bubble,
 };
 
 use super::settings::select_trigger;
@@ -488,7 +488,14 @@ pub(super) fn WslManagerModal() -> impl IntoElement {
                     .child(
                       // 行主体打开 Distribution 设置；连接是行尾的显式动作。
                       {
-                        let open_label = format!("设置 {settings_name}");
+                        let open_label = {
+                          let mut label = format!("设置 {settings_name}");
+                          if distro.is_default {
+                            label.push_str("，默认分发版");
+                          }
+                          label.push_str(if running { "，运行中" } else { "，已停止" });
+                          label
+                        };
                         button()
                           .flex_1()
                           .min_w(px(0.0))
@@ -504,14 +511,21 @@ pub(super) fn WslManagerModal() -> impl IntoElement {
                               .gap_2()
                               .child(
                                 text(name)
-                                  .flex_1()
+                                  .test_id("wsl-distro-name")
                                   .min_w(px(0.0))
                                   .truncate()
                                   .text_size(text_body())
                                   .text_color(move || color(zhimaterm_ui::theme::tokens().fg)),
                               )
-                              .children(distro.is_default.then(wsl_default_tag))
-                              .child(wsl_status_badge(running)),
+                              .child(
+                                view()
+                                  .flex_none()
+                                  .flex_row()
+                                  .items_center()
+                                  .gap_1()
+                                  .children(distro.is_default.then(wsl_default_icon))
+                                  .child(wsl_status_icon(running)),
+                              ),
                           )
                           .children((!parts.is_empty()).then(|| {
                             // 副行可能拼进很长的安装路径，截断保行高稳定。
@@ -1625,21 +1639,46 @@ fn wsl_default_badge() -> AnyElement {
   badge("默认", BadgeVariant::Outline).into_element()
 }
 
-/// 默认分发版 tag：紧贴名称右侧，运行状态徽标与之并排。
+/// 默认分发版标记：名称后的星标。
 #[cfg(windows)]
-fn wsl_default_tag() -> AnyElement {
-  badge("默认", BadgeVariant::Success).into_element()
+fn wsl_default_icon() -> AnyElement {
+  view()
+    .test_id("wsl-default-icon")
+    .flex_none()
+    .tooltip(tooltip_bubble("默认分发版"))
+    .child(icon(crate::icons::STAR, 15.0).text_color(move || color(zhimaterm_ui::theme::tokens().fg_secondary)))
+    .into_element()
 }
 
-/// 运行状态徽标：运行中绿底、已停止灰底，一眼可辨。
+/// 运行状态图标：运行中实心绿点、已停止空心灰点。
 #[cfg(windows)]
-fn wsl_status_badge(running: bool) -> AnyElement {
-  let (label, variant) = if running {
-    ("运行中", BadgeVariant::Success)
-  } else {
-    ("已停止", BadgeVariant::Secondary)
-  };
-  badge(label, variant).into_element()
+fn wsl_status_icon(running: bool) -> AnyElement {
+  view()
+    .test_id(if running {
+      "wsl-status-running"
+    } else {
+      "wsl-status-stopped"
+    })
+    .flex_none()
+    .tooltip(tooltip_bubble(if running { "运行中" } else { "已停止" }))
+    .child(
+      icon(
+        if running {
+          crate::icons::STATUS_RUNNING
+        } else {
+          crate::icons::STATUS_STOPPED
+        },
+        14.0,
+      )
+      .text_color(move || {
+        color(if running {
+          zhimaterm_ui::theme::tokens().success
+        } else {
+          zhimaterm_ui::theme::tokens().fg_muted
+        })
+      }),
+    )
+    .into_element()
 }
 
 /// 布尔开关：nsh-ui Switch 的薄包装；样式、焦点与无障碍由组件拥有。

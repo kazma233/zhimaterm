@@ -13,6 +13,12 @@ pub const CHEVRON_UP: &str = include_str!("../assets/icons/chevron-up.svg");
 pub const TREE_ELBOW: &str = include_str!("../assets/icons/tree-elbow.svg");
 pub const BELL: &str = include_str!("../assets/icons/bell.svg");
 pub const MESSAGE: &str = include_str!("../assets/icons/message.svg");
+/// 默认分发版的星标。
+pub const STAR: &str = include_str!("../assets/icons/star.svg");
+/// 运行中：实心圆点。
+pub const STATUS_RUNNING: &str = include_str!("../assets/icons/status-running.svg");
+/// 已停止：空心圆点。
+pub const STATUS_STOPPED: &str = include_str!("../assets/icons/status-stopped.svg");
 
 /// 终端核心品牌图是彩色整图（带渐变/描边），按原色绘制，不做单色染色。
 pub const ALACRITTY: &str = include_str!("../assets/icons/alacritty.svg");

@@ -260,6 +260,43 @@ fn wsl_manager_content_does_not_collapse() {
       .unwrap_or(0.0);
     assert!(height >= minimum, "{test_id} 高度塌缩：{height}");
   }
+  let rows = nodes
+    .iter()
+    .filter(|node| node.test_id.as_deref() == Some("wsl-distro-row"))
+    .count();
+  if rows > 0 {
+    let names: Vec<_> = nodes
+      .iter()
+      .filter(|node| node.test_id.as_deref() == Some("wsl-distro-name"))
+      .collect();
+    let status_icons: Vec<_> = nodes
+      .iter()
+      .filter(|node| {
+        matches!(
+          node.test_id.as_deref(),
+          Some("wsl-status-running" | "wsl-status-stopped")
+        )
+      })
+      .collect();
+    assert_eq!(names.len(), rows, "每个分发版名称都要有对应节点");
+    assert_eq!(status_icons.len(), rows, "每个分发版都要有状态图标");
+    assert!(
+      nodes
+        .iter()
+        .any(|node| node.test_id.as_deref() == Some("wsl-default-icon")),
+      "默认分发版要有名称后的星标"
+    );
+    for icon in status_icons {
+      let icon_center = f32::from(icon.bounds.origin.y) + f32::from(icon.bounds.size.height) / 2.0;
+      assert!(
+        names.iter().any(|name| {
+          let name_center = f32::from(name.bounds.origin.y) + f32::from(name.bounds.size.height) / 2.0;
+          (name_center - icon_center).abs() <= 1.0 && f32::from(icon.bounds.origin.x) > f32::from(name.bounds.origin.x)
+        }),
+        "运行状态图标必须紧跟名称之后"
+      );
+    }
+  }
 
   // 本体命令与版本信息收进标题行「WSL 操作」菜单；Esc 只收菜单，不关模态。
   app.press("label:WSL 操作").unwrap();
